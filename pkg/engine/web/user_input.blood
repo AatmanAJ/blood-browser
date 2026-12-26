@@ -320,7 +320,7 @@ pub fn user_up(mut rt: js.Runtime, n: base.NodeId, p: Pointer) {
     if on.is_none() || !connected(rt.host.doc, on) || !(rt.host.doc.at(on).kind is .Element) { return }
     let off = on
     while off.is_some() {
-        if input_disabled(rt.host.doc, off) { return }
+        if click_disabled(rt.host.doc, off) { return }
         off = rt.host.doc.at(off).parent
     }
     if p.button != 0 {

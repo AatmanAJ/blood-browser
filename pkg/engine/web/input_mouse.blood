@@ -112,13 +112,13 @@ priv fn pointer_target(mut rt: js.Runtime, node: base.NodeId, pt: base.Point, mo
 }
 
 /// Whether the pointer events let mouse events come, and those the press do what it does.
-priv fn input_disabled(d: dom.Document, n: base.NodeId) -> bool {
+priv fn click_disabled(d: dom.Document, n: base.NodeId) -> bool {
     n.is_some() && html_tag(d, n) is "button" | "input" | "select" | "textarea" && control_disabled(d, n)
 }
 
 priv fn input_down(mut rt: js.Runtime, node: base.NodeId, count: i32) -> (bool, bool) {
     rt.host.events.input.down = true
-    if input_disabled(rt.host.doc, node) { return (false, false) }
+    if click_disabled(rt.host.doc, node) { return (false, false) }
     html_flag(mut rt.host.doc, node, dom.F_ACTIVE, true)
     let compat = mouse_notify(mut rt, node, "pointerdown", 0, base.NO_NODE)
     let go = compat && mouse_notify(mut rt, node, "mousedown", count, base.NO_NODE)
@@ -145,7 +145,7 @@ priv fn input_up(mut rt: js.Runtime, pressed: base.NodeId, node: base.NodeId, co
 priv fn input_click(mut rt: js.Runtime, node: base.NodeId, count: i32) {
     rt.host.events.input.pop_light_primary = node.is_some()
     rt.host.events.input.pop_light_down = if node.is_some() { pop_light_target(rt, node) } else { base.NO_NODE }
-    if input_disabled(rt.host.doc, node) {
+    if click_disabled(rt.host.doc, node) {
         pop_light_dismiss(mut rt, rt.host.events.input.pop_light_down, node)
         rt.host.events.input.pop_light_primary = false
         rt.host.events.input.pop_light_down = base.NO_NODE
