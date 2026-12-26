@@ -115,6 +115,7 @@ priv fn pop_ancestor(h: Host, n: base.NodeId, source: base.NodeId, kind: PopKind
 /// popover which owns it, or to an open popover targeted by its invoker.
 /// Invokers count as inside their target even when the pointer is on a child.
 priv fn pop_light_target(rt: js.Runtime, n: base.NodeId) -> base.NodeId {
+    if n.is_none() { return base.NO_NODE }
     let found = base.NO_NODE
     for e in rt.host.html_api.popovers {
         if e.doc != rt.host.at || e.kind == .Manual { continue }
