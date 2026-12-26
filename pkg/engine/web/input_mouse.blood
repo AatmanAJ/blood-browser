@@ -146,7 +146,8 @@ priv fn input_click(mut rt: js.Runtime, node: base.NodeId, count: i32) {
     rt.host.events.input.pop_light_primary = node.is_some()
     rt.host.events.input.pop_light_down = if node.is_some() { pop_light_target(rt, node) } else { base.NO_NODE }
     if click_disabled(rt.host.doc, node) {
-        pop_light_dismiss(mut rt, rt.host.events.input.pop_light_down, node)
+        let down = rt.host.events.input.pop_light_down
+        pop_light_dismiss(mut rt, down, node)
         rt.host.events.input.pop_light_primary = false
         rt.host.events.input.pop_light_down = base.NO_NODE
         return
