@@ -80,6 +80,10 @@ t('popover light dismissal respects primary presses and disabled form controls',
   await page.click('#late'); eq(await page.evaluate(() => [late.disabled, late.checked]), [true, false]);
   await page.setContent(`<button id=cap disabled>cap</button><script>window.captureEvents=[]; for (const type of ['pointerdown','gotpointercapture','pointerup','lostpointercapture','mousedown','mouseup','click']) cap.addEventListener(type, e => { captureEvents.push(type); if (type === 'pointerdown') cap.setPointerCapture(e.pointerId); });</script>`);
   await page.click('#cap', { force: true }); eq(await page.evaluate(() => captureEvents), ['pointerdown','gotpointercapture','pointerup','lostpointercapture']);
+  await page.setContent(`<button id=a>one</button><button id=b>two</button><button id=d disabled>disabled</button><script>window.release=[]; a.onpointerdown=()=>a.disabled=true; for (const x of [a,b,d]) x.onmouseup=()=>release.push(x.id);</script>`);
+  await page.mouse.move(10, 10); await page.mouse.down(); await page.mouse.move(70, 10); await page.mouse.up(); eq(await page.evaluate(() => release), ['b']);
+  await page.setContent(`<button id=a>one</button><button id=d disabled>disabled</button><script>window.release=[]; a.onpointerdown=e=>e.preventDefault(); a.onmouseup=()=>release.push('canceled'); d.onmouseup=()=>release.push('disabled');</script>`);
+  await page.click('#a'); eq(await page.evaluate(() => release), []); await page.click('#d', { force: true }); eq(await page.evaluate(() => release), []);
   await page.setContent(`<button id=open popovertarget=pop>open</button><button id=outside>outside</button><div id=pop popover>popover</div>`);
   await page.click('#open'); await page.click('#outside', { button: 'right' }); eq(await page.evaluate(() => pop.matches(':popover-open')), true);
   await page.click('#outside', { button: 'middle' }); eq(await page.evaluate(() => pop.matches(':popover-open')), true);
