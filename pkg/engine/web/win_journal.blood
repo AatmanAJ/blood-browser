@@ -130,7 +130,8 @@ priv fn save_form_state(mut h: Host) {
         let bytes: u64 = 0
         let at = h.doc.next_in(root, root)
         while at.is_some() {
-            if form_restorable(h.doc, at) {
+            let control = html_tag(h.doc, at) is "input" | "textarea"
+            if control && form_restorable(h.doc, at) {
                 let tag = html_tag(h.doc, at)
                 let value = if tag == "textarea" { history_textarea_value(h, at) } else { history_input_value(h, at) }
                 let ident = form_identity(h.doc, at, ordinal)
@@ -141,8 +142,8 @@ priv fn save_form_state(mut h: Host) {
                     bytes += state_bytes
                     if now.form.len() >= MAX_FORM_STATE { break }
                 }
-                ordinal += 1
             }
+            if control { ordinal += 1 }
             at = h.doc.next_in(at, root)
         }
         j.set_entry(move now)
@@ -158,7 +159,8 @@ priv fn restore_form_state(mut h: Host, form: [FormState]) {
     let saved: u64 = 0
     let at = h.doc.next_in(root, root)
     while at.is_some() && saved < form.len() {
-        if form_restorable(h.doc, at) {
+        let control = html_tag(h.doc, at) is "input" | "textarea"
+        if control && form_restorable(h.doc, at) {
             let tag = html_tag(h.doc, at)
             let ident = form_identity(h.doc, at, ordinal)
             while saved < form.len() && form[saved].ordinal < ordinal { saved += 1 }
@@ -172,8 +174,8 @@ priv fn restore_form_state(mut h: Host, form: [FormState]) {
                     saved += 1
                 }
             }
-            ordinal += 1
         }
+        if control { ordinal += 1 }
         at = h.doc.next_in(at, root)
     }
 }
