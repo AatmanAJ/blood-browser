@@ -55,6 +55,10 @@ test "input: scripted focus hand-offs retain a visible indicator" {
     p.click_at(60.0, 30.0)?
     let _ = p.evaluate("document.querySelector('#y').focus()")?
     assert p.evaluate("document.querySelector('#y').matches(':focus-visible')")? == "false"
+    let _ = p.set_content("<button id=x>plain</button><button id=y>next</button><script>x.onkeydown=()=>y.focus()</script>", "https://events.test/")
+    p.click_at(60.0, 30.0)?
+    p.press("A")?
+    assert p.evaluate("document.querySelector('#y').matches(':focus-visible')")? == "true"
 }
 test "input: keyboard focus and focusVisible override keep their indicators" {
     let p = input_page("<button id=x>keyboard</button><button id=y>override</button>")?

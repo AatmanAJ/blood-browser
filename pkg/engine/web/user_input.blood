@@ -362,6 +362,8 @@ priv fn stroke(k: Key) -> KeyStroke {
 /// `raw`: what the key types comes on its own as `user_char`.
 pub fn user_key_down(mut rt: js.Runtime, k: Key, raw: bool = false) {
     rt.host.events.input.pointer_focus = false
+    rt.host.events.input.keyboard_focus = true
+    defer { rt.host.events.input.keyboard_focus = false }
     let s = stroke(k)
     if k.key != "Escape" { activate(mut rt.host) }
     if k.code != "" {
