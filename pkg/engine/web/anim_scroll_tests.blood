@@ -8,9 +8,9 @@ test "scroll timeline: progress tracks scroll range, not wall time" {
         var t = new ScrollTimeline({source:a}), x = b.animate({opacity:[0,1]}, {timeline:t, fill:'both'});
         [x.timeline===t, t.source===a, t.axis, t.currentTime.unit].join()
         """) == "true,true,block,percent"
-    run_frame(mut rt, [], 16.0, 16.0)
+    run_frame(mut rt, [], 16.0)
     assert run(mut rt, "a.scrollTop=200; [t.currentTime.value,x.currentTime.value,getComputedStyle(b).opacity].join()") == "50,50,0.5"
-    run_frame(mut rt, [], 1000.0, 1000.0)
+    run_frame(mut rt, [], 1000.0)
     assert run(mut rt, "getComputedStyle(b).opacity") == "0.5"
     assert motion_due(rt) is .None
     assert run(mut rt, "a.scrollTop = 100; getComputedStyle(b).opacity") == "0.25"
@@ -28,7 +28,7 @@ test "scroll timeline: CSS scroll() uses the nearest scroll container" {
         </style><div id=a><div id=b></div></div>
         """)
     assert run(mut rt, "a.scrollTop=300; b.getAnimations()[0].timeline.source===a") == "true"
-    run_frame(mut rt, [], 16.0, 16.0)
+    run_frame(mut rt, [], 16.0)
     assert run(mut rt, "getComputedStyle(b).opacity") == "0.75"
 }
 
@@ -42,7 +42,7 @@ test "scroll timeline: ready does not need a preceding geometry read" {
         ready
         """) == "false"
     assert motion_due(rt) is .Some(_)
-    run_frame(mut rt, [], 16.0, 16.0)
+    run_frame(mut rt, [], 16.0)
     assert run(mut rt, "ready") == "true"
     assert motion_due(rt) is .None
 }

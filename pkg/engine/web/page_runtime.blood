@@ -212,7 +212,7 @@ priv fn run_task(mut rt: js.Runtime) -> bool fails { js.Throw } {
         .Event { name, target } => lifecycle_event(mut rt, name, target)
         .Callback { kind, handle, stamp_ms } => run_callback(mut rt, kind, handle, stamp_ms)?
         .Input(action) => return perform_input(mut rt, move action)
-        .Frame { handles, stamp_ms, callback_stamp_ms } => run_frame(mut rt, handles, stamp_ms, callback_stamp_ms)
+        .Frame { handles, stamp_ms } => run_frame(mut rt, handles, stamp_ms)
         .Execute(source) => { let _ = rt.eval_script(source, "action")? }
         .Evaluate(source) => {
             let v = rt.eval_script(source, "eval")?

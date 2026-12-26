@@ -175,23 +175,23 @@ test "observers: sizes and intersections are reported in the frame, scroll event
     defer rt.close()
     lab(mut rt, "<!doctype html><body style='margin:0'><div id=a style='width:100px;height:50px;padding:5px'></div><div id=b style='height:2000px'></div><div id=c style='height:100px'></div>")
     assert run(mut rt, "log = []; ro = new ResizeObserver(es => es.forEach(e => log.push(e.target.id + e.contentRect.width + 'x' + e.borderBoxSize[0].inlineSize))); ro.observe(a); io = new IntersectionObserver(es => es.forEach(e => log.push(e.target.id + e.isIntersecting + e.intersectionRatio)), {threshold: [0, 0.5]}); io.observe(a); io.observe(c); document.addEventListener('scroll', () => log.push('scroll')); io.rootMargin") == "0px 0px 0px 0px"
-    run_frame(mut rt, [], 16.0, 16.0)
+    run_frame(mut rt, [], 16.0)
     assert run(mut rt, "log.splice(0).join()") == "a100x110,atrue1,cfalse0"
-    run_frame(mut rt, [], 32.0, 32.0)
+    run_frame(mut rt, [], 32.0)
     assert run(mut rt, "log.join()") == ""
     assert run(mut rt, "a.style.width = '70px'; scrollTo(0, 1390)") != ""
-    run_frame(mut rt, [], 48.0, 48.0)
+    run_frame(mut rt, [], 48.0)
     // `c` is at 2060..2160 and the viewport shows 1390..2110: half of it.
     assert run(mut rt, "log.splice(0).join()") == "scroll,a70x80,afalse0,ctrue0.5"
     assert run(mut rt, "scrollTo(0, 1410); c.getBoundingClientRect().top") == "650"
-    run_frame(mut rt, [], 64.0, 64.0)
+    run_frame(mut rt, [], 64.0)
     assert run(mut rt, "scrollTo(0, 5000); log.splice(0); [pageYOffset, c.getBoundingClientRect().top].join()") == "1440,620"
-    run_frame(mut rt, [], 80.0, 80.0)
+    run_frame(mut rt, [], 80.0)
     // All of it now, which is past no other threshold.
     assert run(mut rt, "log.splice(0).join()") == "scroll"
     assert run(mut rt, "m = matchMedia('(min-width:600px)'); m.onchange = e => log.push(e.matches); m.matches") == "true"
     rt.host.view.size = base.Size { w: 400.0, h: 300.0 }
-    run_frame(mut rt, [], 96.0, 96.0)
+    run_frame(mut rt, [], 96.0)
     assert run(mut rt, "log.filter(x => x === false).length") == "1"
 }
 
@@ -238,10 +238,10 @@ test "observers: watching a new target in the callback requests another frame" {
         })
         io.observe(a); seen.length
         """) == "0"
-    run_frame(mut rt, [], 16.0, 16.0)
+    run_frame(mut rt, [], 16.0)
     assert run(mut rt, "seen.join()") == "a"
     assert frame_due(rt)
-    run_frame(mut rt, [], 32.0, 32.0)
+    run_frame(mut rt, [], 32.0)
     assert run(mut rt, "seen.join()") == "a,b"
     assert !frame_due(rt)
 }
@@ -251,12 +251,12 @@ test "animations: script animations run on the clock, finish and tell" {
     defer rt.close()
     lab(mut rt, "<!doctype html><div id=a style='width:100px'></div>")
     assert run(mut rt, "log = []; x = a.animate({width: ['0px', '100px'], opacity: [0, 1]}, {duration: 100, easing: 'linear', fill: 'both'}); x.onfinish = () => log.push('event'); x.finished.then(() => log.push('promise')); x.playState + x.pending") == "runningtrue"
-    run_frame(mut rt, [], 1000.0, 1000.0)
+    run_frame(mut rt, [], 1000.0)
     assert run(mut rt, "getComputedStyle(a).width + x.pending + x.startTime") == "0pxfalse1000"
-    run_frame(mut rt, [], 1050.0, 1050.0)
+    run_frame(mut rt, [], 1050.0)
     assert run(mut rt, "getComputedStyle(a).width + getComputedStyle(a).opacity + a.offsetWidth") == "50px0.550"
-    run_frame(mut rt, [], 1200.0, 1200.0)
-    run_frame(mut rt, [], 1216.0, 1216.0)
+    run_frame(mut rt, [], 1200.0)
+    run_frame(mut rt, [], 1216.0)
     assert run(mut rt, "[x.playState, x.currentTime, getComputedStyle(a).width, log].join()") == "finished,100,100px,promise,event"
     assert run(mut rt, "x.cancel(); getComputedStyle(a).opacity") == "1"
     assert run(mut rt, "k = x.effect.getKeyframes(); [k.length, k[0].width, k[1].computedOffset, k[0].easing].join()") == "2,0px,1,linear"
@@ -270,17 +270,17 @@ test "animations: CSS transitions and keyframes start, inherit, end and send eve
     lab(mut rt, "<!doctype html><style>@keyframes k{from{margin-left:0;color:red}to{margin-left:100px;color:blue}} .m{animation:k 100ms linear 2}</style><div id=a style='width:100px;transition:width 100ms linear'><span id=b>x</span></div>")
     assert run(mut rt, "log = []; for (const n of ['transitionrun','transitionstart','transitionend','animationstart','animationiteration','animationend']) document.addEventListener(n, e => log.push(n.slice(0, 1) + n.slice(-3) + e.elapsedTime + (e.propertyName || e.animationName))); getComputedStyle(a).width") == "100px"
     assert run(mut rt, "a.style.width = '200px'; getComputedStyle(a).width") == "100px"
-    run_frame(mut rt, [], 1000.0, 1000.0)
-    run_frame(mut rt, [], 1050.0, 1050.0)
+    run_frame(mut rt, [], 1000.0)
+    run_frame(mut rt, [], 1050.0)
     assert run(mut rt, "getComputedStyle(a).width + a.getAnimations()[0].transitionProperty") == "150pxwidth"
-    run_frame(mut rt, [], 1110.0, 1110.0)
+    run_frame(mut rt, [], 1110.0)
     assert run(mut rt, "getComputedStyle(a).width + a.getAnimations().length + log.splice(0).join()") == "200px0trun0width,tart0width,tend0.1width"
     assert run(mut rt, "a.className = 'm'; getComputedStyle(a).marginLeft") == "0px"
-    run_frame(mut rt, [], 2000.0, 2000.0)
-    run_frame(mut rt, [], 2050.0, 2050.0)
+    run_frame(mut rt, [], 2000.0)
+    run_frame(mut rt, [], 2050.0)
     assert run(mut rt, "getComputedStyle(a).marginLeft + getComputedStyle(b).color") == "50pxrgb(128, 0, 128)"
-    run_frame(mut rt, [], 2120.0, 2120.0)
-    run_frame(mut rt, [], 2220.0, 2220.0)
+    run_frame(mut rt, [], 2120.0)
+    run_frame(mut rt, [], 2220.0)
     assert run(mut rt, "getComputedStyle(a).marginLeft + log.splice(0).join()") == "0pxaart0k,aion0.1k,aend0.2k"
 }
 
@@ -374,11 +374,11 @@ test "transitions start and end with the frame when no script reads styles" {
     defer rt.close()
     lab(mut rt, "<!doctype html><style>#a{transition:width 100ms linear;width:10px}#a.w{width:20px}</style><div id=a></div>")
     assert run(mut rt, "log = []; for (const n of ['transitionrun', 'transitioncancel']) a.addEventListener(n, () => log.push(n)); getComputedStyle(a).width; a.className = 'w'") == "w"
-    run_frame(mut rt, [], 1000.0, 1000.0)
-    run_frame(mut rt, [], 1016.0, 1016.0)
+    run_frame(mut rt, [], 1000.0)
+    run_frame(mut rt, [], 1016.0)
     assert run(mut rt, "a.remove(); log.join()") == "transitionrun"
-    run_frame(mut rt, [], 1033.0, 1033.0)
-    run_frame(mut rt, [], 1050.0, 1050.0)
+    run_frame(mut rt, [], 1033.0)
+    run_frame(mut rt, [], 1050.0)
     assert run(mut rt, "log.join()") == "transitionrun,transitioncancel"
 }
 
@@ -387,13 +387,13 @@ test "promises of an animation that a script already holds are kept" {
     defer rt.close()
     lab(mut rt, "<!doctype html><style>@keyframes k{to{left:1px}}</style><div id=a></div>")
     assert run(mut rt, "log = []; a.style.animation = 'k 1s'; x = a.getAnimations()[0]; f = x.finished; r = x.ready; r.then(() => log.push('ready')); f.catch(e => log.push(e.name)); [x.ready === r, x.finished === f].join()") == "true,true"
-    run_frame(mut rt, [], 1000.0, 1000.0)
+    run_frame(mut rt, [], 1000.0)
     assert run(mut rt, "log.join() + (x.ready === r) + (x.finished === f)") == "readytruetrue"
     assert run(mut rt, "a.style.animation = ''; getComputedStyle(a).left") == "auto"
-    run_frame(mut rt, [], 1016.0, 1016.0)
+    run_frame(mut rt, [], 1016.0)
     assert run(mut rt, "log.join() + (x.finished === f)") == "ready,AbortErrorfalse"
     assert run(mut rt, "y = a.animate({opacity: 0}, 1000); e = y.effect; q = y.ready; q.then(() => log.push('again')); y.effect = null; y.effect = e; y.ready === q") == "true"
-    run_frame(mut rt, [], 1033.0, 1033.0)
+    run_frame(mut rt, [], 1033.0)
     assert run(mut rt, "log.pop()") == "again"
 }
 

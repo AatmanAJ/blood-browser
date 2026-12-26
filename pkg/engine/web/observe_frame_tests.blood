@@ -57,8 +57,8 @@ test "frames: what waits in a frame without scripts doesn't keep its parent busy
     lab(mut rt, "<!doctype html><div id=a></div>")
     assert run(mut rt, "var x = a.animate([{ opacity: 0 }], 10); x.finish(); 1") == "1"
     let mine = rt.host.cssom.anims[0].doc
-    run_frame(mut rt, [], 16.0, 16.0)
-    run_frame(mut rt, [], 32.0, 32.0)
+    run_frame(mut rt, [], 16.0)
+    run_frame(mut rt, [], 32.0)
     assert motion_due(rt) is .None
     rt.host.cssom.anims[0].doc = mine + 1
     rt.host.cssom.notes.push(.Ready(0))
@@ -112,7 +112,7 @@ test "frames: observing a fade doesn't keep the settle clock awake" {
         var fade = a.animate({opacity:[0,1]}, {duration:1000, iterations:Infinity});
         1
         """) == "1"
-    run_frame(mut rt, [], 16.0, 16.0)
+    run_frame(mut rt, [], 16.0)
     assert run(mut rt, "calls") == "2"
     assert !frame_due(rt)
     assert motion_due(rt) is .None
@@ -125,7 +125,7 @@ test "frames: pending playback on a null timeline has no clock to wake" {
     defer rt.close()
     lab(mut rt, "<!doctype html><div id=a></div>")
     assert run(mut rt, "var x = new Animation(new KeyframeEffect(a, [], 1000), null); x.play(); x.pending") == "true"
-    run_frame(mut rt, [], 16.0, 16.0)
+    run_frame(mut rt, [], 16.0)
     assert motion_due(rt) is .None
     assert run(mut rt, "x.timeline = document.timeline; x.pending") == "true"
     assert motion_due(rt) is .Some(_)

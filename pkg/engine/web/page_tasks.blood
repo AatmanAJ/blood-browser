@@ -10,7 +10,7 @@ pub enum Task {
     Event { name: str, target: base.NodeId }
     Callback { kind: Callback, handle: u32, stamp_ms: f64 }
     /// A frame and the animation callbacks due in it: observe_frame.blood.
-    Frame { handles: Vec<u32>, stamp_ms: f64, callback_stamp_ms: f64 }
+    Frame { handles: Vec<u32>, stamp_ms: f64 }
     Evaluate(str)
     /// The promise that an `Evaluate` gave: false while it hasn't settled.
     Awaited
@@ -361,21 +361,16 @@ priv fn next_task(mut p: Page, until: u64) -> u64 {
         a.rank = 0
         p.host.scheduler.alarms.push(move a)
     }
-    // Frame deadlines stay on the scheduler grid, but callbacks expose the
-    // current document's performance clock. A control navigation may begin
-    // before the replacement document is installed, making that epoch older
-    // than the scheduler epoch.
+    // Internal frame work remains on the scheduler clock. JavaScript-facing
+    // conversions use `document_clock` at their individual API boundaries.
     let stamp_ms = stamp.saturating_sub(p.host.scheduler.epoch).to_f64() / 1_000_000.0
-    // Keep all engine animation and smooth-scroll interpolation on the
-    // scheduler clock. requestAnimationFrame alone exposes document time.
-    let callback_stamp_ms = stamp.saturating_sub(performance_epoch(p.host)).to_f64() / 1_000_000.0
     if kind is .Animation {
         let handles = frame_handles(mut p.host, a_doc, stamp, handle)
         let saved_doc = p.host.scheduler.frame_doc
         let saved_due = p.host.scheduler.frame_due
         p.host.scheduler.frame_doc = a_doc
         p.host.scheduler.frame_due = next_refresh
-        let _ = dispatch(mut p, .Frame { handles, stamp_ms, callback_stamp_ms })
+        let _ = dispatch(mut p, .Frame { handles, stamp_ms })
         p.host.scheduler.frame_doc = saved_doc
         p.host.scheduler.frame_due = saved_due
         p.host.enter(back)

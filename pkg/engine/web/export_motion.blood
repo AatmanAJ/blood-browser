@@ -57,7 +57,7 @@ pub fn Page.finish_for_export(mut p: Page, until: u64) {
         if observed { frames += 1 }
         let epoch = p.host.scheduler.epoch
         let stamp_ms = (t - std.num.min(t,epoch)).to_f64() / 1000000.0
-        if !dispatch(mut p,.Frame { handles:move handles,stamp_ms,callback_stamp_ms:stamp_ms }) { break }
+        if !dispatch(mut p,.Frame { handles:move handles,stamp_ms }) { break }
     }
     // A completion handler can reveal a background, change an image source
     // or insert text in a new font. The normal late-load pass ran *before*

@@ -155,6 +155,11 @@ t('navigation timing is present over CDP after initial, repeat URL, and redirect
   const scroll = JSON.parse((await p.send('Runtime.evaluate', { expression: `new Promise(resolve => { document.body.style.height='4000px'; scrollTo({top:900,behavior:'smooth'}); requestAnimationFrame(() => { const first=scrollY; requestAnimationFrame(() => resolve(JSON.stringify({first,second:scrollY}))) }) })`, awaitPromise: true })).result.value);
   ok(scroll.first > 0 && scroll.first < 900, JSON.stringify(scroll));
   ok(scroll.second > scroll.first && scroll.second < 900, JSON.stringify(scroll));
+  await p.send('Page.navigate', { url: base + '/slow?ms=180' });
+  const timeline = JSON.parse((await p.send('Runtime.evaluate', { expression: `new Promise(resolve => requestAnimationFrame(timestamp => { const animation=document.body.animate({opacity:[0,1]}, {duration:1000,fill:'both'}); animation.startTime=document.timeline.currentTime; resolve(JSON.stringify({raf:timestamp,timeline:document.timeline.currentTime,start:animation.startTime,progress:animation.currentTime})) }))`, awaitPromise: true })).result.value);
+  ok(Math.abs(timeline.raf - timeline.timeline) < 25, JSON.stringify(timeline));
+  ok(Math.abs(timeline.start - timeline.timeline) < 1, JSON.stringify(timeline));
+  ok(timeline.progress >= 0 && timeline.progress < 25, JSON.stringify(timeline));
 });
 t('subframe navigation timing records its response before its head is dispatched', async ({ cdp, base, eq, ok }) => {
   const p = await cdp.page();

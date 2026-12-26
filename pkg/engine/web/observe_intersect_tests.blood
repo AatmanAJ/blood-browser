@@ -15,12 +15,12 @@ test "intersection: root and scroll margins combine, inset clips do not expand" 
         new IntersectionObserver(es => ratios.push(es[0].intersectionRatio), {scrollMargin:'10px',rootMargin:'10px'}).observe(b);
         new IntersectionObserver(()=>{}, {rootMargin:'1in 1pc 10mm 3pt'}).rootMargin
         """) == "96px 16px 37px 4px"
-    run_frame(mut rt, [], 16.0, 16.0)
+    run_frame(mut rt, [], 16.0)
     // The target starts at y=100, below the inset edge (90). The
     // scroll margin alone would have admitted it, but cannot undo the clip.
     assert run(mut rt, "ratios.join()") == "0,0.2"
     assert run(mut rt, "s.scrollTop=20; s.scrollTop") == "20"
-    run_frame(mut rt, [], 32.0, 32.0)
+    run_frame(mut rt, [], 32.0)
     // 40 of 50 pixels across and 10 of 50 high now intersect.
     assert run(mut rt, "ratios.join()") == "0,0.2,0.16"
 }
@@ -33,16 +33,16 @@ test "intersection: delay coalesces changes and visibility accounts for opacity 
         var seen = [], io = new IntersectionObserver(es => seen.push(es[0].isVisible), {trackVisibility:true, delay:100});
         io.observe(a); io.delay
         """) == "100"
-    run_frame(mut rt, [], 16.0, 16.0)
+    run_frame(mut rt, [], 16.0)
     assert run(mut rt, "b.style.marginTop='-10px'; seen.join()") == "true"
-    run_frame(mut rt, [], 32.0, 32.0)
+    run_frame(mut rt, [], 32.0)
     assert !rt.host.scheduler.alarms.is_empty()
     assert run(mut rt, "seen.join()") == "true"
-    run_frame(mut rt, [], 120.0, 120.0)
+    run_frame(mut rt, [], 120.0)
     assert run(mut rt, "b.style.opacity=0; seen.join()") == "true,false"
-    run_frame(mut rt, [], 225.0, 225.0)
+    run_frame(mut rt, [], 225.0)
     assert run(mut rt, "a.style.opacity=0.9; seen.join()") == "true,false,true"
-    run_frame(mut rt, [], 330.0, 330.0)
+    run_frame(mut rt, [], 330.0)
     assert run(mut rt, "seen.join()") == "true,false,true,false"
 }
 
@@ -51,8 +51,8 @@ test "intersection: inline fragments scroll with their line owner" {
     defer rt.close()
     lab(mut rt, "<!doctype html><div id=s style='height:40px;overflow:auto;padding-top:0'><div style='height:100px'></div><span id=a>word</span></div>")
     assert run(mut rt, "var log=[];new IntersectionObserver(es=>log.push(es[0].isIntersecting)).observe(a); 1") == "1"
-    run_frame(mut rt, [], 16.0, 16.0)
+    run_frame(mut rt, [], 16.0)
     assert run(mut rt, "s.scrollTop=100; log.join()") == "false"
-    run_frame(mut rt, [], 32.0, 32.0)
+    run_frame(mut rt, [], 32.0)
     assert run(mut rt, "log.join()") == "false,true"
 }

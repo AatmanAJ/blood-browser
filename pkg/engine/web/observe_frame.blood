@@ -130,9 +130,7 @@ priv fn settle(mut rt: js.Runtime) {
     event_rejections(mut rt)
 }
 
-/// `stamp` is the scheduler clock. Internal animation and scroll progress stay
-/// on that clock; only requestAnimationFrame callbacks expose performance time.
-pub fn run_frame(mut rt: js.Runtime, handles: [u32], stamp: f64, callback_stamp: f64) {
+pub fn run_frame(mut rt: js.Runtime, handles: [u32], stamp: f64) {
     let began = now()
     frame_state(mut rt.host)
     if !rt.host.platform.realm.timing.painted {
@@ -147,6 +145,9 @@ pub fn run_frame(mut rt: js.Runtime, handles: [u32], stamp: f64, callback_stamp:
     media_events(mut rt)
     motion_step(mut rt, stamp)
     let called = now()
+    // Frame mechanics use the scheduler timestamp; callbacks receive the
+    // document performance timestamp exactly once at the JS boundary.
+    let callback_stamp = document_clock(rt.host, stamp)
     for handle in handles {
         timer_call(mut rt, .Animation, handle, callback_stamp) catch { js.Throw { v } => report_event_error(mut rt, v) }
         settle(mut rt)
