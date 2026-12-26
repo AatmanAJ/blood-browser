@@ -118,20 +118,18 @@ priv fn click_disabled(d: dom.Document, n: base.NodeId) -> bool {
 
 priv fn input_down(mut rt: js.Runtime, node: base.NodeId, count: i32) -> (bool, bool) {
     rt.host.events.input.down = true
-    if click_disabled(rt.host.doc, node) {
-        let _ = mouse_notify(mut rt, node, "pointerdown", 0, base.NO_NODE)
-        return (false, false)
-    }
-    html_flag(mut rt.host.doc, node, dom.F_ACTIVE, true)
+    let disabled = click_disabled(rt.host.doc, node)
+    if !disabled { html_flag(mut rt.host.doc, node, dom.F_ACTIVE, true) }
     let compat = mouse_notify(mut rt, node, "pointerdown", 0, base.NO_NODE)
-    let go = compat && mouse_notify(mut rt, node, "mousedown", count, base.NO_NODE)
+    let enabled = !disabled && !click_disabled(rt.host.doc, node)
+    let go = enabled && compat && mouse_notify(mut rt, node, "mousedown", count, base.NO_NODE)
     if go {
         focus_mouse(mut rt, node)
         mouse_caret(mut rt, node, count)
     }
     let cap = rt.host.events.input.captured
     if cap.is_some() { let _ = mouse_notify(mut rt, cap, "gotpointercapture", 0, base.NO_NODE) }
-    (compat, go)
+    (if enabled { compat } else { false }, go)
 }
 
 priv fn input_up(mut rt: js.Runtime, pressed: base.NodeId, node: base.NodeId, count: i32, compat: bool) {
