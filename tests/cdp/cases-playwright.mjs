@@ -72,11 +72,12 @@ t('click', async ({ page, base, eq }) => { await page.goto(base + '/button'); aw
 t('double click', async ({ page, base, ok }) => { await page.goto(base + '/mouse'); await page.dblclick('#pad', { position: { x: 10, y: 20 } }); const l = await page.evaluate(() => log); ok(l.includes('dblclick@10,20/0') && l.filter(x => x.startsWith('click')).length === 2, l.join()); });
 t('right click and modifiers', async ({ page, base, ok, eq }) => { await page.goto(base + '/mouse'); await page.evaluate(() => pad.addEventListener('click', e => { window.shift = e.shiftKey; })); await page.click('#pad', { modifiers: ['Shift'] }); eq(await page.evaluate(() => window.shift), true); await page.click('#pad', { button: 'right', position: { x: 5, y: 5 } }); ok((await page.evaluate(() => log)).includes('contextmenu@5,5/2')); });
 t('popover light dismissal respects primary presses and disabled form controls', async ({ page, eq }) => {
-  await page.setContent(`<button id=open popovertarget=pop>open</button><button id=outside>outside</button><button id=disabled disabled>disabled</button><fieldset disabled><button id=fieldset>fieldset</button></fieldset><div id=pop popover>popover</div><script>window.disabledEvents=[]; for (const id of ['disabled','fieldset']) for (const type of ['mousedown','mouseup','click']) document.getElementById(id).addEventListener(type,()=>disabledEvents.push(id+':'+type));</script>`);
+  await page.setContent(`<button id=open popovertarget=pop>open</button><button id=outside>outside</button><button id=disabled disabled>disabled</button><fieldset disabled><button id=fieldset>fieldset</button></fieldset><input id=late type=checkbox onmouseup="this.disabled=true"><div id=pop popover>popover</div><script>window.disabledEvents=[]; for (const id of ['disabled','fieldset']) for (const type of ['pointerdown','mousedown','pointerup','mouseup','click']) document.getElementById(id).addEventListener(type,()=>disabledEvents.push(id+':'+type));</script>`);
   await page.click('#open'); await page.click('#disabled', { force: true });
-  eq(await page.evaluate(() => [pop.matches(':popover-open'), disabledEvents]), [false, []]);
+  eq(await page.evaluate(() => [pop.matches(':popover-open'), disabledEvents]), [false, ['disabled:pointerdown','disabled:pointerup']]);
   await page.click('#open'); await page.click('#fieldset', { force: true });
-  eq(await page.evaluate(() => [pop.matches(':popover-open'), disabledEvents]), [false, []]);
+  eq(await page.evaluate(() => [pop.matches(':popover-open'), disabledEvents]), [false, ['disabled:pointerdown','disabled:pointerup','fieldset:pointerdown','fieldset:pointerup']]);
+  await page.click('#late'); eq(await page.evaluate(() => [late.disabled, late.checked]), [true, false]);
   await page.click('#open'); await page.click('#outside', { button: 'right' }); eq(await page.evaluate(() => pop.matches(':popover-open')), true);
   await page.click('#outside', { button: 'middle' }); eq(await page.evaluate(() => pop.matches(':popover-open')), true);
   await page.click('#outside'); eq(await page.evaluate(() => pop.matches(':popover-open')), false);
