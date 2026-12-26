@@ -77,17 +77,31 @@ priv const MAX_FORM_VALUE: u64 = 65_536
 priv const MAX_FORM_BYTES: u64 = 1_048_576
 priv const MAX_FORM_IDENT: u64 = 4096
 
+priv fn form_autocomplete_tokens(d: dom.Document, n: base.NodeId) -> Vec<str> {
+    let v = lower(ha(d, n, "autocomplete")).replace("\t", " ").replace("\n", " ").replace("\r", " ").replace("\x0c", " ")
+    let tokens = v.split(" ")
+    tokens.retain({ x => x != "" })
+    tokens
+}
+
 priv fn form_autocomplete_off(d: dom.Document, n: base.NodeId) -> bool {
-    if lower(ha(d, n, "autocomplete").trim_view()) == "off" { return true }
+    let tokens = form_autocomplete_tokens(d, n)
+    if tokens.len() == 1 && tokens[0] == "off" { return true }
     let form = form_owner(d, n)
-    form.is_some() && lower(ha(d, form, "autocomplete").trim_view()) == "off"
+    if form.is_none() { return false }
+    let v = lower(ha(d, form, "autocomplete")).replace("\t", " ").replace("\n", " ").replace("\r", " ").replace("\x0c", " ").trim_view()
+    v == "off"
 }
 
 /// Password, files, hidden controls, and autocomplete-off controls never enter session history.
+priv fn form_sensitive_autocomplete(d: dom.Document, n: base.NodeId) -> bool {
+    let tokens = form_autocomplete_tokens(d, n)
+    for token in tokens { if token is "current-password" | "new-password" | "one-time-code" || token.starts_with("cc-") { return true } }
+    false
+}
+
 priv fn form_restorable(d: dom.Document, n: base.NodeId) -> bool {
-    if form_autocomplete_off(d, n) { return false }
-    let autocomplete = HTMLInputElement_autocomplete(d, n)
-    if autocomplete is "current-password" | "new-password" | "one-time-code" | "cc-number" | "cc-csc" { return false }
+    if form_autocomplete_off(d, n) || form_sensitive_autocomplete(d, n) { return false }
     let tag = html_tag(d, n)
     if tag == "textarea" { return true }
     if tag != "input" { return false }
@@ -108,7 +122,7 @@ priv fn save_form_state(mut h: Host) {
     if h.view.opaque_origin || !(h.doc.url.starts_with("https://") || h.doc.url.starts_with("http://")) { return }
     let context = context_of(h, h.at)
     let j = take_journal(mut h, h.at)
-    if j.entry(context, j.at) is .Some(e) && e.url == h.doc.url {
+    if j.entry(context, j.at) is .Some(e) && e.url == h.doc.url && e.doc == h.at {
         let now = e.to_owned()
         now.form.clear()
         let root = h.doc.root
@@ -147,13 +161,16 @@ priv fn restore_form_state(mut h: Host, form: [FormState]) {
         if form_restorable(h.doc, at) {
             let tag = html_tag(h.doc, at)
             let ident = form_identity(h.doc, at, ordinal)
-            let state = form[saved]
-            if state.tag == tag && state.ident == ident && state.ordinal == ordinal &&
-                (tag != "input" || state.kind == input_type(h.doc, at)) {
+            while saved < form.len() && form[saved].ordinal < ordinal { saved += 1 }
+            if saved < form.len() {
+                let state = form[saved]
+                if state.tag == tag && state.ident == ident && state.ordinal == ordinal &&
+                    (tag != "input" || state.kind == input_type(h.doc, at)) {
                 if tag == "textarea" { history_set_value(mut h, at, state.value.clone()) }
                 else if state.kind is "checkbox" | "radio" { HTMLInputElement_set_checked(mut h.doc, at, state.checked) }
                 else { history_set_value(mut h, at, state.value.clone()) }
-                saved += 1
+                    saved += 1
+                }
             }
             ordinal += 1
         }
@@ -166,7 +183,8 @@ priv fn restore_form_state(mut h: Host, form: [FormState]) {
 /// consumed once, so redirects and later documents cannot inherit it.
 pub fn restore_history_form_state(mut h: Host) {
     let form = std.mem.take(mut h.view.form_restore)
-    if form.is_empty() { return }
+    let source = std.mem.take(mut h.view.form_restore_url)
+    if form.is_empty() || source != h.doc.url || !same_origin_url(source, h.doc.url) { return }
     restore_form_state(mut h, form)
 }
 
@@ -255,7 +273,7 @@ priv fn journal_arrive(mut h: Host, doc: u32, how: Arrival, from: str, blank: bo
         now.doc = doc
         now.cached = ""
         if e.has_state { let state = e.state.clone(); h.view_at(doc) { v => v.restore = .Some(state.clone()) } }
-        if how is .Traverse { h.view_at(doc) { v => v.form_restore = form.clone() } }
+        if how is .Traverse { h.view_at(doc) { v => { v.form_restore = form.clone(); v.form_restore_url = e.url.clone() } } }
         let manual = e.manual
         h.view_at(doc) { v => v.manual_scroll = manual }
         j.set_entry(move now)
@@ -281,7 +299,8 @@ priv fn journal_address(mut h: Host, doc: u32, url: str) {
         if !same_origin_url(now.url, url) {
             now.has_state = false
             now.state = WireGraph {}
-            h.view_at(doc) { v => v.restore = .None }
+            h.view_at(doc) { v => { v.restore = .None; v.form_restore.clear(); v.form_restore_url = "" } }
+            now.form.clear()
         }
         now.url = base.own(url)
         j.set_entry(move now)
