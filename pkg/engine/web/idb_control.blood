@@ -146,7 +146,7 @@ priv fn pack_value(mut rt: js.Runtime, mut b: Pack, v: js.Value, depth: u32) -> 
             let r = unwrap(rt, v)
             if r.cls != CLS_BLOB && r.cls != CLS_FILE { fail NotFound {} }
             let blob: view Blob = rt.host.slots.blob.at[r.ix]
-            spend(mut b, blob.data.len() * 2 + blob.mime.len() + blob.name.len() + 64)?
+            spend(mut b, ((blob.data.len() + 2) / 3) * 4 + blob.mime.len() + blob.name.len() + 64)?
             .Blob { data: std.enc.base64_str(blob.data, .Standard), mime: blob.mime.clone(), name: blob.name.clone(), modified: blob.modified, file: r.cls == CLS_FILE }
         }
         js.CLASS_MAP | js.CLASS_SET => {

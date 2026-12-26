@@ -89,3 +89,23 @@ test "the control snapshot of a commit excludes a disjoint write that still can 
     fresh.run_jobs()?
     assert win_eval(mut fresh,"a==='ok' && b===1")? == js.TRUE
 }
+
+test "committed database keeps a 2.5 MiB Blob and unrelated string" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    install_bindings(mut rt, false)
+    rt.host.tools.on = true
+    rt.host.doc.url = "https://a.example/one"
+    let _ = win_eval(mut rt, r#"var q=indexedDB.open('large');q.onupgradeneeded=()=>q.result.createObjectStore('s');q.onsuccess=()=>{let t=q.result.transaction('s','readwrite');t.objectStore('s').put('kept','text');t.objectStore('s').put(new Blob([new Uint8Array(2621440)],{type:'application/test'}),'blob');t.oncomplete=()=>q.result.close()}"#)?
+    rt.run_jobs()?
+    assert !rt.host.tools.databases[0].body.is_empty()
+    let fresh = js.Runtime.new()?
+    defer fresh.close()
+    install_bindings(mut fresh, false)
+    fresh.host.tools.on = true
+    fresh.host.doc.url = "https://a.example/two"
+    fresh.host.tools.databases = rt.host.tools.databases.clone()
+    let _ = win_eval(mut fresh, r#"var q=indexedDB.open('large'),out='';q.onsuccess=()=>{let s=q.result.transaction('s').objectStore('s');let a=s.get('text'),b=s.get('blob');a.onsuccess=()=>out+=a.result;b.onsuccess=()=>{let x=b.result;out+=':'+x.size+':'+x.type}}"#)?
+    fresh.run_jobs()?
+    assert win_eval(mut fresh, "out==='kept:2621440:application/test'")? == js.TRUE
+}
