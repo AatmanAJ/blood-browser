@@ -51,14 +51,17 @@ test "input: scripted focus hand-offs retain a visible indicator" {
     let _ = p.set_content("<button id=x>override</button><button id=y>next</button>", "https://events.test/")
     let _ = p.evaluate("document.querySelector('#x').focus({focusVisible:true});document.querySelector('#y').focus()")?
     assert p.evaluate("document.querySelector('#y').matches(':focus-visible')")? == "true"
-    let _ = p.set_content("<button id=x>plain</button><button id=y>next</button>", "https://events.test/")
+    let _ = p.set_content("<style>#x{position:absolute;left:10px;top:10px;width:100px;height:40px}</style><button id=x>plain</button><button id=y>next</button>", "https://events.test/")
     p.click_at(60.0, 30.0)?
+    assert p.evaluate("document.activeElement===document.querySelector('#x')&&!document.querySelector('#x').matches(':focus-visible')")? == "true"
     let _ = p.evaluate("document.querySelector('#y').focus()")?
-    assert p.evaluate("document.querySelector('#y').matches(':focus-visible')")? == "false"
-    let _ = p.set_content("<button id=x>plain</button><button id=y>next</button><script>x.onkeydown=()=>y.focus()</script>", "https://events.test/")
+    assert p.evaluate("document.activeElement===document.querySelector('#y')&&!document.querySelector('#y').matches(':focus-visible')")? == "true"
+    let _ = p.set_content("<style>#x{position:absolute;left:10px;top:10px;width:100px;height:40px}</style><button id=x>plain</button><button id=y>next</button>", "https://events.test/")
+    let _ = p.evaluate("document.querySelector('#x').onkeydown=()=>document.querySelector('#y').focus()")?
     p.click_at(60.0, 30.0)?
+    assert p.evaluate("document.activeElement===document.querySelector('#x')&&!document.querySelector('#x').matches(':focus-visible')")? == "true"
     p.press("A")?
-    assert p.evaluate("document.querySelector('#y').matches(':focus-visible')")? == "true"
+    assert p.evaluate("document.activeElement===document.querySelector('#y')&&document.querySelector('#y').matches(':focus-visible')")? == "true"
 }
 test "input: keyboard focus and focusVisible override keep their indicators" {
     let p = input_page("<button id=x>keyboard</button><button id=y>override</button>")?
