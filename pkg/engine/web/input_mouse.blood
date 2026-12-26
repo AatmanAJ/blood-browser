@@ -118,7 +118,10 @@ priv fn click_disabled(d: dom.Document, n: base.NodeId) -> bool {
 
 priv fn input_down(mut rt: js.Runtime, node: base.NodeId, count: i32) -> (bool, bool) {
     rt.host.events.input.down = true
-    if click_disabled(rt.host.doc, node) { return (false, false) }
+    if click_disabled(rt.host.doc, node) {
+        let _ = mouse_notify(mut rt, node, "pointerdown", 0, base.NO_NODE)
+        return (false, false)
+    }
     html_flag(mut rt.host.doc, node, dom.F_ACTIVE, true)
     let compat = mouse_notify(mut rt, node, "pointerdown", 0, base.NO_NODE)
     let go = compat && mouse_notify(mut rt, node, "mousedown", count, base.NO_NODE)
