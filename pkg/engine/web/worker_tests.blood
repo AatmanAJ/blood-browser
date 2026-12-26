@@ -63,6 +63,23 @@ test "concurrent worker heaps remain independently bounded" {
     assert worker_wait(mut p, "results.length===4 && results.every(x=>x==='ok')")
 }
 
+test "stopped worker heaps are reclaimed before sequential replacements" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    let _ = p.set_content("<p>hi", "https://a.test/p")
+    let _ = p.evaluate("var source=URL.createObjectURL(new Blob([\"postMessage('ready')\"],{type:'text/javascript'})),round=0;function next(){const worker=new Worker(source);worker.onmessage=()=>{worker.terminate();setTimeout(()=>{round++;if(round<8)next()},0)}}next()")?
+    assert worker_wait(mut p, "round===8")
+    let stopped: u32 = 0
+    let gone: u32 = 0
+    for w in p.host.platform.workers {
+        if w.stopped {
+            stopped += 1
+            if w.doc < p.host.documents() && p.host.parked[w.doc].view.gone { gone += 1 }
+        }
+    }
+    assert stopped == 8 && gone == stopped
+}
+
 test "broadcast channel crosses a worker heap without exposing sender objects" {
     let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
     defer p.close()
