@@ -1,5 +1,5 @@
 // Publish the exact tarballs tested in the unprivileged job. No build or lifecycle scripts here.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -27,8 +27,15 @@ export async function metadata(name, from = registry) {
 // npm reads a bare "npm/<file>.tgz" as the GitHub repository npm/<file>.tgz. An absolute path is always a local tarball.
 // Tests pass a local registry and --dry-run; publishing uses the defaults.
 export function publish(file, { to = registry, extra = [] } = {}) {
-  execFileSync('npm', ['publish', path.resolve(file), '--registry', to, '--access', 'public', '--tag', 'latest',
-    '--ignore-scripts', '--provenance', ...extra], { stdio: 'inherit' });
+  const result = spawnSync('npm', ['publish', path.resolve(file), '--registry', to, '--access', 'public', '--tag', 'latest',
+    '--ignore-scripts', '--provenance', ...extra], { encoding: 'utf8' });
+  if (result.stdout) process.stdout.write(result.stdout);
+  if (result.stderr) process.stderr.write(result.stderr);
+  if (result.error || result.status) {
+    const error = result.error || new Error('npm publish failed with exit status ' + result.status);
+    error.message += ': ' + (result.stdout || '') + (result.stderr || '');
+    throw error;
+  }
 }
 
 export async function publishAll(version, read = metadata, upload = publish, { now = Date.now, wait = sleep } = {}) {
@@ -61,7 +68,7 @@ export async function publishAll(version, read = metadata, upload = publish, { n
       } catch (error) {
         // npm rejects a second upload while an accepted upload is still processing. Treat that as resumable:
         // the integrity check below remains the authority, so a conflicting existing version still fails.
-        if (!/previously published|cannot publish over|forbidden|409/i.test(String(error))) throw error;
+        if (!/previously published|cannot publish over/i.test(String(error))) throw error;
         console.log('Publish already accepted for ' + name + '; waiting for registry visibility');
       }
       const deadline = now() + visibilityTimeout;
