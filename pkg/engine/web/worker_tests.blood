@@ -63,6 +63,20 @@ test "concurrent worker heaps remain independently bounded" {
     assert worker_wait(mut p, "results.length===4 && results.every(x=>x==='ok')")
 }
 
+test "retiring workers releases pending mail but preserves messages to the page" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    let _ = p.set_content("<p>hi", "https://a.test/p")
+    let _ = p.evaluate(r#"var src=URL.createObjectURL(new Blob(["postMessage('kept');close()"],{type:'text/javascript'}));
+        for(let i=0;i<8;i++){let w=new Worker(src);w.postMessage('pending');w.terminate()}"#)?
+    assert p.host.platform.mail.len() == 0
+    assert p.host.platform.mail_bytes == 0
+    let _ = p.evaluate("var delivered='',live=new Worker(src);live.onmessage=e=>delivered=e.data")?
+    assert worker_wait(mut p, "delivered==='kept'")
+    assert p.host.platform.mail.len() == 0
+    assert p.host.platform.mail_bytes == 0
+}
+
 test "stopped worker heaps are reclaimed before sequential replacements" {
     let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
     defer p.close()

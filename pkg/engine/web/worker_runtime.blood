@@ -53,15 +53,19 @@ priv fn mail_size(mail: WorkerMail) -> u64 {
 }
 
 priv fn post_worker(mut h: Host, doc: u32, move mail: WorkerMail) {
-    if h.platform.mail.len() >= 4096 || doc >= h.documents() { return }
+    if h.platform.mail.len() >= 4096 || doc >= h.documents() || frame_view(h,doc).gone { return }
     let size = mail_size(mail)
     if h.platform.mail_bytes + size > 67108864 { h.note("Worker queue full"); return }
-    h.platform.mail_bytes += size
     let old = h.at
     h.enter(doc)
+    let index = h.platform.realm.worker_ix
+    if index < h.platform.workers.len() && h.platform.workers[index].stopped {
+        h.enter(old)
+        return
+    }
+    h.platform.mail_bytes += size
     h.platform.mail_id = h.platform.mail_id.wrapping_add(1)
     let id = h.platform.mail_id | 0x80000000
-    let index = h.platform.realm.worker_ix
     let hold = index < h.platform.workers.len() && !h.platform.workers[index].started && !(mail.kind is .Start)
     h.platform.mail.insert(id, move mail)
     if hold { h.platform.workers[index].inbox.push(id) }
