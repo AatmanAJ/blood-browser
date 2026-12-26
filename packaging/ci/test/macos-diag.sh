@@ -39,7 +39,10 @@ for step in $1; do
     jobs1) cold; phase heavy-cold-jobs1 env BLOOD_TEST_PROFILE=1 BLOOD_JOBS=1 BLOOD_THREADS=1 "${heavy[@]}" ;;
     light) cold; phase light-cold env BLOOD_TEST_PROFILE=1 "${light[@]}" ;;
     full)  cold; phase full-cold env BLOOD_TEST_PROFILE=1 blood test --all-reaching --slowest 30 ;;
-    list)  phase list blood test --all-reaching --list ;;
+    list)  phase list-default blood test --all-reaching --list
+           phase list-llvm env BLOOD_DEV_BACKEND=llvm blood test --all-reaching --list
+           for f in list-default list-llvm; do grep -E '\(depth' "$out/$f.log" | sort >"$out/$f.names"; echo "$f $(wc -l <"$out/$f.names")"; grep -oE '\) [a-z]+$' "$out/$f.names" | sort | uniq -c; done
+           if cmp -s "$out/list-default.names" "$out/list-llvm.names"; then echo 'IDENTICAL test lists'; else echo 'LISTS DIFFER'; diff "$out/list-default.names" "$out/list-llvm.names" | head -20; fi ;;
   esac
 done
 cat "$out/phases.txt"
