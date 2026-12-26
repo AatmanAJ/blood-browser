@@ -14,10 +14,6 @@ on:
         description: Build and test only the Windows x64 release artifact; publishes nothing
         type: boolean
         default: false
-      diag:
-        description: TEMPORARY macOS test diagnostics
-        type: string
-        default: ''
   push:
     tags: ['programs-*']
   workflow_call:
@@ -37,27 +33,8 @@ permissions:
   contents: read
 
 jobs:
-  diag:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.diag != '' }}
-    runs-on: macos-15
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Diagnose
-        shell: bash
-        env:
-          DIAG: ${{ inputs.diag }}
-        run: packaging/ci/test/macos-diag.sh "$DIAG"
-      - if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: macos-diag
-          path: ${{ runner.temp }}/diag/
-
   build:
-    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.windows_only && inputs.diag == '') }}
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.windows_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -69,8 +46,8 @@ jobs:
           - system: macos-arm64
             runner: macos-15
     runs-on: ${{ matrix.runner }}
-    # macos-15 full suites measured 110–120 minutes; leave time to package verified artifacts.
-    timeout-minutes: ${{ matrix.system == 'macos-arm64' && 150 || 75 }}
+    # A macos-15 run with tests measured 46 minutes (build 18, unit tests 28); leave room for slower runners.
+    timeout-minutes: ${{ matrix.system == 'macos-arm64' && 90 || 75 }}
     env:
       SYSTEM: ${{ matrix.system }}
     steps:
@@ -151,9 +128,9 @@ jobs:
       - name: Unit tests
         if: inputs.tests
         env:
-          # On Apple silicon `blood test` defaults to its in-process dev_arm64 image, which re-checks the std
-          # definitions every test reaches instead of reusing the toolchain's std proofs: about 100 minutes on
-          # macos-15. LLVM builds the same tests as native arm64 binaries, as on Linux. Empty elsewhere = default.
+          # On Apple silicon `blood test` defaults to an in-process dev_arm64 image, which cannot reuse the
+          # toolchain's std proofs and swaps on the 7 GB macos-15 runner: the suite took 99 minutes, 24 with LLVM.
+          # LLVM still runs every test as a native arm64 binary, as on Linux. Empty elsewhere keeps the default.
           BLOOD_DEV_BACKEND: ${{ runner.os == 'macOS' && 'llvm' || '' }}
         shell: bash
         run: |
@@ -185,7 +162,7 @@ jobs:
           retention-days: 30
 
   windows-build:
-    if: ${{ !inputs.skip_windows && inputs.diag == '' }}
+    if: ${{ !inputs.skip_windows }}
     # This is the production cross-link route.  The native job below tests exactly this PE.
     runs-on: jog-max-8vcpu
     timeout-minutes: 75
