@@ -410,13 +410,13 @@ pub fn Animation_set_timeline(mut rt: js.Runtime, this: Handle, v: js.Value) {
 pub fn Animation_start_time(mut rt: js.Runtime, this: Handle) -> Option<f64> {
     let a = aid(rt, this)
     styled(mut rt, a)
-    rt.host.cssom.anims[a].start.map({ move t => document_clock(rt.host, t) })
+    rt.host.cssom.anims[a].start.map({ move t => if rt.host.cssom.anims[a].scroll.is_some() { t } else { document_clock(rt.host, t) } })
 }
 pub fn Animation_set_start_time(mut rt: js.Runtime, this: Handle, v: Option<f64>) {
     let a = aid(rt, this)
     styled(mut rt, a)
     rt.host.cssom.anims[a].ruled = true
-    anim_set_start(mut rt.host, a, v.map({ move t => scheduler_clock(rt.host, t) }))
+    anim_set_start(mut rt.host, a, v.map({ move t => if rt.host.cssom.anims[a].scroll.is_some() { t } else { scheduler_clock(rt.host, t) } }))
     flush_notes(mut rt)
 }
 pub fn Animation_current_time(mut rt: js.Runtime, this: Handle) -> js.Value {
