@@ -126,13 +126,32 @@ priv fn input_key(mut rt: js.Runtime, n: base.NodeId, text: str) -> bool {
 }
 
 /// What Tab stops at in this document, in order. Shadow trees are where their hosts are.
+/// The newest modal dialog makes every other document subtree inert for focus.
+priv fn active_modal(d: dom.Document) -> base.NodeId {
+    let modal = base.NO_NODE
+    let rank: u64 = 0
+    for n in d.top_layer.keys_view() {
+        if d.nodes[n].flags & dom.F_MODAL == 0 { continue }
+        let at = base.NodeId { ix: n }
+        let here = d.top_layer.lookup(n) ?? 0
+        if modal.is_none() || here >= rank { modal = at; rank = here }
+    }
+    modal
+}
+
+/// Whether a candidate is in the modal dialog currently owning keyboard focus.
+priv fn modal_focusable(d: dom.Document, modal: base.NodeId, n: base.NodeId) -> bool {
+    modal.is_none() || d.is_inclusive_ancestor(modal, n)
+}
+
 priv fn tab_stops(mut h: Host) -> Vec<base.NodeId> {
     h.ensure_layout()
+    let modal = active_modal(h.doc)
     let list: Vec<(i32, base.NodeId)> = []
     let todo: Vec<base.NodeId> = [h.doc.root]
     while !todo.is_empty() {
         let at = todo.pop() catch { NotFound {} => break }
-        if h.doc.at(at).kind is .Element && can_focus(h.doc, at) && input_bounds(mut h, at).is_some() {
+        if h.doc.at(at).kind is .Element && modal_focusable(h.doc, modal, at) && can_focus(h.doc, at) && input_bounds(mut h, at).is_some() {
             let rank = HTMLOrSVGOrMathMLElement_tab_index(h.doc, at)
             if rank >= 0 && !quiet_radio(h.doc, at) { list.push((if rank == 0 { 2147483647 } else { rank }, at)) }
         }
@@ -160,6 +179,7 @@ priv fn quiet_radio(d: dom.Document, n: base.NodeId) -> bool {
 priv fn input_tab(mut rt: js.Runtime, from: base.NodeId, reverse: bool) {
     let list = tab_stops(mut rt.host)
     if reverse { list.reverse() }
+    let modal = active_modal(rt.host.doc)
     let next: u64 = 0
     for i in 0..list.len() { if list[i] == from { next = i + 1; break } }
     if next < list.len() {
@@ -172,8 +192,13 @@ priv fn input_tab(mut rt: js.Runtime, from: base.NodeId, reverse: bool) {
         }
         return
     }
-    if rt.host.view.parent != NO_SLOT { rt.host.events.input.leap = .Out; return }
-    input_focus(mut rt, base.NO_NODE)
+    // A modal confines sequential focus to this document, even in a frame.
+    // Its boundary has the normal body turn before traversal re-enters it.
+    if modal.is_none() && rt.host.view.parent != NO_SLOT {
+        rt.host.events.input.leap = .Out
+    } else {
+        input_focus(mut rt, base.NO_NODE)
+    }
 }
 
 priv fn key_default(mut rt: js.Runtime, n: base.NodeId, k: KeyStroke) {
