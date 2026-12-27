@@ -476,8 +476,8 @@ priv fn bound(mut g: Context, name: str, a: Args, schedule: (mut Context, move D
             if name.starts_with("vertexAttrib") { return attrib_call(mut g,name,a) }
             if name.starts_with("uniform") && a.id[0] != 0 {
                 if a.parent != g.program { return error(mut g,1282) }
-                if name.starts_with("uniformMatrix") && u[1] != 0 && !g.settings.two { return error(mut g,1281) }
-                let e = uniform(mut g.programs[g.program],a.id[0],a.values,uniform_family(name),uniform_size(name))
+                if name.starts_with("uniformMatrix") && a.transpose && !g.settings.two { return error(mut g,1281) }
+                let e = uniform(mut g.programs[g.program],a.id[0],a.values,uniform_family(name),uniform_size(name),name.starts_with("uniformMatrix") && a.transpose)
                 if e != 0 { return error(mut g,e) }
             }
         }
