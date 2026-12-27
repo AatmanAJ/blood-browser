@@ -625,4 +625,3 @@ test "invalid job timezone fails without changing UTC default" {
     assert std.bytes.to_str(utc.body)? == "\"UTC\""
     }
 }
-

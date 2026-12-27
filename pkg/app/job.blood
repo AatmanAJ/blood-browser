@@ -125,7 +125,7 @@ pub struct Job {
     /// The page's date in Unix milliseconds and the seed of its randomness, for runs that must repeat.
     pub clock_ms: f64 = 0.0
     pub seed: str = ""
-    /// IANA time zone for Date and Intl. Empty uses UTC for deterministic jobs.
+    /// IANA time zone for Date and Intl. Empty uses TZ, then UTC for deterministic jobs.
     pub timezone: str = ""
 
     /// Fill `Output.timings`.
