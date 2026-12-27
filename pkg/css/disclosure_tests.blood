@@ -30,16 +30,25 @@ test "the disclosure slot can reveal closed content without changing the open at
     assert !d.has_attr(node,base.atom.OPEN)
 }
 
-test "content visibility does not skip table layout boxes" {
+test "content visibility skips table cells but not tables or captions" {
     let d = dom.Document.new()
     let table = d.create_element("table")
     d.set_attr(table,base.atom.STYLE,"content-visibility:hidden")
     d.append(d.root,table)
+    let caption = d.create_element("caption")
+    d.set_attr(caption,base.atom.STYLE,"content-visibility:hidden")
+    d.append(table,caption)
+    let cell = d.create_element("td")
+    d.set_attr(cell,base.atom.STYLE,"content-visibility:hidden")
+    d.append(table,cell)
     let e = Engine.new(Media {})
     let s = e.style_all(mut d)
-    let v = s.pool[s.of_node[table.ix]]
-    assert v.display is .Table
-    assert !v.content_visibility_hidden
+    let t = s.pool[s.of_node[table.ix]]
+    let c = s.pool[s.of_node[caption.ix]]
+    let td = s.pool[s.of_node[cell.ix]]
+    assert t.display is .Table && !t.content_visibility_hidden
+    assert c.display is .TableCaption && !c.content_visibility_hidden
+    assert td.display is .TableCell && td.content_visibility_hidden
 
     d.set_attr(table,base.atom.STYLE,"content-visibility:auto")
     let auto = e.style_all(mut d)

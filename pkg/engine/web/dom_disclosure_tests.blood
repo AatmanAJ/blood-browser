@@ -17,7 +17,8 @@ test "content visibility suppresses innerText but display none keeps its fallbac
     verify_page(m, "doc.querySelectorAll('div')[1].innerText", "ghost")?
 }
 
-test "content visibility on tables does not suppress innerText" {
-    verify_page("<table style='content-visibility:hidden'><tr><td>Plan USD 19</td></tr></table>", "doc.body.innerText", "Plan USD 19")?
+test "content visibility skips table cells but not tables or captions" {
+    verify_page("<table style='content-visibility:hidden'><caption>Caption</caption><tr><td>Table text</td></tr></table>", "doc.body.innerText", "Caption\nTable text")?
+    verify_page("<table><caption style='content-visibility:hidden'>Caption</caption><tr><td style='content-visibility:hidden'>Cell text</td></tr></table>", "doc.body.innerText", "Caption")?
     verify_page("<div style='content-visibility:hidden'>Plan USD 19</div>", "doc.body.innerText", "")?
 }
