@@ -193,6 +193,17 @@ t('localStorage changes notify other same-context tabs without echo or cross-con
     await peer.evaluate(() => localStorage.setItem('issue-290', 'one'));
     await page.waitForFunction(() => storageLog.length === 1);
     eq(await page.evaluate(() => [storageLog, localStorage.getItem('issue-290')]), [[['issue-290', null, 'one', sourceURL, true]], 'one']);
+    await peer.evaluate(() => { localStorage.removeItem('issue-290'); localStorage.setItem('clear-me', 'yes'); localStorage.clear(); localStorage.setItem('same', 'v'); localStorage.setItem('same', 'v'); });
+    await page.waitForFunction(() => storageLog.length === 5);
+    eq(await page.evaluate(() => storageLog), [
+      ['issue-290', null, 'one', sourceURL, true],
+      ['issue-290', 'one', null, sourceURL, true],
+      ['clear-me', null, 'yes', sourceURL, true],
+      [null, null, null, sourceURL, true],
+      ['same', null, 'v', sourceURL, true],
+    ]);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    eq(await page.evaluate(() => storageLog.length), 5);
     eq(await peer.evaluate(() => storageLog), []);
     eq(await outsider.evaluate(() => [localStorage.getItem('issue-290'), storageLog]), [null, []]);
   } finally { await isolated.close(); }
