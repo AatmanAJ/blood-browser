@@ -14,8 +14,13 @@ priv fn stop_scripts(mut h: Host) {
         }
     }
     h.unsettled = true
-    if h.notes.len() >= 200 { h.notes.truncate(199) }
+    if h.notes.len() >= 199 { h.notes.truncate(198) }
     h.note("page did not settle")
+    let pending: u32 = 0
+    for id in h.loads.keys_view() {
+        if h.loads.get_view(id) is .Some(r) && r.what is .Bound { .. } { pending += 1 }
+    }
+    if pending > 0 { h.note("returned with $pending request${if pending == 1 { "" } else { "s" }} pending") }
     h.scheduler.alarms.clear()
     h.scheduler.micro.clear()
 }

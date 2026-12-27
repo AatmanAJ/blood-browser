@@ -50,6 +50,10 @@ try {
     assert.ok(o.notes.includes(marker) && o.content.includes('ready') && o.ms<2400);
   }
   assert.ok(calls.get('/tick')>1);
+  const pending = await job('text','<p>Loading</p><script>fetch("/hang").then(r=>r.text()).then(t=>document.querySelector("p").textContent=t)</script>');
+  assert.ok(pending.content.includes('Loading'));
+  assert.ok(pending.notes.includes('page did not settle'));
+  assert.ok(pending.notes.includes('returned with 1 request pending'));
   const css = await job('screenshot','<link rel="stylesheet" href="/slow.css"><p>slow</p>');
   assert.ok(css.ms>=470 && !css.notes.includes(marker));
   const hang = await job('screenshot','<p>loaded</p><img src="/hang">');
