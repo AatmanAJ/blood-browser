@@ -51,6 +51,17 @@ test "input: Tab continues from a negative tabindex focus, in both directions" {
     assert p.evaluate("document.activeElement.id")? == "\"top\""
 }
 
+test "input: Tab keeps the positive tabindex ordering from an ordinary stop" {
+    let p = input_page("<a id=top href=#x>top</a><h2 id=heading tabindex=-1>heading</h2><button id=positive tabindex=1>positive</button><button id=disabled disabled>disabled</button><button id=hidden hidden>hidden</button><button id=next>next</button>")?
+    defer p.close()
+    let _ = p.evaluate("top.focus()")?
+    p.press("Tab")?
+    assert p.evaluate("document.activeElement.id")? == "\"positive\""
+    let _ = p.evaluate("next.focus()")?
+    p.press("Shift+Tab")?
+    assert p.evaluate("document.activeElement.id")? == "\"top\""
+}
+
 test "input: execCommand replaces the current selection and fires only input" {
     let p = input_page("<input id=x value='abcd'><textarea></textarea><div contenteditable></div>")?
     defer p.close()
