@@ -103,12 +103,15 @@ priv fn contact_pointer(mut rt: js.Runtime, finger: Contact, kind: str, a: std.j
 }
 
 
-/// Whether the target or an ancestor opted out of native touch scrolling.
-priv fn touch_scroll_allowed(mut rt: js.Runtime, n: base.NodeId) -> bool {
+/// Snapshot the gesture policy through composed ancestors, ending at the nearest
+/// inclusive scroll container as native touch panning does.
+priv fn touch_scroll_allowed(mut h: web.Host, n: base.NodeId) -> bool {
+    h.ensure_layout()
     let at = n
     while at.is_some() {
-        if css.computed_text(rt.host.view.styles,at,.None,"touch-action") == "none" { return false }
-        at = rt.host.doc.at(at).parent
+        if css.computed_text(h.view.styles,at,.None,"touch-action") == "none" { return false }
+        if web.scroll_container(h,at) { break }
+        at = web.flat_parent(h.doc,at)
     }
     true
 }
@@ -130,6 +133,8 @@ priv fn contact_action(mut c: Cdp, mut p: web.Page, i: u64, kind: str, a: std.js
         finger.scroll_at = at
         finger.scroll_origin = at
         finger.scroll_started = false
+        // Snapshot before page event handlers can reparent the target or restyle it.
+        finger.scroll_blocked = false
         c.driver.input.undo.push(.Touch(i))
         finger.primary = !c.driver.input.contacts.any({ other => other.active })
         finger.tap = finger.primary
@@ -145,7 +150,6 @@ priv fn contact_action(mut c: Cdp, mut p: web.Page, i: u64, kind: str, a: std.js
         if moving {
             let off = doc_offset(mut p,finger.doc)
             finger.at = base.Point { x: finger.x.to_f32()-off.x, y: finger.y.to_f32()-off.y }
-            finger.tap = false
         }
     }
     finger.active = start || moving
@@ -162,6 +166,8 @@ priv fn contact_action(mut c: Cdp, mut p: web.Page, i: u64, kind: str, a: std.js
         return
     }
     let mods = c.driver.input.modifiers
+    // The hit-test policy is captured before page handlers may mutate the tree/styles.
+    let policy_blocked = if start { !touch_scroll_allowed(mut p.runtimes[h.ix].host,finger.node) } else { false }
     if start {
         // Keep the implicit capture target rooted while JS can detach it.
         let frame = c.frame_of_doc(finger.doc)
@@ -184,7 +190,7 @@ priv fn contact_action(mut c: Cdp, mut p: web.Page, i: u64, kind: str, a: std.js
     let ok = contact_events(mut p.runtimes[h.ix],c.driver.input,finger,touch)
     // A page that takes the touches wants no click. One that takes the press wants no mouse events.
     if !ok { c.driver.input.contacts[i].tap = false }
-    if start && (!ok || !touch_scroll_allowed(mut p.runtimes[h.ix],finger.node)) {
+    if start && (!ok || policy_blocked) {
         finger.scroll_blocked = true
         c.driver.input.contacts[i].scroll_blocked = true
     }
@@ -199,7 +205,9 @@ priv fn contact_action(mut c: Cdp, mut p: web.Page, i: u64, kind: str, a: std.js
             let moved_y = finger.at.y - finger.scroll_origin.y
             if moved_x * moved_x + moved_y * moved_y >= 9.0 {
                 finger.scroll_started = true
+                finger.tap = false
                 c.driver.input.contacts[i].scroll_started = true
+                c.driver.input.contacts[i].tap = false
             }
         }
         if finger.scroll_started && ok && !finger.scroll_blocked { let _ = web.touch_scroll(mut p.runtimes[h.ix],finger.node,delta.x,delta.y) }
