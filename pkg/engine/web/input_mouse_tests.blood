@@ -132,10 +132,11 @@ test "input: wheel respects root overflow and keeps nested scroll containers usa
     let _ = p.set_content("<style>html{overflow:auto}body{margin:0;width:2000px;height:2000px;overflow:hidden}</style>", "https://events.test/")
     p.scroll_at(400.0, 400.0, 50.0, 50.0)?
     assert p.host.view.scroll == base.Point { x: 50.0, y: 50.0 }
-    // Propagation is per-axis.
+    // Visible is normalized to auto alongside a non-visible opposite axis.
+    // The root's hidden x axis locks x, while the normalized auto y axis scrolls.
     let _ = p.set_content("<style>html{overflow-x:hidden;overflow-y:visible}body{margin:0;width:2000px;height:2000px;overflow-x:visible;overflow-y:hidden}</style>", "https://events.test/")
     p.scroll_at(400.0, 400.0, 50.0, 50.0)?
-    assert p.host.view.scroll == base.Point { x: 0.0, y: 0.0 }
+    assert p.host.view.scroll == base.Point { x: 0.0, y: 50.0 }
     let _ = p.set_content("<style>body{margin:0;width:2000px;height:2000px}</style>", "https://events.test/")
     p.scroll_at(400.0, 400.0, 50.0, 50.0)?
     assert p.host.view.scroll == base.Point { x: 50.0, y: 50.0 }
