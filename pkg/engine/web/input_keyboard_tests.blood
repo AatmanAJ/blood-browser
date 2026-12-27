@@ -101,3 +101,32 @@ test "beforeinput expands deletions in editors and returns no ranges for form fi
     p.press("a")?
     assert p.evaluate("log.join()")? == "\"2-3,3-4,3-3,empty\""
 }
+
+test "input: Tab stays inside the newest modal dialog" {
+    let p = input_page("<a id=before href=#before>before</a><dialog id=one><button id=first>first</button><button id=second>second</button></dialog><a id=after href=#after>after</a><dialog id=two><button id=top>top</button></dialog>")?
+    defer p.close()
+    let _ = p.evaluate("one.showModal()")?
+    assert p.evaluate("document.activeElement.id")? == "\"first\""
+    p.press("Tab")?
+    assert p.evaluate("document.activeElement.id")? == "\"second\""
+    p.press("Tab")?
+    assert p.evaluate("document.activeElement === document.body")? == "true"
+    p.press("Tab")?
+    assert p.evaluate("document.activeElement.id")? == "\"first\""
+    p.press("Shift+Tab")?
+    assert p.evaluate("document.activeElement === document.body")? == "true"
+    p.press("Shift+Tab")?
+    assert p.evaluate("document.activeElement.id")? == "\"second\""
+    let _ = p.evaluate("two.showModal()")?
+    assert p.evaluate("document.activeElement.id")? == "\"top\""
+    p.press("Tab")?
+    assert p.evaluate("document.activeElement === document.body")? == "true"
+    p.press("Tab")?
+    assert p.evaluate("document.activeElement.id")? == "\"top\""
+    let _ = p.evaluate("two.close()")?
+    p.press("Tab")?
+    assert p.evaluate("document.activeElement === document.body")? == "true"
+    p.press("Tab")?
+    assert p.evaluate("document.activeElement.id")? == "\"first\""
+
+}
