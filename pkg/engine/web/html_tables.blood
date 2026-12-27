@@ -27,8 +27,7 @@ priv fn table_put(mut rt: js.Runtime, table: base.NodeId, tag: str, part: base.N
             before = rt.host.doc.at(before).next
         }
     } else if tag != "caption" { before = base.NO_NODE }
-    rt.host.doc.insert(table, part, before)
-    rt.host.inserted(part)
+    pre_insert(mut rt, table, part, before)?
 }
 
 priv fn table_make(mut rt: js.Runtime, table: base.NodeId, tag: str) -> base.NodeId fails { js.Throw } {
