@@ -625,3 +625,11 @@ test "invalid job timezone fails without changing UTC default" {
     assert std.bytes.to_str(utc.body)? == "\"UTC\""
     }
 }
+
+
+test "timezone reaches an iframe before its first dispatched task" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let o = render(Job { what:.Evaluate, timezone:"Asia/Tokyo", source:"let f=document.createElement('iframe');document.body.append(f);[f.contentWindow.eval('new Date(0).getHours()'),f.contentWindow.eval('Intl.DateTimeFormat().resolvedOptions().timeZone')]", html:.Some("<body>") })
+        assert std.bytes.to_str(o.body)? == "[9,\"Asia/Tokyo\"]"
+    }
+}
