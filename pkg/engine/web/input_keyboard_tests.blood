@@ -337,3 +337,22 @@ test "input: focus behind a modal cannot open another dialog before Escape" {
     p.press("Escape")?
     assert p.evaluate("[a.open,b.open]")? == "[false,false]"
 }
+
+test "input: deleting a table part retires its dialogs before Escape" {
+    for (target, action) in [("td", "t.deleteRow(0)"), ("td", "t.rows[0].deleteCell(0)"),
+        ("td", "t.tHead.deleteRow(0)"), ("td", "t.deleteTHead()"),
+        ("tfoot", "t.deleteTFoot()"), ("caption", "t.deleteCaption()")] {
+        let p = input_page("<dialog id=a open closedby=closerequest></dialog><table id=t><caption></caption><thead><tr><td></td></tr></thead><tfoot></tfoot></table>")?
+        defer p.close()
+        p.user_gesture()
+        let _ = p.evaluate("""
+            globalThis.saved=document.createElement('dialog');
+            t.querySelector('$target').append(saved);
+            saved.showModal();
+            $action;
+            """)?
+        assert p.evaluate("[saved.isConnected,saved.matches(':modal'),a.open]")? == "[false,false,true]"
+        p.press("Escape")?
+        assert p.evaluate("a.open")? == "false"
+    }
+}

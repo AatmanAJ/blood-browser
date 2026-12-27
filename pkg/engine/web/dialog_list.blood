@@ -33,6 +33,8 @@ priv fn dialog_connected(mut h: Host, n: base.NodeId) {
     if !connected(h.doc, n) { return }
     let i = field_ix(mut h, n)
     if h.html_api.data[i].dialog_order != 0 { return }
+    // Some DOM operations unlink children without a host removal callback.
+    dialogs_removed(mut h)
     let (groups, last) = dialog_groups(h.view.dialogs)
     h.view.dialogs.serial += 1
     let order = h.view.dialogs.serial
@@ -63,6 +65,7 @@ priv fn dialogs_removed(mut h: Host) {
 /// an older group. Cancel handlers can synchronously close or reopen nodes.
 priv fn dialog_escape(mut rt: js.Runtime) {
     let doc = rt.host.at
+    dialogs_removed(mut rt.host)
     if rt.host.view.dialogs.entries.is_empty() { return }
     let list = rt.host.view.dialogs.entries.clone()
     let i = list.len()
@@ -76,6 +79,7 @@ priv fn dialog_escape(mut rt: js.Runtime) {
         if rt.host.html_api.data[ix].dialog_order != e.order || !connected(rt.host.doc, e.node) { continue }
         if HTMLDialogElement_closed_by(rt, e.node) == "none" { continue }
         // Restoring focus can open another group between two cancel events.
+        dialogs_removed(mut rt.host)
         let (groups, _) = dialog_groups(rt.host.view.dialogs)
         let cancelable = groups < rt.host.view.dialogs.allowed
         if !html_event(mut rt, e.node, "cancel", false, cancelable) { break }
