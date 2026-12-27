@@ -91,14 +91,8 @@ priv fn pop_attribute(mut h: Host, n: base.NodeId, name: base.Atom) {
         }
     }
     if name == base.atom.OPEN && h.doc.is_element(n, base.atom.DIALOG) {
-        let i = field_ix(mut h, n)
-        if !h.doc.has_attr(n, name) {
-            h.html_api.data[i].dialog_order = 0
-            html_flag(mut h.doc, n, dom.F_MODAL, false)
-            h.html_api.data[i].modal = false
-        } else if h.html_api.data[i].dialog_order == 0 {
-            h.html_api.data[i].dialog_order = h.doc.version
-        }
+        if h.doc.has_attr(n, name) { dialog_connected(mut h, n) }
+        else { dialog_unlist(mut h, n) }
     }
     if h.doc.atoms.text(name) == "popovertarget" && h.html_api.fields.lookup(html_key(h, n)) is .Some(i) {
         h.html_api.data[i].pop_target = base.NO_NODE

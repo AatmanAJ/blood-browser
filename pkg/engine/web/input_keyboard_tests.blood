@@ -134,6 +134,7 @@ test "input: Escape targets the foreground modal before unrelated modeless dialo
 test "input: newer dialog inside a modal receives Escape, including cancellation" {
     let p = input_page("<dialog id=outer><dialog closedby=closerequest id=child></dialog></dialog>")?
     defer p.close()
+    p.user_gesture()
     let _ = p.evaluate("outer.showModal();child.show();child.addEventListener('cancel',e=>e.preventDefault(),{once:true})")?
     p.press("Escape")?
     assert p.evaluate("[child.open,outer.open]")? == "[true,true]"
@@ -142,12 +143,46 @@ test "input: newer dialog inside a modal receives Escape, including cancellation
 }
 
 test "input: newest modeless dialog can block Escape regardless of DOM order" {
-    let p = input_page("<dialog id=newer closedby=none></dialog><dialog id=older closedby=closerequest></dialog>")?
+    let p = input_page("<button id=first>one</button><button id=second>two</button><dialog id=newer closedby=none></dialog><dialog id=older closedby=closerequest></dialog>")?
     defer p.close()
-    let _ = p.evaluate("older.show();newer.show()")?
+    let _ = p.evaluate("first.onclick=()=>older.show();second.onclick=()=>newer.show()")?
+    p.click("#first")?
+    p.click("#second")?
     p.press("Escape")?
     assert p.evaluate("[older.open,newer.open]")? == "[true,true]"
     let _ = p.evaluate("newer.close()")?
     p.press("Escape")?
     assert p.evaluate("older.open")? == "false"
+}
+
+test "input: Escape groups skip disabled watchers and stop before older groups" {
+    let p = input_page("<button id=x>open</button><dialog closedby=closerequest id=a></dialog><dialog closedby=closerequest id=b></dialog><dialog closedby=none id=c></dialog>")?
+    defer p.close()
+    let _ = p.evaluate("x.onclick=()=>{a.show();b.show();c.show()}")?
+    p.click("#x")?
+    p.press("Escape")?
+    assert p.evaluate("[a.open,b.open,c.open]")? == "[true,false,true]"
+}
+
+test "input: insertion starts a dialog watcher, editing open does not, reconnect starts another" {
+    let p = input_page("<dialog id=a closedby=closerequest></dialog>")?
+    defer p.close()
+    p.user_gesture()
+    let _ = p.evaluate("a.show();document.body.insertAdjacentHTML('beforeend','<dialog open id=b closedby=closerequest></dialog>');a.setAttribute('open','same')")?
+    p.press("Escape")?
+    assert p.evaluate("[a.open,b.open]")? == "[true,false]"
+    p.user_gesture()
+    let _ = p.evaluate("b.show()")?
+    p.user_gesture()
+    let _ = p.evaluate("const saved=a;saved.remove();document.body.prepend(saved)")?
+    p.press("Escape")?
+    assert p.evaluate("[a.open,b.open]")? == "[false,true]"
+}
+
+test "input: Escape dispatch snapshot excludes a dialog reopened by cancel" {
+    let p = input_page("<dialog open id=a closedby=closerequest></dialog><dialog open id=b closedby=closerequest></dialog>")?
+    defer p.close()
+    let _ = p.evaluate("b.oncancel=()=>{a.close();a.show()}")?
+    p.press("Escape")?
+    assert p.evaluate("[a.open,b.open]")? == "[true,false]"
 }

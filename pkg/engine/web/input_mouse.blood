@@ -153,6 +153,7 @@ priv fn input_up(mut rt: js.Runtime, pressed: base.NodeId, node: base.NodeId, co
 }
 
 priv fn input_click(mut rt: js.Runtime, node: base.NodeId, count: i32) {
+    dialog_gesture(mut rt.host)
     let light = node.is_some() && rt.host.doc.at(node).flags & dom.F_MODAL != 0 && {
         let r = bounding_rect(mut rt.host, node)
         let p = rt.host.events.input.point

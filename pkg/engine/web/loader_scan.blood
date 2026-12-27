@@ -45,10 +45,6 @@ pub fn Host.inserted(mut h: Host, top: base.NodeId) {
     let at = top
     while at.is_some() {
         if h.doc.nodes[at.ix].kind is .Element {
-            if h.doc.is_element(at, base.atom.DIALOG) && h.doc.has_attr(at, base.atom.OPEN) {
-                let i = field_ix(mut h, at)
-                if h.html_api.data[i].dialog_order == 0 { h.html_api.data[i].dialog_order = h.doc.version }
-            }
             if h.doc.is_element(at, base.atom.IMG) && h.o.scripts {
                 if !h.view.csp.is_empty() && h.doc.has_attr(at, base.atom.STYLE) { csp_style_attribute(mut h, at) }
                 image_connected(mut h, at, top)
@@ -211,6 +207,7 @@ priv fn discover(mut h: Host, n: base.NodeId) {
         }
         _ => return
     }
+    if tag == base.atom.DIALOG && h.doc.has_attr(n, base.atom.OPEN) { dialog_connected(mut h, n) }
     if tag == base.atom.IMG || tag == base.atom.INPUT || tag == base.atom.VIDEO {
         if h.o.visuals && connected(h.doc, n) {
             // The scan also comes past what scripts made: `decide_images` has seen to that, or will.
