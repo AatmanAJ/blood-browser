@@ -232,7 +232,10 @@ priv fn awaits_answer(h: Host, heaps: Vec<js.Runtime>) -> bool {
 pub fn pending_script_requests(h: Host) -> u32 {
     let pending: u32 = 0
     for id in h.loads.keys_view() {
-        if h.loads.get_view(id) is .Some(r) && r.what is .Bound { .. } { pending += 1 }
+        if h.loads.get_view(id) is .Some(r) {
+            if r.what is .Bound { api, .. } && api == API_WS { continue }
+            if r.what is .Bound { .. } | .Script(_) { pending += 1 }
+        }
     }
     pending
 }

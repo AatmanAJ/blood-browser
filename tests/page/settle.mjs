@@ -16,6 +16,8 @@ const fixture = http.createServer((req, res) => {
     case '/price': return setTimeout(() => res.end('USD 19'), 3000);
     case '/during-advance': return setTimeout(() => res.end('advanced'), 120);
     case '/two': return;
+    case '/mod.js': res.setHeader('content-type','text/javascript'); return setTimeout(() => res.end('export default "module"'), 3000);
+    case '/mod-fast.js': res.setHeader('content-type','text/javascript'); return res.end('export default "module-fast"');
     case '/slow.css':
       return setTimeout(() => { res.setHeader('content-type','text/css'); res.end('p{color:green}'); }, 500);
     case '/tick': res.setHeader('cache-control','no-store'); res.end('ok'); return;
@@ -74,9 +76,23 @@ try {
   assert.ok(doneShort.content.includes('ok') && !doneShort.notes.some(note => note.includes('request pending')));
   const plural = await job('text','<p>Loading</p><script>fetch("/hang").then(()=>{});fetch("/two").then(()=>{})</script>');
   assert.ok(plural.notes.includes('returned with 2 requests pending'));
+  const modulePending = await defaultJob('<p>Loading</p><script>import("/mod.js").then(m=>document.querySelector("p").textContent=m.default)</script>');
+  assert.ok(modulePending.content.includes('Loading'));
+  assert.ok(modulePending.notes.includes('returned with 1 request pending'));
+  const moduleDone = await defaultJob('<p>Loading</p><script>import("/mod-fast.js").then(m=>document.querySelector("p").textContent=m.default)</script>');
+  assert.ok(moduleDone.content.includes('module-fast') && !moduleDone.notes.some(note => note.includes('request pending')));
   const advanced = await defaultJob('<p>Loading</p><script>setTimeout(()=>fetch("/during-advance").then(r=>r.text()).then(t=>document.querySelector("p").textContent=t),20)</script>','--advance-ms','250');
   assert.ok(advanced.content.includes('advanced'));
   assert.ok(!advanced.notes.some(note => note.includes('request pending')));
+  const plain = await promisify(execFile)(bin, ['text',base,'--html','<p>Loading</p><script>fetch("/price").then(()=>{})</script>'],{timeout:5000});
+  assert.ok(plain.stdout.includes('Loading'));
+  assert.match(plain.stderr, /returned with 1 request pending/);
+  const servicePending = await fetch(api+'/v1/text',{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({html:'<p>Loading</p><script>fetch("/price").then(()=>{})</script>',timeout_ms:6000,json:false}),signal:AbortSignal.timeout(8500)});
+  assert.equal(servicePending.status,200);
+  assert.equal(await servicePending.text(),'Loading');
+  console.log('service headers', [...servicePending.headers]);
+  assert.match([...servicePending.headers].filter(([name])=>name==='x-blood-note').map(([,value])=>value).join(','), /returned with 1 request pending/);
   const css = await job('screenshot','<link rel="stylesheet" href="/slow.css"><p>slow</p>');
   assert.ok(css.ms>=470 && !css.notes.includes(marker));
   const hang = await job('screenshot','<p>loaded</p><img src="/hang">');
