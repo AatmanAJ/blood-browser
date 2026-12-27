@@ -1,0 +1,156 @@
+/// Pixel-side VP8 intra encoder.  Token/RIFF writing lives in frame.blood.
+namespace vp8
+
+@inline
+@overflow(wrap)
+fn clamp8(x: i32) -> u8 { if x < 0 { 0 } else if x > 255 { 255 } else { x.to_u8() } }
+
+@inline
+@overflow(wrap)
+fn rounded_div(x: i32, d: i32) -> i32 { if x >= 0 { (x + d / 2) / d } else { -((-x + d / 2) / d) } }
+
+/// VP8's reversible integer 4x4 forward transform, paired with idct4 below.
+@overflow(wrap)
+fn fdct4(src: [i32]) -> [i32; 16] {
+    let tmp: [i32; 16] = [0; 16]
+    let out: [i32; 16] = [0; 16]
+    for y in 0..4u32 {
+        let a = src[(y * 4).to_u64()] + src[(y * 4 + 3).to_u64()]
+        let b = src[(y * 4 + 1).to_u64()] + src[(y * 4 + 2).to_u64()]
+        let c = src[(y * 4 + 1).to_u64()] - src[(y * 4 + 2).to_u64()]
+        let d = src[(y * 4).to_u64()] - src[(y * 4 + 3).to_u64()]
+        tmp[(y * 4).to_u64()] = a + b
+        tmp[(y * 4 + 1).to_u64()] = d + rounded_div(c * 2217, 2048)
+        tmp[(y * 4 + 2).to_u64()] = a - b
+        tmp[(y * 4 + 3).to_u64()] = rounded_div(d * 5352, 4096) - c
+    }
+    for x in 0..4u32 {
+        let a = tmp[x.to_u64()] + tmp[(8 + x).to_u64()]
+        let b = tmp[(4 + x).to_u64()] + tmp[(12 + x).to_u64()]
+        let c = tmp[(4 + x).to_u64()] - tmp[(12 + x).to_u64()]
+        let d = tmp[x.to_u64()] - tmp[(8 + x).to_u64()]
+        out[x.to_u64()] = a + b
+        out[(4 + x).to_u64()] = d + rounded_div(c * 2217, 2048)
+        out[(8 + x).to_u64()] = a - b
+        out[(12 + x).to_u64()] = rounded_div(d * 5352, 4096) - c
+    }
+    out
+}
+
+/// VP8's integer inverse transform (the scalar form used by the decoder).
+@overflow(wrap)
+fn idct4(coeff: [i32]) -> [i32; 16] {
+    let tmp: [i32; 16] = [0; 16]
+    let out: [i32; 16] = [0; 16]
+    for x in 0..4u32 {
+        let a = coeff[x.to_u64()] + coeff[(8 + x).to_u64()]
+        let b = coeff[x.to_u64()] - coeff[(8 + x).to_u64()]
+        let c = rounded_div(coeff[(4 + x).to_u64()] * 35468, 65536) - rounded_div(coeff[(12 + x).to_u64()] * 20091, 65536)
+        let d = rounded_div(coeff[(4 + x).to_u64()] * 20091, 65536) + rounded_div(coeff[(12 + x).to_u64()] * 35468, 65536)
+        tmp[x.to_u64()] = a + d
+        tmp[(4 + x).to_u64()] = b + c
+        tmp[(8 + x).to_u64()] = b - c
+        tmp[(12 + x).to_u64()] = a - d
+    }
+    for y in 0..4u32 {
+        let a = tmp[(y * 4).to_u64()] + tmp[(y * 4 + 2).to_u64()]
+        let b = tmp[(y * 4).to_u64()] - tmp[(y * 4 + 2).to_u64()]
+        let c = rounded_div(tmp[(y * 4 + 1).to_u64()] * 35468, 65536) - rounded_div(tmp[(y * 4 + 3).to_u64()] * 20091, 65536)
+        let d = rounded_div(tmp[(y * 4 + 1).to_u64()] * 20091, 65536) + rounded_div(tmp[(y * 4 + 3).to_u64()] * 35468, 65536)
+        out[(y * 4).to_u64()] = (a + d + 4) >> 3
+        out[(y * 4 + 1).to_u64()] = (b + c + 4) >> 3
+        out[(y * 4 + 2).to_u64()] = (b - c + 4) >> 3
+        out[(y * 4 + 3).to_u64()] = (a - d + 4) >> 3
+    }
+    out
+}
+
+@inline
+@overflow(wrap)
+fn source_rgba(pixels: [u8], width: u32, height: u32, x: u32, y: u32, channel: u32) -> i32 {
+    let xx = if x < width { x } else { width - 1 }
+    let yy = if y < height { y } else { height - 1 }
+    pixels[((yy * width + xx) * 4 + channel).to_u64()].to_i32()
+}
+
+@inline
+@overflow(wrap)
+fn y_of(pixels: [u8], width: u32, height: u32, x: u32, y: u32) -> i32 {
+    let r = source_rgba(pixels,width,height,x,y,0); let g = source_rgba(pixels,width,height,x,y,1); let b = source_rgba(pixels,width,height,x,y,2)
+    clamp8(((66*r + 129*g + 25*b + 128) >> 8) + 16).to_i32()
+}
+@inline
+@overflow(wrap)
+fn u_of(pixels: [u8], width: u32, height: u32, x: u32, y: u32) -> i32 {
+    let r = source_rgba(pixels,width,height,x,y,0); let g = source_rgba(pixels,width,height,x,y,1); let b = source_rgba(pixels,width,height,x,y,2)
+    clamp8(((-38*r - 74*g + 112*b + 128) >> 8) + 128).to_i32()
+}
+@inline
+@overflow(wrap)
+fn v_of(pixels: [u8], width: u32, height: u32, x: u32, y: u32) -> i32 {
+    let r = source_rgba(pixels,width,height,x,y,0); let g = source_rgba(pixels,width,height,x,y,1); let b = source_rgba(pixels,width,height,x,y,2)
+    clamp8(((112*r - 94*g - 18*b + 128) >> 8) + 128).to_i32()
+}
+
+@overflow(wrap)
+fn encode_one(mut w: BoolWriter, plane: u32, context: u32, src: [i32], pred: i32, dcq: i32, acq: i32, mut recon: [u8], at: u64, stride: u64) -> u32 {
+    let residual: [i32; 16] = [0; 16]
+    for i in 0..16u32 { residual[i.to_u64()] = src[i.to_u64()] - pred }
+    let transformed = fdct4(residual)
+    let qcoef: [i32; 16] = [0; 16]
+    let deq: [i32; 16] = [0; 16]
+    for i in 0..16u32 {
+        let step = if i == 0 { dcq } else { acq }
+        qcoef[i.to_u64()] = rounded_div(transformed[i.to_u64()], step)
+        deq[i.to_u64()] = qcoef[i.to_u64()] * step
+    }
+    let nz = write_block(mut w, plane, context, qcoef)
+    let inv = idct4(deq)
+    for yy in 0..4u32 { for xx in 0..4u32 { recon[at + yy.to_u64() * stride + xx.to_u64()] = clamp8(pred + inv[(yy*4+xx).to_u64()]) } }
+    nz
+}
+
+/// Converts straight RGBA to BT.601 limited-range 4:2:0 and writes DC-predicted
+/// VP8 4x4 residual blocks. The writer has already emitted macroblock modes.
+@overflow(wrap)
+pub fn encode_pixels(mut w: BoolWriter, pixels: [u8], width: u32, height: u32, q: u32) {
+    if width == 0 || height == 0 { return }
+    let mbw = (width + 15) / 16; let mbh = (height + 15) / 16
+    let ys = mbw * 16; let cs = mbw * 8
+    let yrec: Vec<u8> = Vec.filled((ys * mbh * 16).to_u64(), 0)
+    let urec: Vec<u8> = Vec.filled((cs * mbh * 8).to_u64(), 0)
+    let vrec: Vec<u8> = Vec.filled((cs * mbh * 8).to_u64(), 0)
+    let ynz: Vec<u32> = Vec.filled((mbw * mbh * 16).to_u64(), 0)
+    let unz: Vec<u32> = Vec.filled((mbw * mbh * 4).to_u64(), 0)
+    let vnz: Vec<u32> = Vec.filled((mbw * mbh * 4).to_u64(), 0)
+    let dcq = quant_dc(q); let acq = quant_ac(q); let uvdc = quant_dc(if q > 117 { 117 } else { q })
+    for my in 0..mbh { for mx in 0..mbw {
+        let mbi = my * mbw + mx
+        for by in 0..4u32 { for bx in 0..4u32 {
+            let block = by * 4 + bx; let gx = mx * 16 + bx * 4; let gy = my * 16 + by * 4
+            let src: [i32; 16] = [0; 16]; for yy in 0..4u32 { for xx in 0..4u32 { src[(yy*4+xx).to_u64()] = y_of(pixels,width,height,gx+xx,gy+yy) } }
+            let left = if mx == 0 && bx == 0 { 129 } else { yrec[(gy * ys + gx - 1).to_u64()].to_i32() }
+            let top = if my == 0 && by == 0 { 127 } else { yrec[((gy - 1) * ys + gx).to_u64()].to_i32() }
+            let pred = (left + top + 1) >> 1
+            let li = if bx == 0 { if mx == 0 { 0 } else { ynz[(mbi*16 + block - 1).to_u64()] } } else { ynz[(mbi*16 + block - 1).to_u64()] }
+            let ui = if by == 0 { if my == 0 { 0 } else { ynz[((mbi-mbw)*16 + block + 12).to_u64()] } } else { ynz[(mbi*16 + block - 4).to_u64()] }
+            ynz[(mbi*16+block).to_u64()] = encode_one(mut w,3,li+ui,src,pred,dcq,acq,mut yrec,(gy*ys+gx).to_u64(),ys.to_u64())
+        } }
+        for plane in 0..2u32 { for by in 0..2u32 { for bx in 0..2u32 {
+            let block = by*2+bx; let gx = mx*8+bx*4; let gy = my*8+by*4
+            let src: [i32; 16] = [0; 16]
+            for yy in 0..4u32 { for xx in 0..4u32 {
+                let px=(gx+xx)*2; let py=(gy+yy)*2
+                let a=if plane==0 {u_of(pixels,width,height,px,py)} else {v_of(pixels,width,height,px,py)}
+                let b=if plane==0 {u_of(pixels,width,height,px+1,py)} else {v_of(pixels,width,height,px+1,py)}
+                let c=if plane==0 {u_of(pixels,width,height,px,py+1)} else {v_of(pixels,width,height,px,py+1)}
+                let d=if plane==0 {u_of(pixels,width,height,px+1,py+1)} else {v_of(pixels,width,height,px+1,py+1)}
+                src[(yy*4+xx).to_u64()] = (a+b+c+d+2)>>2
+            } }
+            let rec = if plane==0 {urec} else {vrec}; let nzs = if plane==0 {unz} else {vnz}
+            let left=if mx==0&&bx==0 {128} else {rec[(gy*cs+gx-1).to_u64()].to_i32()}; let top=if my==0&&by==0 {128} else {rec[((gy-1)*cs+gx).to_u64()].to_i32()}
+            let li=if bx==0 {if mx==0 {0}else{nzs[(mbi*4+block-1).to_u64()]}} else {nzs[(mbi*4+block-1).to_u64()]}; let ui=if by==0 {if my==0 {0}else{nzs[((mbi-mbw)*4+block+2).to_u64()]}} else {nzs[(mbi*4+block-2).to_u64()]}
+            let got=encode_one(mut w,2,li+ui,src,(left+top+1)>>1,uvdc,acq,mut rec,(gy*cs+gx).to_u64(),cs.to_u64()); nzs[(mbi*4+block).to_u64()]=got
+        } } }
+    } }
+}
