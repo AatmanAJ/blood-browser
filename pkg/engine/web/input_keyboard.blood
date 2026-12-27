@@ -186,7 +186,7 @@ priv fn key_default(mut rt: js.Runtime, n: base.NodeId, k: KeyStroke) {
     if k.key == "Escape" {
         if drop_drag(mut rt) { return }
         if watcher_escape(mut rt) || pop_escape(mut rt) || escape_fullscreen(mut rt) { return }
-        // The foreground modal owns the request even if it declines it.
+        // Limit close requests to the interactive part of the document.
         // DOM order can differ from the order of showModal() calls.
         let modal = base.NO_NODE
         let rank: u64 = 0
@@ -196,16 +196,19 @@ priv fn key_default(mut rt: js.Runtime, n: base.NodeId, k: KeyStroke) {
             let here = rt.host.doc.top_layer.lookup(id) ?? 0
             if modal.is_none() || here >= rank { modal = dlg; rank = here }
         }
-        if modal.is_some() { dialog_close_request(mut rt, modal, false); return }
-        let at = rt.host.doc.nodes.len()
-        while at > 0 {
-            at -= 1
-            let dlg = base.NodeId { ix: at.to_u32() }
-            if rt.host.doc.is_element(dlg, base.atom.DIALOG) && rt.host.doc.has_attr(dlg, base.atom.OPEN) && connected(rt.host.doc, dlg) && HTMLDialogElement_closed_by(rt, dlg) != "none" {
-                dialog_close_request(mut rt, dlg, false)
-                break
-            }
+        // Select by opening order before applying closedby. A canceled or
+        // disabled request must never fall through to an older dialog.
+        let target = base.NO_NODE
+        let latest: u64 = 0
+        for id in 0u32..rt.host.doc.nodes.len().to_u32() {
+            let dlg = base.NodeId { ix: id }
+            if !rt.host.doc.is_element(dlg,base.atom.DIALOG) || !rt.host.doc.has_attr(dlg,base.atom.OPEN) || !connected(rt.host.doc,dlg) { continue }
+            if modal.is_some() && !host_including_ancestor(rt.host.doc,modal,dlg) { continue }
+            let key = html_key(rt.host,dlg)
+            let order = if rt.host.html_api.fields.lookup(key) is .Some(i) { rt.host.html_api.data[i].dialog_order } else { 0 }
+            if target.is_none() || order >= latest { target = dlg; latest = order }
         }
+        if target.is_some() { dialog_close_request(mut rt,target,false) }
         return
     }
     let tag = base.own(html_tag(rt.host.doc, n))

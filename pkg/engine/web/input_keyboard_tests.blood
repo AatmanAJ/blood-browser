@@ -130,3 +130,24 @@ test "input: Escape targets the foreground modal before unrelated modeless dialo
     p.press("Escape")?
     assert p.evaluate("[front.open,behind.open,other.open]")? == "[false,false,true]"
 }
+
+test "input: newer dialog inside a modal receives Escape, including cancellation" {
+    let p = input_page("<dialog id=outer><dialog closedby=closerequest id=child></dialog></dialog>")?
+    defer p.close()
+    let _ = p.evaluate("outer.showModal();child.show();child.addEventListener('cancel',e=>e.preventDefault(),{once:true})")?
+    p.press("Escape")?
+    assert p.evaluate("[child.open,outer.open]")? == "[true,true]"
+    p.press("Escape")?
+    assert p.evaluate("[child.open,outer.open]")? == "[false,true]"
+}
+
+test "input: newest modeless dialog can block Escape regardless of DOM order" {
+    let p = input_page("<dialog id=newer closedby=none></dialog><dialog id=older closedby=closerequest></dialog>")?
+    defer p.close()
+    let _ = p.evaluate("older.show();newer.show()")?
+    p.press("Escape")?
+    assert p.evaluate("[older.open,newer.open]")? == "[true,true]"
+    let _ = p.evaluate("newer.close()")?
+    p.press("Escape")?
+    assert p.evaluate("older.open")? == "false"
+}
