@@ -87,7 +87,6 @@ priv fn advance(mut p: Page, ms: u64, until: u64) fails { LoadError } {
         }
     }
     deliver_arrivals(mut p, limit)
-    if answers_due(p.host) { stop_scripts(mut p.host) }
 }
 
 /// The last callback can occupy the remainder of the requested interval.

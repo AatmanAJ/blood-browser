@@ -14,6 +14,7 @@ const fixture = http.createServer((req, res) => {
   switch (req.url) {
     case '/hang': return;
     case '/price': return setTimeout(() => res.end('USD 19'), 3000);
+    case '/during-advance': return setTimeout(() => res.end('advanced'), 120);
     case '/two': return;
     case '/slow.css':
       return setTimeout(() => { res.setHeader('content-type','text/css'); res.end('p{color:green}'); }, 500);
@@ -64,15 +65,18 @@ try {
   assert.ok(pending.content.includes('Loading') && pending.ms >= 1800 && pending.ms < 2800);
   assert.ok(pending.notes.includes('returned with 1 request pending'));
   const done = await defaultJob('<p>Loading</p><script>fetch("/tick").then(r=>r.text()).then(t=>document.querySelector("p").textContent=t)</script>');
-  assert.ok(done.content.includes('ok') && !done.notes.includes('request pending'));
+  assert.ok(done.content.includes('ok') && !done.notes.some(note => note.includes('request pending')));
   // Retain a short explicit cutoff check independently.
   const shortPending = await job('text','<p>Loading</p><script>fetch("/price").then(r=>r.text()).then(t=>document.querySelector("p").textContent=t)</script>');
   assert.ok(shortPending.notes.includes('page did not settle'));
   assert.ok(shortPending.notes.includes('returned with 1 request pending'));
   const doneShort = await job('text','<p>Loading</p><script>fetch("/tick").then(r=>r.text()).then(t=>document.querySelector("p").textContent=t)</script>');
-  assert.ok(doneShort.content.includes('ok') && !doneShort.notes.includes('request pending'));
+  assert.ok(doneShort.content.includes('ok') && !doneShort.notes.some(note => note.includes('request pending')));
   const plural = await job('text','<p>Loading</p><script>fetch("/hang").then(()=>{});fetch("/two").then(()=>{})</script>');
   assert.ok(plural.notes.includes('returned with 2 requests pending'));
+  const advanced = await defaultJob('<p>Loading</p><script>setTimeout(()=>fetch("/during-advance").then(r=>r.text()).then(t=>document.querySelector("p").textContent=t),20)</script>','--advance-ms','250');
+  assert.ok(advanced.content.includes('advanced'));
+  assert.ok(!advanced.notes.some(note => note.includes('request pending')));
   const css = await job('screenshot','<link rel="stylesheet" href="/slow.css"><p>slow</p>');
   assert.ok(css.ms>=470 && !css.notes.includes(marker));
   const hang = await job('screenshot','<p>loaded</p><img src="/hang">');
