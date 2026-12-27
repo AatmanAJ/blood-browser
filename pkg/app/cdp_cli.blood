@@ -30,6 +30,12 @@ priv fn cdp_config(args: [str], secret: str) -> CdpConfig fails { ApiError } {
     let c = CdpConfig { port: 9222, page: CdpPageConfig {} }
     // `serve` is a service for many clients; Chrome's flags mean one browser for whoever started it.
     let serve = args.len() > 0 && args[0] == "serve"
+    let cdp_mode = false
+    let webdriver_mode = false
+    for arg in args {
+        if arg == "--cdp" { cdp_mode = true }
+        if arg == "--webdriver" { webdriver_mode = true }
+    }
     c.private_clients = serve
     c.token = base.own(secret)
     let private_networks: Option<bool> = .None
@@ -60,7 +66,7 @@ priv fn cdp_config(args: [str], secret: str) -> CdpConfig fails { ApiError } {
             "--token" => c.token = value
             "--max-clients" => c.max_clients = number_in(name, value, 65_536)?
             "--page-memory-mb" => {
-                if !serve || !args.contains("--cdp") || args.contains("--webdriver") { fail bad("--page-memory-mb is only available with serve --cdp") }
+                if !serve || !cdp_mode || webdriver_mode { fail bad("--page-memory-mb is only available with serve --cdp") }
                 let bytes = number_in(name, value, js.MAX_PAGE_LIMIT / 1_048_576)? * 1_048_576
                 if bytes < js.PAGE_LIMIT { fail bad("--page-memory-mb must be at least 768") }
                 c.page.memory_limit = bytes
