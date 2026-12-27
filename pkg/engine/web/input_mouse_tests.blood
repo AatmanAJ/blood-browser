@@ -78,6 +78,7 @@ test "input: keyboard focus and focusVisible override keep their indicators" {
     assert p.evaluate("document.querySelector('#x').matches(':focus-visible')")? == "true"
     let _ = p.evaluate("document.querySelector('#y').focus({focusVisible:true})")?
     assert p.evaluate("document.querySelector('#y').matches(':focus-visible')")? == "true"
+}
 test "input: click preserves selection made by a focus handler" {
     let p = input_page("<input id=x value=12 onfocus='this.select()'>")?
     defer p.close()
