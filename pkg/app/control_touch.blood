@@ -20,6 +20,8 @@ priv struct Contact {
     scroll_blocked: bool = false
     /// The last client position that contributed to scrolling.
     scroll_at: base.Point = base.Point { x: 0.0, y: 0.0 }
+    /// Movement stays a tap until it exceeds this squared CSS-pixel distance.
+    scroll_started: bool = false
     /// The page prevented the press.
     quiet: bool = false
     width: f64 = 1.0
@@ -124,6 +126,7 @@ priv fn contact_action(mut c: Cdp, mut p: web.Page, i: u64, kind: str, a: std.js
         finger.node = hit.node
         finger.at = at
         finger.scroll_at = at
+        finger.scroll_started = false
         c.driver.input.undo.push(.Touch(i))
         finger.primary = !c.driver.input.contacts.any({ other => other.active })
         finger.tap = finger.primary
@@ -182,13 +185,17 @@ priv fn contact_action(mut c: Cdp, mut p: web.Page, i: u64, kind: str, a: std.js
         finger.scroll_blocked = true
         c.driver.input.contacts[i].scroll_blocked = true
     }
-    if moving && finger.primary && ok && !finger.scroll_blocked {
+    if moving && finger.primary {
+        // Every move advances the gesture origin, including a cancelled one: a later
+        // uncancelled move must not replay the cancelled distance.
         let delta = base.Point { x: finger.scroll_at.x - finger.at.x, y: finger.scroll_at.y - finger.at.y }
-        if delta.x != 0.0 || delta.y != 0.0 {
-            let _ = web.touch_scroll(mut p.runtimes[h.ix],finger.node,delta.x,delta.y)
-            finger.scroll_at = finger.at
-            c.driver.input.contacts[i].scroll_at = finger.at
+        finger.scroll_at = finger.at
+        c.driver.input.contacts[i].scroll_at = finger.at
+        if !finger.scroll_started && delta.x * delta.x + delta.y * delta.y >= 9.0 {
+            finger.scroll_started = true
+            c.driver.input.contacts[i].scroll_started = true
         }
+        if finger.scroll_started && ok && !finger.scroll_blocked { let _ = web.touch_scroll(mut p.runtimes[h.ix],finger.node,delta.x,delta.y) }
     }
     if !allowed && start { c.driver.input.contacts[i].quiet = true }
     if kind == "pointerUp" && c.driver.input.contacts[i].tap && p.runtimes[h.ix].host.doc.is_connected(finger.node) {
