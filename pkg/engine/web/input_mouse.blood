@@ -221,8 +221,21 @@ priv fn wheel_scroll(mut h: Host, n: base.NodeId, delta: base.Point) -> bool {
         }
         at = h.doc.at(at).parent
     }
+    // The viewport takes its scrolling policy from the root, or from the
+    // body when the root leaves that policy visible.  A clipped root/body
+    // must not fall through to viewport scrolling.
+    let root = root_element(h.doc)
+    let policy = if root.is_some() && root.ix < h.view.tree.of_node.len() {
+        let box = h.view.tree.of_node[root.ix]
+        if box < h.view.tree.boxes.len() {
+            let style = h.view.tree.boxes[box].style
+            if style < h.view.styles.pool.len() { h.view.styles.pool[style] } else { return false }
+        } else { return false }
+    } else { return false }
     let pos = h.view.scroll
-    scroll_to(mut h, .Viewport, base.Point { x: pos.x + delta.x, y: pos.y + delta.y })
+    let x = if policy.overflow_x is .Auto | .Scroll { pos.x + delta.x } else { pos.x }
+    let y = if policy.overflow_y is .Auto | .Scroll { pos.y + delta.y } else { pos.y }
+    scroll_to(mut h, .Viewport, base.Point { x, y })
 }
 
 /// A wheel turn over a frame that had no more to scroll: the pages around it go on.
