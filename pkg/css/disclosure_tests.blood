@@ -55,3 +55,37 @@ test "content visibility skips table cells but not tables or captions" {
     let a = auto.pool[auto.of_node[table.ix]]
     assert !a.content_visibility_hidden && !a.content_visibility_auto
 }
+
+
+test "content visibility CSSOM preserves values on skipped-ineligible boxes" {
+    let d = dom.Document.new()
+    let table = d.create_element("table")
+    d.set_attr(table,base.atom.STYLE,"content-visibility:auto")
+    d.append(d.root,table)
+    let caption = d.create_element("caption")
+    d.set_attr(caption,base.atom.STYLE,"content-visibility:hidden")
+    d.append(table,caption)
+    let cell = d.create_element("td")
+    d.set_attr(cell,base.atom.STYLE,"content-visibility:auto")
+    d.append(table,cell)
+    let inline = d.create_element("span")
+    d.set_attr(inline,base.atom.STYLE,"content-visibility:hidden")
+    d.append(d.root,inline)
+    let contents = d.create_element("div")
+    d.set_attr(contents,base.atom.STYLE,"display:contents;content-visibility:auto")
+    d.append(d.root,contents)
+    let div = d.create_element("div")
+    d.set_attr(div,base.atom.STYLE,"content-visibility:auto")
+    d.append(d.root,div)
+    let unset = d.create_element("div")
+    d.append(d.root,unset)
+    let e = Engine.new(Media {})
+    let s = e.style_all(mut d)
+    assert computed_text(s,table,.None,"content-visibility") == "auto"
+    assert computed_text(s,caption,.None,"content-visibility") == "hidden"
+    assert computed_text(s,cell,.None,"content-visibility") == "auto"
+    assert computed_text(s,inline,.None,"content-visibility") == "hidden"
+    assert computed_text(s,contents,.None,"content-visibility") == "auto"
+    assert computed_text(s,div,.None,"content-visibility") == "auto"
+    assert computed_text(s,unset,.None,"content-visibility") == "visible"
+}
