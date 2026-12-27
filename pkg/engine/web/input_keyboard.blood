@@ -167,7 +167,10 @@ priv fn input_tab(mut rt: js.Runtime, from: base.NodeId, reverse: bool) {
     let seen = from.is_none()
     for i in 0..list.len() {
         if list[i] == from { next = i + 1; break }
-        if !seen && rt.host.doc.precedes(from, list[i]) { next = i; seen = true; break }
+        if !seen {
+            let after = if reverse { rt.host.doc.precedes(list[i], from) } else { rt.host.doc.precedes(from, list[i]) }
+            if after { next = i; seen = true; break }
+        }
     }
     if next < list.len() {
         let n = list[next]
