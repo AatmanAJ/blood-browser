@@ -201,4 +201,3 @@ interface Sanitizer {
   readonly attribute any gamepad;
 };
 dictionary GamepadEventInit : EventInit { any gamepad = null; };
-
