@@ -198,7 +198,6 @@ priv fn dispatch(mut p: Page, move task: Task) -> bool {
         p.host.clock.add("realm", (now() - creating) / 1000)
     }
     let ix = p.host.view.scripts.realm
-    p.runtimes[ix].host.o.memory_limit = p.memory_limit
     let doc = p.host.at
     let before: (u64, u64) = if p.host.o.timings { render_times(p.host.clock) } else { (0, 0) }
     let start = now()
