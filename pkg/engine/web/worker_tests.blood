@@ -8,6 +8,15 @@ priv fn worker_wait(mut p: Page, expected: str) -> bool {
     true
 }
 
+/// Function waits may return at the page soft-settle cutoff without a result; heap tests need a bounded completion window.
+priv fn worker_heap_wait(mut p: Page, expected: str) -> bool {
+    p.wait(.Function(base.own(expected)), 4000) catch { LoadError { .. } => {
+        for note in p.host.notes { let _ = dbg(note.clone()) }
+        return false
+    } }
+    !p.host.unsettled
+}
+
 test "dedicated worker isolates globals and transfers a graph with a subview" {
     let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
     defer p.close()
@@ -44,7 +53,9 @@ test "classic and module workers have 128 MiB headroom" {
     defer p.close()
     let _ = p.set_content("<p>hi", "https://a.test/p")
     let _ = p.evaluate("var source=URL.createObjectURL(new Blob([\"var keep=[];for(var i=0;i<128;i++)keep.push(new Array(16384).fill(i));postMessage('ok')\"],{type:'text/javascript'})),classicResult,moduleResult;{const worker=new Worker(source);worker.onmessage=e=>classicResult=e.data;worker.onerror=e=>classicResult=e.message}{const worker=new Worker(source,{type:'module'});worker.onmessage=e=>moduleResult=e.data;worker.onerror=e=>moduleResult=e.message}")?
-    assert worker_wait(mut p, "classicResult==='ok' && moduleResult==='ok'")
+    assert worker_heap_wait(mut p, "classicResult!==undefined && moduleResult!==undefined")
+    assert p.evaluate("classicResult==='ok'")? == "true"
+    assert p.evaluate("moduleResult==='ok'")? == "true"
 }
 
 test "classic worker heap overflow remains bounded" {
@@ -52,7 +63,8 @@ test "classic worker heap overflow remains bounded" {
     defer p.close()
     let _ = p.set_content("<p>hi", "https://a.test/p")
     let _ = p.evaluate("var source=URL.createObjectURL(new Blob([\"var keep=[];for(var i=0;i<1024;i++)keep.push(new Array(16384).fill(i));postMessage('unexpected')\"],{type:'text/javascript'})),result;const worker=new Worker(source);worker.onmessage=e=>result=e.data;worker.onerror=e=>result=e.message")?
-    assert worker_wait(mut p, "result && result.includes('heap limit')")
+    assert worker_heap_wait(mut p, "result!==undefined")
+    assert p.evaluate("result.includes('heap limit')")? == "true"
 }
 
 test "concurrent worker heaps remain independently bounded" {
@@ -60,7 +72,8 @@ test "concurrent worker heaps remain independently bounded" {
     defer p.close()
     let _ = p.set_content("<p>hi", "https://a.test/p")
     let _ = p.evaluate("var source=URL.createObjectURL(new Blob([\"var keep=[];for(var i=0;i<128;i++)keep.push(new Array(16384).fill(i));postMessage('ok')\"],{type:'text/javascript'})),results=[];for(const type of ['classic','module','classic','module']){const worker=new Worker(source,{type});worker.onmessage=e=>results.push(e.data);worker.onerror=e=>results.push(e.message)}")?
-    assert worker_wait(mut p, "results.length===4 && results.every(x=>x==='ok')")
+    assert worker_heap_wait(mut p, "results.length===4")
+    assert p.evaluate("results.every(x=>x==='ok')")? == "true"
 }
 
 test "retiring workers releases pending mail but preserves messages to the page" {
