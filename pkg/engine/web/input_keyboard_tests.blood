@@ -109,6 +109,20 @@ test "input: assigned headings occupy their slot and excluded hosts are skipped"
     assert p.evaluate("document.activeElement.id")? == "\"next\""
 }
 
+test "input: manual slot Tab follows the button that has a layout box" {
+    let p = input_page("<h2 id=heading tabindex=-1>heading</h2><div id=host><button id=assigned>assigned</button></div><button id=next>next</button>")?
+    defer p.close()
+    let _ = p.evaluate("""
+        const r=host.attachShadow({mode:'open',slotAssignment:'manual'});
+        r.innerHTML='<slot><button id=fallback>fallback</button></slot>';
+        r.querySelector('slot').assign(assigned);
+        globalThis.visible=assigned.getBoundingClientRect().width>0 ? assigned : r.querySelector('button');
+        heading.focus();
+        """)?
+    p.press("Tab")?
+    assert p.evaluate("(host.shadowRoot.activeElement || document.activeElement)===visible")? == "true"
+}
+
 test "input: execCommand replaces the current selection and fires only input" {
     let p = input_page("<input id=x value='abcd'><textarea></textarea><div contenteditable></div>")?
     defer p.close()
