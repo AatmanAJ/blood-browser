@@ -336,6 +336,11 @@ pub fn user_wheel(mut rt: js.Runtime, n: base.NodeId, p: Pointer, dx: f32, dy: f
     input_wheel(mut rt, if n.is_some() { n } else { rt.host.doc.root }, p.at, base.Point { x: dx, y: dy })
 }
 
+/// Native touch panning uses the scroll default action directly; it must not emit wheel events.
+pub fn touch_scroll(mut rt: js.Runtime, n: base.NodeId, dx: f32, dy: f32) -> bool {
+    wheel_scroll(mut rt.host, if n.is_some() { n } else { rt.host.doc.root }, base.Point { x: dx, y: dy })
+}
+
 /// What a tap does once its own events are through: the mouse events that pages without touch rely on,
 /// unless `quiet`, and the click.
 pub fn user_tap(mut rt: js.Runtime, n: base.NodeId, p: Pointer, finger: i32, quiet: bool) {

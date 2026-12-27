@@ -16,6 +16,8 @@ priv struct Contact {
     active: bool = false
     primary: bool = false
     tap: bool = false
+    /// A cancelled start disables the whole native scroll gesture.
+    scroll_blocked: bool = false
     /// The last client position that contributed to scrolling.
     scroll_at: base.Point = base.Point { x: 0.0, y: 0.0 }
     /// The page prevented the press.
@@ -96,6 +98,17 @@ priv fn contact_pointer(mut rt: js.Runtime, finger: Contact, kind: str, a: std.j
     web.dispatch_event(mut rt,target,h,true)
 }
 
+
+/// Whether the target or an ancestor opted out of native touch scrolling.
+priv fn touch_scroll_allowed(mut rt: js.Runtime, n: base.NodeId) -> bool {
+    let at = n
+    while at.is_some() {
+        if css.computed_text(rt.host.view.styles,at,.None,"touch-action") == "none" { return false }
+        at = rt.host.doc.at(at).parent
+    }
+    true
+}
+
 priv fn contact_action(mut c: Cdp, mut p: web.Page, i: u64, kind: str, a: std.json.Value) fails { DriverError } {
     let finger = c.driver.input.contacts[i].clone()
     let start = kind == "pointerDown"
@@ -114,6 +127,7 @@ priv fn contact_action(mut c: Cdp, mut p: web.Page, i: u64, kind: str, a: std.js
         c.driver.input.undo.push(.Touch(i))
         finger.primary = !c.driver.input.contacts.any({ other => other.active })
         finger.tap = finger.primary
+        finger.scroll_blocked = false
         finger.quiet = false
         if !finger.primary { for other in mut c.driver.input.contacts { other.tap = false } }
         c.touched = true
@@ -164,12 +178,14 @@ priv fn contact_action(mut c: Cdp, mut p: web.Page, i: u64, kind: str, a: std.js
     let ok = contact_events(mut p.runtimes[h.ix],c.driver.input,finger,touch)
     // A page that takes the touches wants no click. One that takes the press wants no mouse events.
     if !ok { c.driver.input.contacts[i].tap = false }
-    if moving && finger.primary && ok {
+    if start && (!ok || !touch_scroll_allowed(mut p.runtimes[h.ix],finger.node)) {
+        finger.scroll_blocked = true
+        c.driver.input.contacts[i].scroll_blocked = true
+    }
+    if moving && finger.primary && ok && !finger.scroll_blocked {
         let delta = base.Point { x: finger.scroll_at.x - finger.at.x, y: finger.scroll_at.y - finger.at.y }
         if delta.x != 0.0 || delta.y != 0.0 {
-            let _ = web.user_wheel(mut p.runtimes[h.ix],finger.node,web.Pointer {
-                at: finger.at, shift: mods & MOD_SHIFT != 0, ctrl: mods & MOD_CTRL != 0, alt: mods & MOD_ALT != 0, meta: mods & MOD_META != 0
-            },delta.x,delta.y)
+            let _ = web.touch_scroll(mut p.runtimes[h.ix],finger.node,delta.x,delta.y)
             finger.scroll_at = finger.at
             c.driver.input.contacts[i].scroll_at = finger.at
         }

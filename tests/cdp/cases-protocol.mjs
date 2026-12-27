@@ -118,20 +118,26 @@ t('buttonless release clears a pending drag without clicking', async ({ cdp, eq 
   eq((await send('Runtime.evaluate', { expression: 'log.join()' })).result.value, 'mousedown');
 });
 
-t('CDP touch drags scroll unless touchmove cancels or touch-action disables it', async ({ cdp, eq }) => {
+t('CDP touch drags use only the touch scroll default action', async ({ cdp, eq }) => {
   const { send } = await cdp.page();
   const evaluate = async expression => (await send('Runtime.evaluate', { expression })).result.value;
-  const swipe = async () => {
-    await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 80, y: 180, id: 1 }] });
-    await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 80, y: 80, id: 1 }] });
+  const swipe = async (from = 180, to = 80) => {
+    await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 80, y: from, id: 1 }] });
+    await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 80, y: to, id: 1 }] });
     await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   };
-  await evaluate(`document.body.innerHTML = '<div style="height:2000px"></div>'; window.moves = 0;
-    addEventListener('touchmove', () => moves++, { passive: false })`);
+  await evaluate(`document.body.innerHTML = '<div style=\"height:2000px\"></div>'; window.moves = 0; window.wheels = 0;
+    addEventListener('touchmove', () => moves++, { passive: false }); addEventListener('wheel', () => wheels++)`);
   await swipe();
-  eq(await evaluate('JSON.stringify([moves, scrollY > 0])'), '[1,true]');
+  eq(await evaluate('JSON.stringify([moves, scrollY > 0, wheels])'), '[1,true,0]');
   await evaluate(`scrollTo(0, 0); addEventListener('touchmove', e => e.preventDefault(), { passive: false })`);
   await swipe();
+  eq(await evaluate('scrollY'), 0);
+  await evaluate(`document.body.innerHTML = '<div style=\"touch-action:none;height:2000px\"></div>'; scrollTo(0,0)`);
+  await swipe();
+  eq(await evaluate('scrollY'), 0);
+  await evaluate(`document.body.innerHTML = '<div style=\"height:2000px\"></div>'; scrollTo(0,0)`);
+  await swipe(180, 178);
   eq(await evaluate('scrollY'), 0);
 });
 
