@@ -51,6 +51,35 @@ pub fn Host.storage_edit(mut h: Host, origin: str, session: bool, key: Option<st
     true
 }
 
+
+/// Apply a same-context localStorage update received from another page and
+/// queue its event for this document only. The caller has already enforced
+/// browser-context routing; origin and session checks remain defensive here.
+pub fn Host.receive_storage_change(mut h: Host, origin: str, move key: Option<str>, move old: Option<str>, move value: Option<str>, url: str) {
+    if origin == "" || origin == "null" || h.view.retired || frame_origin(h,h.at) != origin { return }
+    let i = h.platform.areas.len().to_u32()
+    for j in 0u32..i { if !h.platform.areas[j].session && h.platform.areas[j].origin == origin { i=j; break } }
+    if i == h.platform.areas.len() {
+        let file = storage_file(h.platform.session_name,origin)
+        let data = storage_load(mut h,file)
+        h.platform.areas.push(StorageArea { origin:base.own(origin),session:false,data:move data,file:move file })
+    }
+    if key is .Some(k) {
+        if value is .Some(v) { h.platform.areas[i].data.items.insert(k.clone(),v.clone()) }
+        else { let _ = h.platform.areas[i].data.items.shift_remove(k) }
+    } else { h.platform.areas[i].data = StorageData {} }
+    let bytes:u64 = 0
+    h.platform.areas[i].data.items.for_each { k,v => bytes += storage_size(k)+storage_size(v) }
+    h.platform.areas[i].data.bytes = bytes
+    if !h.o.scripts || h.view.scripts.realm == NO_SLOT || h.platform.realm.worker_cls != 0 { return }
+    let size = url.len()+string_space(key)+string_space(old)+string_space(value)
+    if h.platform.realm.changes.len() >= 1024 || h.platform.realm.change_bytes+size > 16777216 { return }
+    let init = StorageEventInit { url:base.own(url),key:move key,old_value:move old,new_value:move value }
+    h.platform.realm.changes.push(StorageChange { area:i,init:move init,bytes:size })
+    h.platform.realm.change_bytes += size
+    h.schedule(.Platform,STORAGE_TASK,0,false)
+}
+
 pub struct StorageNotice {
     pub origin: str
     pub session: bool
@@ -63,7 +92,7 @@ pub fn Host.take_storage_notices(mut h: Host) -> Vec<StorageNotice> {
     std.mem.take(mut h.platform.notices)
 }
 priv fn storage_notice(mut h: Host, area: u32, key: Option<str>, old: Option<str>, value: Option<str>) {
-    if !h.tools.on || !h.platform.observe_storage || h.platform.notices.len() >= 4096 { return }
+    if !h.tools.on || h.platform.notices.len() >= 4096 { return }
     let a: view StorageArea = h.platform.areas[area]
     let size = a.origin.len()+string_space(key)+string_space(old)+string_space(value)
     if h.platform.notice_bytes+size > 8388608 { return }

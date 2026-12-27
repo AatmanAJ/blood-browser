@@ -178,6 +178,22 @@ t('cookies', async ({ page, context, base, eq, ok }) => { await context.addCooki
 t('storageState', async ({ browser, page, context, base, eq }) => { await page.goto(base + '/set-cookie'); await page.evaluate(() => localStorage.setItem('x', 'y')); const s = await context.storageState(); eq(s.cookies.length, 2); eq(s.origins[0].localStorage, [{ name: 'x', value: 'y' }]); const c = await browser.newContext({ storageState: s }); const p = await c.newPage(); await p.goto(base + '/'); eq(await p.evaluate(() => localStorage.getItem('x')), 'y'); await c.close(); });
 t('several contexts and pages', async ({ browser, context, page, base, eq }) => { const c = await browser.newContext(); const p = await c.newPage(); await Promise.all([page.goto(base + '/'), p.goto(base + '/second')]); eq([await page.title(), await p.title()], ['Home', 'Second']); const q = await context.newPage(); eq(context.pages().length, 2); await q.close(); eq(context.pages().length, 1); await c.close(); });
 t('localStorage is shared in a context', async ({ page, context, base, eq }) => { await page.goto(base + '/'); await page.evaluate(() => localStorage.setItem('s', '1')); const p = await context.newPage(); await p.goto(base + '/second'); eq(await p.evaluate(() => localStorage.getItem('s')), '1'); });
+t('localStorage changes notify other same-context tabs without echo or cross-context leakage', async ({ browser, page, context, base, eq }) => {
+  await page.goto(base + '/');
+  const peer = await context.newPage();
+  await peer.goto(base + '/second');
+  const isolated = await browser.newContext();
+  const outsider = await isolated.newPage();
+  try {
+    await outsider.goto(base + '/');
+    await page.evaluate(() => { window.storageLog = []; addEventListener('storage', e => storageLog.push([e.key, e.oldValue, e.newValue, e.url, e.storageArea === localStorage])); });
+    await peer.evaluate(() => { window.storageLog = []; addEventListener('storage', e => storageLog.push([e.key, e.oldValue, e.newValue, e.url, e.storageArea === localStorage])); localStorage.setItem('issue-290', 'one'); });
+    await page.waitForFunction(() => storageLog.length === 1);
+    eq(await page.evaluate(() => [storageLog, localStorage.getItem('issue-290')]), [[['issue-290', null, 'one', location.origin + '/', true]], 'one']);
+    eq(await peer.evaluate(() => storageLog), []);
+    eq(await outsider.evaluate(() => [localStorage.getItem('issue-290'), window.storageLog ?? []]), [null, []]);
+  } finally { await isolated.close(); }
+});
 t('a request through the context', async ({ context, page, base, eq }) => { await page.goto(base + '/set-cookie'); const r = await context.request.get(base + '/api/echo'); eq((await r.json()).headers.cookie.includes('a=1'), true); });
 
 // Events
