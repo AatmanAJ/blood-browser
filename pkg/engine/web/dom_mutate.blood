@@ -251,7 +251,7 @@ pub fn replace_all(mut rt: js.Runtime, parent: base.NodeId, node: base.NodeId) {
 /// Remove every child without recording it. Quick when nothing has to hear of single nodes.
 priv fn remove_children(mut rt: js.Runtime, parent: base.NodeId) -> Vec<base.NodeId> {
     let s: view DomState = rt.host.dom
-    let slow = s.live_ranges > 0 || s.live_iterators > 0 || rt.host.doc.shadows > 0 || s.custom.active() || s.watched.len() > 0
+    let slow = !rt.host.doc.top_layer.is_empty() || s.live_ranges > 0 || s.live_iterators > 0 || rt.host.doc.shadows > 0 || s.custom.active() || s.watched.len() > 0
     if !slow {
         let list = rt.host.doc.take_children(parent)
         rt.host.after_removal()

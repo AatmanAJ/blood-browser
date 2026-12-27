@@ -56,3 +56,12 @@ test "input: detached modals reset and rendered inert slots are skipped" {
     p.press("Shift+Tab")?
     assert p.evaluate("document.activeElement.id")? == "\"ok\""
 }
+
+test "input: replacing a subtree clears modal status and negative radio stops cannot suppress others" {
+    let p = input_page("<div id=holder><dialog id=dlg><button>inside</button></dialog></div><dialog id=m><button id=start>start</button><input id=free name=g type=radio><input name=g type=radio tabindex=-1 checked><button>end</button></dialog>")?
+    defer p.close()
+    assert p.evaluate("const d=dlg;d.showModal();holder.replaceChildren();holder.append(d);d.open && !d.matches(':modal')")? == "true"
+    let _ = p.evaluate("m.showModal();start.focus()")?
+    p.press("Tab")?
+    assert p.evaluate("document.activeElement.id")? == "\"free\""
+}
