@@ -18,8 +18,6 @@ description: Settings read by the browser and its doctor command.
 | `BLOOD_REPLAY_IO` | Experimental: set to 1 to take ready network answers in a fixed order. Only with a fixed clock and random seed. |
 | `BLOOD_CC` | Clang executable for the build and doctor check. |
 | `HOME` | Base directory for user fonts and default cache paths. |
-| `USERPROFILE` | Windows fallback base directory for user fonts and default cache paths. |
-| `LOCALAPPDATA` | Windows local application-data directory for font discovery. |
 | `XDG_DATA_HOME` | User data directory for font discovery. Defaults to .local/share under HOME. |
 | `XDG_CACHE_HOME` | Cache root. Defaults to Library/Caches on macOS, .cache elsewhere, under HOME. |
 | `FONTCONFIG_FILE` | Font configuration file. Defaults to /etc/fonts/fonts.conf. |
@@ -42,7 +40,7 @@ Use `BLOOD_BROWSER_PROVIDER` and `BLOOD_BROWSER_MODEL` to select the provider an
 
 | Search service | Key |
 | --- | --- |
-| `context.dev` | `CONTEXT_DEV_API_KEY` |
+| [`context.dev`](https://link.context.dev/blood) | `CONTEXT_DEV_API_KEY` |
 | `tavily` | `TAVILY_API_KEY` |
 | `brave` | `BRAVE_SEARCH_API_KEY` |
 

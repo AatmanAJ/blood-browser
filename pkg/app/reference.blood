@@ -74,8 +74,6 @@ priv fn reference_json() -> str {
         Pair { name: "BLOOD_REPLAY_IO", value: "Experimental: set to 1 to take ready network answers in a fixed order. Only with a fixed clock and random seed." },
         Pair { name: "BLOOD_CC", value: "Clang executable for the build and doctor check." },
         Pair { name: "HOME", value: "Base directory for user fonts and default cache paths." },
-        Pair { name: "USERPROFILE", value: "Windows fallback base directory for user fonts and default cache paths." },
-        Pair { name: "LOCALAPPDATA", value: "Windows local application-data directory for font discovery." },
         Pair { name: "XDG_DATA_HOME", value: "User data directory for font discovery. Defaults to .local/share under HOME." },
         Pair { name: "XDG_CACHE_HOME", value: "Cache root. Defaults to Library/Caches on macOS, .cache elsewhere, under HOME." },
         Pair { name: "FONTCONFIG_FILE", value: "Font configuration file. Defaults to /etc/fonts/fonts.conf." }
