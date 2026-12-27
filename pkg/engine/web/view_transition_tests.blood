@@ -101,3 +101,14 @@ test "view transition supersession never invokes a promise's overridden then" {
         """)?
     p.wait(.Function("result==='updated,true'"), 1000)?
 }
+
+test "view transitions with a null update have no callback" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts:true, visuals:false })
+    defer p.close()
+    let _ = p.evaluate("""
+        globalThis.done=false;
+        const t=document.startViewTransition({update:null});
+        Promise.all([t.ready,t.updateCallbackDone,t.finished]).then(()=>done=true);
+        """)?
+    p.wait(.Function("done"), 1000)?
+}

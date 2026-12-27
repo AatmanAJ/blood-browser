@@ -26,7 +26,7 @@ pub fn Document_start_view_transition(mut rt: js.Runtime, this: base.NodeId, opt
         else if options.is_object() {
             let key = rt.key("update")
             let update = rt.get(options, key)?
-            if update == js.UNDEFINED { js.NULL } else { web.bind.to_callback(mut rt, update)? }
+            if update.is_nullish() { js.NULL } else { web.bind.to_callback(mut rt, update)? }
         } else { fail rt.type_error("The callback must be a function") }
     // A newer transition aborts the visual phase of the prior active one.
     for i in 0..rt.host.slots.view_transition.at.len() {
