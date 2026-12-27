@@ -157,12 +157,16 @@ t('CDP touch drags have isolated scroll default actions', async ({ cdp, eq }) =>
   await evaluate(`document.body.innerHTML='<button id=button style=\"height:2000px;width:200px\">tap</button>';window.jitterClicks=0;button.onclick=()=>jitterClicks++;scrollTo(0,0)`);
   await swipe(180,178);
   eq(await evaluate('JSON.stringify([scrollY,jitterClicks])'), '[0,1]');
-  await evaluate(`document.body.innerHTML='<iframe style=\"border:0;transform:scale(2);transform-origin:0 0\" srcdoc=\"<button id=button style=\"height:200px;width:200px\">tap</button><script>window.clicks=0;button.onclick=()=>clicks++<\/script>\"></iframe>';window.frame=document.querySelector('iframe')`);
+  await evaluate(`document.body.innerHTML=''; window.frame=document.createElement('iframe'); frame.style.cssText='position:absolute;left:0;top:0;border:0;transform:scale(2);transform-origin:0 0'; document.body.append(frame); const d=frame.contentDocument; d.body.innerHTML='<button id=button style=\"height:200px;width:200px\">tap</button>'; d.defaultView.clicks=0; d.getElementById('button').onclick=()=>d.defaultView.clicks++`);
+  eq(await evaluate('frame.contentDocument.getElementById("button").textContent'), 'tap');
+  await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 100, y: 100, id: 9 }] });
+  await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  eq(await evaluate('frame.contentWindow.clicks'), 1);
   await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 100, y: 100, id: 9 }] });
   await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 75, y: 75, id: 9 }] });
   await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 50, y: 50, id: 9 }] });
   await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-  eq(await evaluate('frame.contentWindow?.clicks ?? 0'), 0);
+  eq(await evaluate('frame.contentWindow.clicks'), 1);
   await evaluate(`document.body.innerHTML='<button id=button style=\"height:2000px;width:200px\">tap</button>';window.clicks=0;button.onclick=()=>clicks++;scrollTo(0,0)`);
   await swipe(180,160,10);
   eq(await evaluate('JSON.stringify([scrollY > 0, clicks])'), '[true,0]');
