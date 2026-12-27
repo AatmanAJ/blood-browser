@@ -186,17 +186,7 @@ priv fn key_default(mut rt: js.Runtime, n: base.NodeId, k: KeyStroke) {
     if k.key == "Escape" {
         if drop_drag(mut rt) { return }
         if watcher_escape(mut rt) || pop_escape(mut rt) || escape_fullscreen(mut rt) { return }
-        // Limit close requests to the interactive part of the document.
-        // DOM order can differ from the order of showModal() calls.
-        let modal = base.NO_NODE
-        let rank: u64 = 0
-        for id in rt.host.doc.top_layer.keys_view() {
-            let dlg = base.NodeId { ix: id }
-            if rt.host.doc.at(dlg).flags & dom.F_MODAL == 0 || !connected(rt.host.doc, dlg) || !rt.host.doc.has_attr(dlg, base.atom.OPEN) { continue }
-            let here = rt.host.doc.top_layer.lookup(id) ?? 0
-            if modal.is_none() || here >= rank { modal = dlg; rank = here }
-        }
-        dialog_escape(mut rt, modal)
+        dialog_escape(mut rt)
         return
     }
     let tag = base.own(html_tag(rt.host.doc, n))

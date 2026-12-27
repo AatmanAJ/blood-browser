@@ -110,6 +110,7 @@ test "input: Escape observes closedby, cancellation and manual close" {
     assert p.evaluate("initial")? == "\"none:none\""
     p.press("Escape")?
     assert p.evaluate("d.open")? == "true"
+    p.user_gesture()
     let _ = p.evaluate("d.setAttribute('closedby','closerequest');d.addEventListener('cancel',e=>e.preventDefault(),{once:true})")?
     p.press("Escape")?
     assert p.evaluate("d.open")? == "true"
@@ -122,7 +123,11 @@ test "input: Escape observes closedby, cancellation and manual close" {
 test "input: Escape targets the foreground modal before unrelated modeless dialogs" {
     let p = input_page("<dialog id=front></dialog><dialog id=behind></dialog><dialog open id=other></dialog>")?
     defer p.close()
-    let _ = p.evaluate("behind.showModal();front.showModal();front.addEventListener('cancel',e=>e.preventDefault(),{once:true})")?
+    p.user_gesture()
+    let _ = p.evaluate("behind.showModal()")?
+    p.user_gesture()
+    let _ = p.evaluate("front.showModal();front.addEventListener('cancel',e=>e.preventDefault(),{once:true})")?
+    p.user_gesture()
     p.press("Escape")?
     assert p.evaluate("[front.open,behind.open,other.open]")? == "[true,true,true]"
     p.press("Escape")?
@@ -136,6 +141,7 @@ test "input: newer dialog inside a modal receives Escape, including cancellation
     defer p.close()
     p.user_gesture()
     let _ = p.evaluate("outer.showModal();child.show();child.addEventListener('cancel',e=>e.preventDefault(),{once:true})")?
+    p.user_gesture()
     p.press("Escape")?
     assert p.evaluate("[child.open,outer.open]")? == "[true,true]"
     p.press("Escape")?
@@ -158,7 +164,7 @@ test "input: newest modeless dialog can block Escape regardless of DOM order" {
 test "input: Escape groups skip disabled watchers and stop before older groups" {
     let p = input_page("<button id=x>open</button><dialog closedby=closerequest id=a></dialog><dialog closedby=closerequest id=b></dialog><dialog closedby=none id=c></dialog>")?
     defer p.close()
-    let _ = p.evaluate("x.onclick=()=>{a.show();b.show();c.show()}")?
+    let _ = p.evaluate("x.onclick=()=>{a.show();b.show();c.show();b.oncancel=e=>e.preventDefault()}")?
     p.click("#x")?
     p.press("Escape")?
     assert p.evaluate("[a.open,b.open,c.open]")? == "[true,false,true]"

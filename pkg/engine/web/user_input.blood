@@ -338,7 +338,7 @@ pub fn user_up(mut rt: js.Runtime, n: base.NodeId, p: Pointer) {
     if p.button == 0 && n == backdrop && backdrop.is_some() && connected(rt.host.doc, backdrop) && rt.host.doc.at(backdrop).flags & dom.F_MODAL != 0 {
         let r = bounding_rect(mut rt.host, backdrop)
         if p.at.x < r.x || p.at.x >= r.x + r.w || p.at.y < r.y || p.at.y >= r.y + r.h {
-            dialog_close_request(mut rt, backdrop, true)
+            dialog_light_dismiss(mut rt, backdrop)
         }
     }
     if slid.is_some() && connected(rt.host.doc, slid) && is_slider(rt.host.doc, slid) { input_commit(mut rt, slid) }

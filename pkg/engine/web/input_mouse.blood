@@ -168,7 +168,7 @@ priv fn input_click(mut rt: js.Runtime, node: base.NodeId, count: i32) {
     pop_light_dismiss(mut rt, down, node)
     input_up(mut rt, node, node, count, compat)
     if light && connected(rt.host.doc, node) && rt.host.doc.at(node).flags & dom.F_MODAL != 0 {
-        dialog_close_request(mut rt, node, true)
+        dialog_light_dismiss(mut rt, node)
     }
     if node.is_none() || !connected(rt.host.doc, node) || click_disabled(rt.host.doc, node) { return }
     let _ = mouse_notify(mut rt, node, "click", count, base.NO_NODE)
