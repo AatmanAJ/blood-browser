@@ -7,11 +7,11 @@ test "view transitions run updates and expose their promise lifecycle" {
     let _ = p.evaluate("""
         globalThis.result='';
         let t=document.startViewTransition(()=>{result+='callback,';p.textContent='after'});
-        result += p.textContent + ',' + (t.ready instanceof Promise) + ',' + (t.finished instanceof Promise);
-        if (result !== 'before,true,true') throw new Error('update was synchronous');
-        Promise.all([t.updateCallbackDone,t.ready,t.finished]).then(()=>result+=',done');
+        immediate = p.textContent + ',' + (t.ready instanceof Promise) + ',' + (t.finished instanceof Promise);
+        if (immediate !== 'before,true,true') throw new Error('update was synchronous');
+        Promise.all([t.updateCallbackDone,t.ready,t.finished]).then(()=>result += p.textContent + ',done');
         """)?
-    p.wait(.Function("result==='callback,after,true,true,done'"), 1000)?
+    p.wait(.Function("result==='callback,after,done'"), 1000)?
 }
 
 test "view transitions reject all lifecycle promises when the update throws" {
@@ -28,10 +28,12 @@ test "view transitions skip rejects ready but finishes an async update" {
     let p = Page.open(net.Handle.offline()?, PageOptions { scripts:true, visuals:false })
     defer p.close()
     let _ = p.evaluate("""
-        globalThis.release=null;globalThis.result='';let t=document.startViewTransition(()=>new Promise(r=>release=r));
-        t.skipTransition();release();Promise.all([t.updateCallbackDone.then(()=>1),t.ready.then(()=>0,e=>e.name),t.finished.then(()=>1)]).then(x=>result=x.join(','));
+        globalThis.result='';let release;let gate=new Promise(r=>release=r);
+        let t=document.startViewTransition(()=>{result+='callback,';return gate});
+        t.skipTransition();Promise.resolve().then(()=>release());
+        Promise.all([t.updateCallbackDone.then(()=>1),t.ready.then(()=>0,e=>e.name),t.finished.then(()=>1)]).then(x=>result+=x.join(','));
         """)?
-    p.wait(.Function("result==='1,AbortError,1'"), 1000)?
+    p.wait(.Function("result==='callback,1,AbortError,1'"), 1000)?
 }
 
 
@@ -39,21 +41,21 @@ test "view transitions supersede an earlier pending transition" {
     let p = Page.open(net.Handle.offline()?, PageOptions { scripts:true, visuals:false })
     defer p.close()
     let _ = p.evaluate("""
-        globalThis.release=null;globalThis.result='';
-        let a=document.startViewTransition(()=>new Promise(r=>release=r));
-        let b=document.startViewTransition(()=>{});
-        Promise.all([a.ready.then(()=>0,e=>e.name),b.finished.then(()=>1)]).then(x=>result=x.join(','));
-        release();
+        globalThis.result='';let release;let gate=new Promise(r=>release=r);
+        let a=document.startViewTransition(()=>{result+='a,';return gate});
+        let b=document.startViewTransition(()=>{result+='b,'});
+        Promise.resolve().then(()=>release());
+        Promise.all([a.ready.then(()=>0,e=>e.name),b.finished.then(()=>1)]).then(x=>result+=x.join(','));
         """)?
-    p.wait(.Function("result==='AbortError,1'"), 1000)?
+    p.wait(.Function("result==='a,b,AbortError,1'"), 1000)?
 }
 
 test "view transitions expose active identity only during their update" {
     let p = Page.open(net.Handle.offline()?, PageOptions { scripts:true, visuals:false })
     defer p.close()
     let _ = p.evaluate("""
-        globalThis.release=null;globalThis.result='';
-        let t=document.startViewTransition(()=>new Promise(r=>release=r));
+        globalThis.result='';let release;let gate=new Promise(r=>release=r);
+        let t=document.startViewTransition(()=>gate);
         Promise.resolve().then(()=>{result += (document.activeViewTransition===t)+',';release()});
         t.finished.then(()=>result += String(document.activeViewTransition));
         """)?
