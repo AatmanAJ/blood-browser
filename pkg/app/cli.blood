@@ -273,7 +273,7 @@ priv fn chrome_pdf_args(args: Vec<str>) -> Option<Vec<str>> fails { ApiError } {
         if !options { continue }
         if a == "--" { options = false; continue }
         // Do not treat a launcher's next argument as either a URL or a switch.
-        if a is "--port" | "--remote-debugging-port" | "--host" | "--token" | "--max-clients" | "--window-size" | "--user-agent" | "--proxy-server" | "--page-memory-mb" | "--user-data-dir" | "--remote-debugging-address" {
+        if launch_takes_value(a) {
             if i < args.len() { i += 1 }
             continue
         }
