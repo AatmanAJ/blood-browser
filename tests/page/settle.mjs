@@ -88,10 +88,9 @@ try {
   assert.ok(plain.stdout.includes('Loading'));
   assert.match(plain.stderr, /returned with 1 request pending/);
   const servicePending = await fetch(api+'/v1/text',{method:'POST',headers:{'content-type':'application/json'},
-    body:JSON.stringify({html:'<p>Loading</p><script>fetch("/price").then(()=>{})</script>',timeout_ms:6000,json:false}),signal:AbortSignal.timeout(8500)});
+    body:JSON.stringify({url:base,html:'<p>Loading</p><script>fetch("/price").then(()=>{})</script>',timeout_ms:6000,json:false}),signal:AbortSignal.timeout(8500)});
   assert.equal(servicePending.status,200);
   assert.equal(await servicePending.text(),'Loading');
-  console.log('service headers', [...servicePending.headers]);
   assert.match([...servicePending.headers].filter(([name])=>name==='x-blood-note').map(([,value])=>value).join(','), /returned with 1 request pending/);
   const css = await job('screenshot','<link rel="stylesheet" href="/slow.css"><p>slow</p>');
   assert.ok(css.ms>=470 && !css.notes.includes(marker));
