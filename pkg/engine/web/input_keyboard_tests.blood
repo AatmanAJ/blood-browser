@@ -306,7 +306,7 @@ test "input: opening a new document retires dialogs from the old tree" {
 test "input: a targeted key gesture covers dialogs opened by focus handlers" {
     let p = input_page("<dialog id=a open closedby=closerequest></dialog><button id=k>press</button><dialog id=b closedby=closerequest></dialog>")?
     defer p.close()
-    let _ = p.evaluate("k.onfocus=()=>b.show()")?
+    let _ = p.evaluate("k.addEventListener('focus',()=>b.show(),{once:true})")?
     p.press_on("#k", "x")?
     assert p.evaluate("[a.open,b.open]")? == "[true,true]"
     p.press("Escape")?
