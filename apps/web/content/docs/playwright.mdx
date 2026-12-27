@@ -43,6 +43,23 @@ Expect `Saved`. The name `chromium` selects Playwright's CDP client.
 For a site, use `page.goto` instead of `page.setContent`. Keep the listener
 for [contexts and storage state](/docs/guides/contexts) or stop it with Ctrl+C.
 
+## Bound a screenshot wait
+
+Playwright waits for fonts before `page.screenshot()`. Set a per-call client
+limit when a partial page is still useful:
+
+```js
+const png = await page.screenshot({ timeout: 1_000 });
+await fs.promises.writeFile('page.png', png);
+```
+
+Import `fs` from `node:fs` when using this example. A timeout rejects the
+Playwright call; it does not cancel rendering work already sent to the browser.
+After a timeout, check that the page is still responsive before reusing it, or
+replace the page/context. Direct CDP `Page.captureScreenshot` has different
+semantics: it captures after layout and does not perform Playwright's font wait.
+If using direct CDP, enforce any client-side deadline in your own transport code.
+
 ## Move an existing test
 
 Replace `chromium.launch()` with the connection above. Don't change the
