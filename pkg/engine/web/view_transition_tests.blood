@@ -1,0 +1,49 @@
+namespace web
+
+test "view transitions run updates and expose their promise lifecycle" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts:true, visuals:false })
+    defer p.close()
+    p.host.set_content("<!doctype html><p id=p>before</p>", "https://view-transition.test/")
+    let _ = p.evaluate("""
+        globalThis.result='';
+        let t=document.startViewTransition(()=>{result+='callback,';p.textContent='after'});
+        result += p.textContent + ',' + (t.ready instanceof Promise) + ',' + (t.finished instanceof Promise);
+        if (result !== 'before,true,true') throw new Error('update was synchronous');
+        Promise.all([t.updateCallbackDone,t.ready,t.finished]).then(()=>result+=',done');
+        """)?
+    p.wait(.Function("result==='callback,after,true,true,done'"), 1000)?
+}
+
+test "view transitions reject all lifecycle promises when the update throws" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts:true, visuals:false })
+    defer p.close()
+    let _ = p.evaluate("""
+        globalThis.result='';let t=document.startViewTransition(()=>{throw new RangeError('x')});
+        Promise.all([t.updateCallbackDone,t.ready,t.finished].map(x=>x.then(()=>0,e=>e.name))).then(x=>result=x.join(','));
+        """)?
+    p.wait(.Function("result==='RangeError,RangeError,RangeError'"), 1000)?
+}
+
+test "view transitions skip rejects ready but finishes an async update" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts:true, visuals:false })
+    defer p.close()
+    let _ = p.evaluate("""
+        globalThis.release=null;globalThis.result='';let t=document.startViewTransition(()=>new Promise(r=>release=r));
+        t.skipTransition();release();Promise.all([t.updateCallbackDone.then(()=>1),t.ready.then(()=>0,e=>e.name),t.finished.then(()=>1)]).then(x=>result=x.join(','));
+        """)?
+    p.wait(.Function("result==='1,AbortError,1'"), 1000)?
+}
+
+
+test "view transitions supersede an earlier pending transition" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts:true, visuals:false })
+    defer p.close()
+    let _ = p.evaluate("""
+        globalThis.release=null;globalThis.result='';
+        let a=document.startViewTransition(()=>new Promise(r=>release=r));
+        let b=document.startViewTransition(()=>{});
+        Promise.all([a.ready.then(()=>0,e=>e.name),b.finished.then(()=>1)]).then(x=>result=x.join(','));
+        release();
+        """)?
+    p.wait(.Function("result==='AbortError,1'"), 1000)?
+}
