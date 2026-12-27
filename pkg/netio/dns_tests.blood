@@ -255,7 +255,6 @@ test "transient failure rotation exhausts normally" {
     assert l.ask(d, 0) is .None
 }
 
-
 test "timeout retries are bounded, while definitive NXDOMAIN finishes" {
     let one = test_dns("nameserver 10.0.0.2\n", "")
     assert one.servers.len() == 1 && one.servers[0].text() == "10.0.0.2:53"
