@@ -192,3 +192,30 @@ test "input: Escape dispatch snapshot excludes a dialog reopened by cancel" {
     p.press("Escape")?
     assert p.evaluate("[a.open,b.open]")? == "[true,false]"
 }
+
+test "input: distinct key gestures give modeless dialogs separate Escape groups" {
+    let p = input_page("<dialog id=a closedby=closerequest></dialog><dialog id=b closedby=closerequest></dialog>")?
+    defer p.close()
+    let _ = p.evaluate("document.onkeydown=e=>{if(e.key==='x')a.show();if(e.key==='y')b.show()}")?
+    p.press("x")?
+    p.press("y")?
+    assert p.evaluate("[a.open,b.open]")? == "[true,true]"
+    p.press("Escape")?
+    assert p.evaluate("[a.open,b.open]")? == "[true,false]"
+}
+
+test "input: opening a new document retires dialogs from the old tree" {
+    let p = input_page("<dialog id=old>before</dialog>")?
+    defer p.close()
+    let _ = p.evaluate("globalThis.saved=old;old.showModal()")?
+    p.user_gesture()
+    let _ = p.evaluate("""
+        document.open();
+        document.write('<body><dialog id=fresh open closedby=closerequest>after</dialog>');
+        document.close();
+        globalThis.veto=false;
+        fresh.oncancel=e=>{veto=e.cancelable;e.preventDefault()};
+        """)?
+    p.press("Escape")?
+    assert p.evaluate("[saved.matches(':modal'),veto,fresh.open]")? == "[false,true,true]"
+}

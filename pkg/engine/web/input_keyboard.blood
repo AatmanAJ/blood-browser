@@ -113,6 +113,7 @@ priv fn input_key(mut rt: js.Runtime, n: base.NodeId, text: str) -> bool {
         input_focus(mut rt, n)
     }
     let k = key_info(text)
+    if k.key != "Escape" { dialog_gesture(mut rt.host) }
     let target = key_node(rt.host)
     if key_notify(mut rt, target, "keydown", k) {
         let current = key_node(rt.host)
