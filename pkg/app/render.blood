@@ -166,6 +166,7 @@ priv fn work(mut page: web.Page, job: Job) -> Output needs { std.tasks.Tasks } f
     let until = web.deadline_in(job.timeout_ms)
     page.host.deadline = until
     if job.html is .Some(text) {
+        if !job.timezone.is_empty() && !page.set_zone(job.timezone) { return Output.failed(.BadJob, "invalid timezone") }
         let _ = page.set_content(text, job.url)
     } else {
         let _ = page.goto_timed(job.url, left(until))?
