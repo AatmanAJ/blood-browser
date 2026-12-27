@@ -130,3 +130,17 @@ test "input: Tab stays inside the newest modal dialog" {
     assert p.evaluate("document.activeElement.id")? == "\"first\""
 
 }
+
+test "input: modal Tab ignores detached dialogs, follows rendered ancestry and keeps reachable radios" {
+    let p = input_page("<a id=page href=#page>page</a><dialog id=under><button id=under_button>under</button></dialog><div id=gone><dialog id=removed><button>removed</button></dialog></div><dialog id=modal><input id=inside type=radio name=g><x-controls id=host></x-controls></dialog><input id=outside type=radio name=g checked><script>customElements.define('x-controls',class extends HTMLElement {constructor(){super().attachShadow({mode:'open'}).innerHTML='<button id=shadow>shadow</button>'}});under.showModal();removed.showModal();gone.remove()</script>")?
+    defer p.close()
+    p.press("Tab")?
+    assert p.evaluate("document.activeElement.id")? == "\"under_button\""
+    let _ = p.evaluate("modal.showModal()")?
+    assert p.evaluate("document.activeElement.id")? == "\"inside\""
+    p.press("Tab")?
+    assert p.evaluate("host.shadowRoot.activeElement.id")? == "\"shadow\""
+    let _ = p.evaluate("modal.remove()")?
+    p.press("Tab")?
+    assert p.evaluate("document.activeElement.id")? == "\"under_button\""
+}
