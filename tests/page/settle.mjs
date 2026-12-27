@@ -39,6 +39,13 @@ try {
     console.log(cmd, Math.round(ms)+'ms', result.notes);
     return {...result,ms};
   }
+  async function defaultJob(html, ...args) {
+    const start = performance.now();
+    const {stdout} = await promisify(execFile)(bin, ['text',base,'--html',html,'--timeout','6000','--json',...args],{timeout:8500});
+    const result = JSON.parse(stdout), ms = performance.now()-start;
+    console.log('default text', Math.round(ms)+'ms', result.notes);
+    return {...result,ms};
+  }
   for (const cmd of ['markdown','screenshot','text','html']) {
     const o = await job(cmd,retries);
     assert.equal(o.notes.filter(s=>s===marker).length,1);
@@ -52,13 +59,18 @@ try {
     assert.ok(o.notes.includes(marker) && o.content.includes('ready') && o.ms<2400);
   }
   assert.ok(calls.get('/tick')>1);
-  // The issue fixture uses the default settled wait, not an explicit short cutoff.
-  const pending = await job('text','<p>Loading</p><script>fetch("/price").then(r=>r.text()).then(t=>document.querySelector("p").textContent=t)</script>');
-  assert.ok(pending.content.includes('Loading'));
-  assert.ok(pending.notes.includes('page did not settle'));
+  // Exact issue fixture: default settled wait, no custom timing flags.
+  const pending = await defaultJob('<p>Loading</p><script>fetch("/price").then(r=>r.text()).then(t=>document.querySelector("p").textContent=t)</script>');
+  assert.ok(pending.content.includes('Loading') && pending.ms >= 1800 && pending.ms < 2800);
   assert.ok(pending.notes.includes('returned with 1 request pending'));
-  const done = await job('text','<p>Loading</p><script>fetch("/tick").then(r=>r.text()).then(t=>document.querySelector("p").textContent=t)</script>');
+  const done = await defaultJob('<p>Loading</p><script>fetch("/tick").then(r=>r.text()).then(t=>document.querySelector("p").textContent=t)</script>');
   assert.ok(done.content.includes('ok') && !done.notes.includes('request pending'));
+  // Retain a short explicit cutoff check independently.
+  const shortPending = await job('text','<p>Loading</p><script>fetch("/price").then(r=>r.text()).then(t=>document.querySelector("p").textContent=t)</script>');
+  assert.ok(shortPending.notes.includes('page did not settle'));
+  assert.ok(shortPending.notes.includes('returned with 1 request pending'));
+  const doneShort = await job('text','<p>Loading</p><script>fetch("/tick").then(r=>r.text()).then(t=>document.querySelector("p").textContent=t)</script>');
+  assert.ok(doneShort.content.includes('ok') && !doneShort.notes.includes('request pending'));
   const plural = await job('text','<p>Loading</p><script>fetch("/hang").then(()=>{});fetch("/two").then(()=>{})</script>');
   assert.ok(plural.notes.includes('returned with 2 requests pending'));
   const css = await job('screenshot','<link rel="stylesheet" href="/slow.css"><p>slow</p>');

@@ -448,6 +448,10 @@ priv fn wait_for_data(mut p: Page, until: u64) fails { LoadError } {
             // A promise reaction can ask for another page in the very step that found nothing left to do.
             if moved_on(mut p, end, limit, sprint)? { since = now(); continue }
             mark_turn(mut p.host, "quiet", 0)
+            // A quiet rendering decision can return before the ordinary
+            // settle limit while a script's request is still in flight.
+            // Keep the result useful, but make that partial result visible.
+            if answers_due(p.host) { stop_scripts(mut p.host) }
             break
         }
         if t >= limit.saturating_sub(skip) { stop_scripts(mut p.host); return }
