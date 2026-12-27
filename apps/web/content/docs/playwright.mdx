@@ -46,19 +46,17 @@ for [contexts and storage state](/docs/guides/contexts) or stop it with Ctrl+C.
 ## Bound a screenshot wait
 
 Playwright waits for fonts before `page.screenshot()`. Set a per-call client
-limit when a partial page is still useful:
+limit when you need a bounded wait.
 
 ```js
-const png = await page.screenshot({ timeout: 1_000 });
-await fs.promises.writeFile('page.png', png);
+await page.screenshot({ path: 'page.png', timeout: 1_000 });
 ```
 
-Import `fs` from `node:fs` when using this example. A timeout rejects the
-Playwright call; it does not cancel rendering work already sent to the browser.
-After a timeout, check that the page is still responsive before reusing it, or
-replace the page/context. Direct CDP `Page.captureScreenshot` has different
-semantics: it captures after layout and does not perform Playwright's font wait.
-If using direct CDP, enforce any client-side deadline in your own transport code.
+A timeout rejects the Playwright call and does not create `page.png`. The client
+deadline does not cancel browser work already in progress. Check that the page
+is responsive before reusing it or replace the page or context. Direct CDP
+`Page.captureScreenshot` avoids Playwright's font wait. Apply any deadline for
+a direct CDP call in your own client transport.
 
 ## Move an existing test
 
