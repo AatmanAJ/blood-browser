@@ -202,7 +202,7 @@ priv fn contact_action(mut c: Cdp, mut p: web.Page, i: u64, kind: str, a: std.js
         // uncancelled move must not replay the cancelled distance.
         let delta = base.Point { x: finger.scroll_at.x - finger.raw_at.x, y: finger.scroll_at.y - finger.raw_at.y }
         finger.scroll_at = finger.raw_at
-        c.driver.input.contacts[i].scroll_at = finger.at
+        c.driver.input.contacts[i].scroll_at = finger.raw_at
         if !finger.scroll_started {
             let moved_x = finger.raw_at.x - finger.scroll_origin.x
             let moved_y = finger.raw_at.y - finger.scroll_origin.y
