@@ -126,12 +126,14 @@ priv fn input_key(mut rt: js.Runtime, n: base.NodeId, text: str) -> bool {
 }
 
 /// What Tab stops at in this document, in order. Shadow trees are where their hosts are.
-priv fn tab_stops(mut h: Host) -> Vec<base.NodeId> {
+priv fn tab_stops(mut h: Host, from: base.NodeId, reverse: bool) -> Vec<base.NodeId> {
     h.ensure_layout()
     let list: Vec<(i32, base.NodeId)> = []
     let todo: Vec<base.NodeId> = [h.doc.root]
+    let start: Option<u64> = .None
     while !todo.is_empty() {
         let at = todo.pop() catch { NotFound {} => break }
+        if at == from { start = .Some(list.len()) }
         if h.doc.at(at).kind is .Element && can_focus(h.doc, at) && input_bounds(mut h, at).is_some() {
             let rank = HTMLOrSVGOrMathMLElement_tab_index(h.doc, at)
             if rank >= 0 && !quiet_radio(h.doc, at) { list.push((if rank == 0 { 2147483647 } else { rank }, at)) }
@@ -141,6 +143,17 @@ priv fn tab_stops(mut h: Host) -> Vec<base.NodeId> {
         while c.is_some() { todo.push(c); c = h.doc.at(c).prev }
         let shadow = h.doc.at(at).shadow
         if shadow.is_some() { todo.push(shadow) }
+    }
+    // The position was recorded during the shadow-aware walk, before
+    // positive tabindex sorting. An omitted stop has a directional neighbor
+    // in tree order, or reaches the normal document boundary.
+    if start is .Some(i) && (i == list.len() || list[i].1 != from) {
+        if reverse {
+            if i == 0 { return [] }
+            return [list[i-1].1]
+        }
+        if i == list.len() { return [] }
+        return [list[i].1]
     }
     list.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
     let out: Vec<base.NodeId> = []
@@ -155,46 +168,13 @@ priv fn quiet_radio(d: dom.Document, n: base.NodeId) -> bool {
     false
 }
 
-/// Whether `at` is after `from` in the same shadow-aware tree order as tab_stops.
-priv fn tab_after(d: dom.Document, from: base.NodeId, at: base.NodeId) -> bool {
-    let todo: Vec<base.NodeId> = [d.root]
-    let seen = false
-    while !todo.is_empty() {
-        let n = todo.pop() catch { NotFound {} => break }
-        if n == from { seen = true }
-        else if seen && n == at { return true }
-        let c = d.at(n).last
-        while c.is_some() { todo.push(c); c = d.at(c).prev }
-        let shadow = d.at(n).shadow
-        if shadow.is_some() { todo.push(shadow) }
-    }
-    false
-}
-
 /// Tab from `from`, or into this document when that is nothing. Going past an end leaves a frame, and
 /// from the page itself goes to the browser, which leaves nothing focused.
 priv fn input_tab(mut rt: js.Runtime, from: base.NodeId, reverse: bool) {
-    let list = tab_stops(mut rt.host)
+    let list = tab_stops(mut rt.host, from, reverse)
     if reverse { list.reverse() }
     let next: u64 = 0
-    // A script may focus a negative-tabindex element. It is not a stop itself,
-    // but sequential navigation starts immediately after (or before) it in
-    // document order rather than at the start of the stop list.
-    let found = from.is_none()
-    for i in 0..list.len() {
-        if list[i] == from { next = i + 1; found = true; break }
-    }
-    if !found {
-        let best = list.len()
-        for i in 0..list.len() {
-            let n = list[i]
-            let after = if reverse { tab_after(rt.host.doc, n, from) } else { tab_after(rt.host.doc, from, n) }
-            if after && (best == list.len() || if reverse { tab_after(rt.host.doc, list[best], n) } else { tab_after(rt.host.doc, n, list[best]) }) {
-                best = i
-            }
-        }
-        if best < list.len() { next = best }
-    }
+    for i in 0..list.len() { if list[i] == from { next = i + 1; break } }
     if next < list.len() {
         let n = list[next]
         if rt.host.view.frames.contains(n.ix) { rt.host.events.input.leap = .Into(n); return }
