@@ -155,6 +155,22 @@ priv fn quiet_radio(d: dom.Document, n: base.NodeId) -> bool {
     false
 }
 
+/// Whether `at` is after `from` in the same shadow-aware tree order as tab_stops.
+priv fn tab_after(d: dom.Document, from: base.NodeId, at: base.NodeId) -> bool {
+    let todo: Vec<base.NodeId> = [d.root]
+    let seen = false
+    while !todo.is_empty() {
+        let n = todo.pop() catch { NotFound {} => break }
+        if n == from { seen = true }
+        else if seen && n == at { return true }
+        let c = d.at(n).last
+        while c.is_some() { todo.push(c); c = d.at(c).prev }
+        let shadow = d.at(n).shadow
+        if shadow.is_some() { todo.push(shadow) }
+    }
+    false
+}
+
 /// Tab from `from`, or into this document when that is nothing. Going past an end leaves a frame, and
 /// from the page itself goes to the browser, which leaves nothing focused.
 priv fn input_tab(mut rt: js.Runtime, from: base.NodeId, reverse: bool) {
@@ -172,8 +188,8 @@ priv fn input_tab(mut rt: js.Runtime, from: base.NodeId, reverse: bool) {
         let best = list.len()
         for i in 0..list.len() {
             let n = list[i]
-            let after = if reverse { rt.host.doc.precedes(n, from) } else { rt.host.doc.precedes(from, n) }
-            if after && (best == list.len() || if reverse { rt.host.doc.precedes(list[best], n) } else { rt.host.doc.precedes(n, list[best]) }) {
+            let after = if reverse { tab_after(rt.host.doc, n, from) } else { tab_after(rt.host.doc, from, n) }
+            if after && (best == list.len() || if reverse { tab_after(rt.host.doc, list[best], n) } else { tab_after(rt.host.doc, n, list[best]) }) {
                 best = i
             }
         }

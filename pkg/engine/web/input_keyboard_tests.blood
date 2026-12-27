@@ -73,6 +73,17 @@ test "input: negative tabindex follows document order, not tabindex sorting" {
     assert p.evaluate("document.activeElement.id")? == "\"top\""
 }
 
+test "input: negative tabindex enters a shadow tree in sequential order" {
+    let p = input_page("<a id=top href=#x>top</a><h2 id=heading tabindex=-1>heading</h2><div id=host></div><button id=next>next</button>")?
+    defer p.close()
+    let _ = p.evaluate("host.attachShadow({mode:'open'}).innerHTML='<button id=shadow>shadow</button>';document.getElementById('heading').focus();document.activeElement.id==='heading'")?
+    p.press("Tab")?
+    assert p.evaluate("host.shadowRoot.activeElement.id")? == "\"shadow\""
+    let _ = p.evaluate("document.getElementById('next').focus();document.activeElement.id==='next'")?
+    p.press("Shift+Tab")?
+    assert p.evaluate("host.shadowRoot.activeElement.id")? == "\"shadow\""
+}
+
 test "input: execCommand replaces the current selection and fires only input" {
     let p = input_page("<input id=x value='abcd'><textarea></textarea><div contenteditable></div>")?
     defer p.close()
