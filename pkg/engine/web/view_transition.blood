@@ -1,0 +1,78 @@
+/// Same-document View Transitions. Blood Browser has no visual snapshot compositor yet,
+/// but keeps the observable API lifecycle: callbacks run, promises settle, and replacing
+/// or skipping a transition rejects its `ready` promise while allowing page updates through.
+namespace web
+
+pub struct ViewTransition {
+    pub update: js.Value = js.UNDEFINED
+    pub ready: js.Value = js.UNDEFINED
+    pub finished: js.Value = js.UNDEFINED
+    pub active: bool = true
+}
+pub fn ViewTransition.trace(v: ViewTransition, mut m: Trace) {
+    m.value(v.update)
+    m.value(v.ready)
+    m.value(v.finished)
+}
+
+priv fn transition_error(mut rt: js.Runtime) -> js.Value {
+    dom_error(mut rt, "AbortError", "Transition was skipped").v
+}
+
+pub fn Document_start_view_transition(mut rt: js.Runtime, this: base.NodeId, callback: js.Value) -> Handle fails { js.Throw } {
+    let _ = this
+    if callback != js.NULL && !rt.is_callable(callback) { fail rt.type_error("The callback must be a function") }
+    let h = add_view_transition(mut rt, ViewTransition { update: rt.new_promise(), ready: rt.new_promise(), finished: rt.new_promise() })
+    let me = wrap_view_transition(mut rt, h)
+    let result = if callback == js.NULL { js.UNDEFINED } else {
+        rt.call(callback, js.UNDEFINED, []) catch { js.Throw { v } => { transition_fail(mut rt, h, v); return h } }
+    }
+    match Result<js.Value, js.Throw>.Ok(result) {
+        .Ok(v) => {
+            let callback_done = rt.promise_of(v)?
+            // The public promises must not settle before an async update callback.
+            let m = rt.add_mod(js.NativeMod { f: transition_settle })
+            let yes = rt.new_native_with(m, 1, "", 1, [me])
+            let no = rt.new_native_with(m, 2, "", 1, [me])
+            let _ = rt.then(callback_done, yes, no)
+        }
+        .Err(e) => transition_fail(mut rt, h, e.v)
+    }
+    h
+}
+
+priv fn transition_settle(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> bool {
+    let me = rt.hidden(rt.callee(js.Args { base, argc }), 2)
+    let h = Handle { ix: unwrap(rt, me).ix }
+    if h.ix >= rt.host.slots.view_transition.at.len() { rt.ret = js.UNDEFINED; return true }
+    if id == 1 { transition_done(mut rt, h) } else { transition_fail(mut rt, h, rt.arg(js.Args { base, argc }, 0)) }
+    rt.ret = js.UNDEFINED
+    true
+}
+
+priv fn transition_done(mut rt: js.Runtime, h: Handle) {
+    let v = rt.host.slots.view_transition.at[h.ix]
+    rt.resolve(v.update, js.UNDEFINED)
+    if v.active { rt.resolve(v.ready, js.UNDEFINED) } else { rt.reject(v.ready, transition_error(mut rt)); mark_handled(mut rt, v.ready) }
+    rt.resolve(v.finished, js.UNDEFINED)
+}
+priv fn transition_fail(mut rt: js.Runtime, h: Handle, error: js.Value) {
+    let v = rt.host.slots.view_transition.at[h.ix]
+    rt.reject(v.update, error)
+    rt.reject(v.ready, error)
+    rt.reject(v.finished, error)
+    mark_handled(mut rt, v.ready)
+    mark_handled(mut rt, v.finished)
+}
+
+pub fn ViewTransition_update_callback_done(rt: js.Runtime, this: Handle) -> js.Value { rt.host.slots.view_transition.at[this.ix].update }
+pub fn ViewTransition_ready(rt: js.Runtime, this: Handle) -> js.Value { rt.host.slots.view_transition.at[this.ix].ready }
+pub fn ViewTransition_finished(rt: js.Runtime, this: Handle) -> js.Value { rt.host.slots.view_transition.at[this.ix].finished }
+pub fn ViewTransition_skip_transition(mut rt: js.Runtime, this: Handle) {
+    let v = rt.host.slots.view_transition.at[this.ix]
+    if !v.active { return }
+    rt.host.slots.view_transition.at[this.ix].active = false
+    rt.reject(v.ready, transition_error(mut rt))
+    mark_handled(mut rt, v.ready)
+}
+pub fn Document_active_view_transition(rt: js.Runtime, this: base.NodeId) -> Handle { let _ = rt; let _ = this; NO_HANDLE }
