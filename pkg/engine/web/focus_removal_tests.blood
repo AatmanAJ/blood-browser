@@ -44,8 +44,24 @@ test "a blur handler can synchronously detach the item before focusout reaches t
         let log=[];
         for(const name of ['blur','focusout']) document.addEventListener(name,e=>log.push(e.type),true);
         const button=item;
+        button.addEventListener('focusout',()=>log.push('target:'+button.isConnected));
         button.onblur=()=>button.remove();
         button.focus(); panel.remove();
-        log.join(',')==='blur' && button.parentNode===null
+        log.join(',')==='blur,target:false' && button.parentNode===null
+        """)? == "true"
+}
+
+test "remove rechecks the original parent if the focused node itself moves" {
+    // Chrome 151 throws NotFoundError for both remove() and removeChild()
+    // when a blur handler moves their target. The new parent keeps it.
+    let p = input_page("<div id=panel><button id=item>move</button></div><div id=dest></div>")?
+    defer p.close()
+    assert p.evaluate("""
+        const saved=item;
+        let result='';
+        saved.focus();
+        saved.onblur=()=>dest.append(saved);
+        try { saved.remove() } catch(e) { result=e.name }
+        result==='NotFoundError' && saved.parentNode===dest && saved.isConnected
         """)? == "true"
 }
