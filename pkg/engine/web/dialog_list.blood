@@ -63,12 +63,10 @@ priv fn dialogs_removed(mut h: Host) {
 /// an older group. Cancel handlers can synchronously close or reopen nodes.
 priv fn dialog_escape(mut rt: js.Runtime) {
     let doc = rt.host.at
-    let (groups, group) = dialog_groups(rt.host.view.dialogs)
-    if group == 0 { return }
-    // A page cannot hold the user by canceling unlimited close requests.
-    let cancelable = groups < rt.host.view.dialogs.allowed
+    if rt.host.view.dialogs.entries.is_empty() { return }
     let list = rt.host.view.dialogs.entries.clone()
     let i = list.len()
+    let group = list[i - 1].group
     while i != 0 {
         i -= 1
         let e = list[i]
@@ -77,6 +75,9 @@ priv fn dialog_escape(mut rt: js.Runtime) {
         let ix = field_ix(mut rt.host, e.node)
         if rt.host.html_api.data[ix].dialog_order != e.order || !connected(rt.host.doc, e.node) { continue }
         if HTMLDialogElement_closed_by(rt, e.node) == "none" { continue }
+        // Restoring focus can open another group between two cancel events.
+        let (groups, _) = dialog_groups(rt.host.view.dialogs)
+        let cancelable = groups < rt.host.view.dialogs.allowed
         if !html_event(mut rt, e.node, "cancel", false, cancelable) { break }
         if rt.host.at != doc { break }
         if rt.host.html_api.data[ix].dialog_order == e.order { HTMLDialogElement_close(mut rt, e.node, .None) }

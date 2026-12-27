@@ -108,12 +108,11 @@ priv fn input_key(mut rt: js.Runtime, n: base.NodeId, text: str) -> bool {
     rt.host.events.input.keyboard_focus = true
     defer { rt.host.events.input.keyboard_focus = was_keyboard }
     if text.is_empty() { return false }
-    if n.is_some() {
-        if !can_focus(rt.host.doc, n) { return false }
-        input_focus(mut rt, n)
-    }
+    if n.is_some() && (!can_focus(rt.host.doc, n) || !modal_focusable(rt.host, active_modal(rt.host.doc), n)) { return false }
     let k = key_info(text)
+    // Focusing a targeted key's recipient may itself open a dialog.
     if k.key != "Escape" { dialog_gesture(mut rt.host) }
+    if n.is_some() { input_focus(mut rt, n) }
     let target = key_node(rt.host)
     if key_notify(mut rt, target, "keydown", k) {
         let current = key_node(rt.host)
