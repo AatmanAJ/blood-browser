@@ -47,3 +47,15 @@ test "view transitions supersede an earlier pending transition" {
         """)?
     p.wait(.Function("result==='AbortError,1'"), 1000)?
 }
+
+test "view transitions expose active identity only during their update" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts:true, visuals:false })
+    defer p.close()
+    let _ = p.evaluate("""
+        globalThis.release=null;globalThis.result='';
+        let t=document.startViewTransition(()=>new Promise(r=>release=r));
+        Promise.resolve().then(()=>{result += (document.activeViewTransition===t)+',';release()});
+        t.finished.then(()=>result += String(document.activeViewTransition));
+        """)?
+    p.wait(.Function("result==='true,null'"), 1000)?
+}
