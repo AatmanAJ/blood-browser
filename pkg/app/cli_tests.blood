@@ -86,3 +86,13 @@ test "CLI passes timezone to the job" {
         assert b.job.timezone == "Asia/Tokyo"
     }
 }
+
+
+test "Chrome print-to-pdf flags translate to native PDF defaults" {
+    let translated = chrome_pdf_args(["--headless", "--no-sandbox", "--no-pdf-header-footer", "--print-to-pdf=invoice.pdf", "file:///tmp/invoice.html"])?
+    assert translated == ["pdf", "-o", "invoice.pdf", "file:///tmp/invoice.html", "--print-background"]
+    let default_path = chrome_pdf_args(["--print-to-pdf", "--disable-gpu", "file:///tmp/invoice.html"])?
+    assert default_path == ["pdf", "-o", "output.pdf", "file:///tmp/invoice.html", "--header-footer", "--print-background"]
+    assert chrome_pdf_args(["--headless", "file:///tmp/invoice.html"]).is_none()
+    assert chrome_pdf_args(["--print-to-pdf="]).is_none()
+}
