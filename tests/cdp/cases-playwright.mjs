@@ -186,12 +186,15 @@ t('localStorage changes notify other same-context tabs without echo or cross-con
   const outsider = await isolated.newPage();
   try {
     await outsider.goto(base + '/');
-    await page.evaluate(() => { window.storageLog = []; addEventListener('storage', e => storageLog.push([e.key, e.oldValue, e.newValue, e.url, e.storageArea === localStorage])); });
-    await peer.evaluate(() => { window.storageLog = []; addEventListener('storage', e => storageLog.push([e.key, e.oldValue, e.newValue, e.url, e.storageArea === localStorage])); localStorage.setItem('issue-290', 'one'); });
+    for (const p of [page, peer, outsider]) {
+      await p.evaluate(() => { window.storageLog = []; addEventListener('storage', e => storageLog.push([e.key, e.oldValue, e.newValue, e.url, e.storageArea === localStorage])); });
+    }
+    const sourceURL = peer.url();
+    await peer.evaluate(() => localStorage.setItem('issue-290', 'one'));
     await page.waitForFunction(() => storageLog.length === 1);
-    eq(await page.evaluate(() => [storageLog, localStorage.getItem('issue-290')]), [[['issue-290', null, 'one', location.origin + '/', true]], 'one']);
+    eq(await page.evaluate(() => [storageLog, localStorage.getItem('issue-290')]), [[['issue-290', null, 'one', sourceURL, true]], 'one']);
     eq(await peer.evaluate(() => storageLog), []);
-    eq(await outsider.evaluate(() => [localStorage.getItem('issue-290'), window.storageLog ?? []]), [null, []]);
+    eq(await outsider.evaluate(() => [localStorage.getItem('issue-290'), storageLog]), [null, []]);
   } finally { await isolated.close(); }
 });
 t('a request through the context', async ({ context, page, base, eq }) => { await page.goto(base + '/set-cookie'); const r = await context.request.get(base + '/api/echo'); eq((await r.json()).headers.cookie.includes('a=1'), true); });
