@@ -161,7 +161,14 @@ priv fn input_tab(mut rt: js.Runtime, from: base.NodeId, reverse: bool) {
     let list = tab_stops(mut rt.host)
     if reverse { list.reverse() }
     let next: u64 = 0
-    for i in 0..list.len() { if list[i] == from { next = i + 1; break } }
+    // A script may focus a negative-tabindex element. It is not a stop itself,
+    // but sequential navigation starts immediately after (or before) it in
+    // document order rather than at the start of the stop list.
+    let seen = from.is_none()
+    for i in 0..list.len() {
+        if list[i] == from { next = i + 1; break }
+        if !seen && rt.host.doc.precedes(from, list[i]) { next = i; seen = true; break }
+    }
     if next < list.len() {
         let n = list[next]
         if rt.host.view.frames.contains(n.ix) { rt.host.events.input.leap = .Into(n); return }
