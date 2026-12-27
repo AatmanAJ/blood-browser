@@ -1,0 +1,24 @@
+namespace vp8
+
+test "grey 16x16 emits a VP8 WebP RIFF frame" {
+    let b = grey_16x16_webp()
+    assert b.len() > 30
+    assert std.bytes.eq(b[0..4], b"RIFF")
+    assert std.bytes.eq(b[8..12], b"WEBP")
+    assert std.bytes.eq(b[12..16], b"VP8 ")
+    // Frame tag low bit is zero: this is VP8 keyframe, never VP8L.
+    assert (b[20] & 1) == 0
+    assert std.bytes.eq(b[23..26], b"\x9d\x01\x2a")
+    assert b[26] == 16 && b[28] == 16
+    // Arithmetic payload matches the independently ffmpeg-validated vector.
+    assert std.bytes.eq(b[30..38], b"\x00\x00\x30\x00\x00\x24\x52\xd0")
+}
+
+test "grey WebP encodes ceil-sized macroblock grids" {
+    let odd = grey_webp(17, 19)
+    assert odd[26] == 17 && odd[27] == 0 && odd[28] == 19 && odd[29] == 0
+    assert (odd[20] & 1) == 0 && std.bytes.eq(odd[12..16], b"VP8 ")
+    let grid = grey_webp(32, 48)
+    assert grid[26] == 32 && grid[28] == 48
+    assert grid.len() >= odd.len()
+}
