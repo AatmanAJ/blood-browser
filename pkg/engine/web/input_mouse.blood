@@ -148,8 +148,16 @@ priv fn input_up(mut rt: js.Runtime, pressed: base.NodeId, node: base.NodeId, co
 
 priv fn input_click(mut rt: js.Runtime, node: base.NodeId, count: i32) {
     if rt.host.doc.has_attr(node, base.atom.DISABLED) { return }
+    let light = node.is_some() && rt.host.doc.at(node).flags & dom.F_MODAL != 0 && {
+        let r = bounding_rect(mut rt.host, node)
+        let p = rt.host.events.input.point
+        p.x < r.x || p.x >= r.x + r.w || p.y < r.y || p.y >= r.y + r.h
+    }
     let (compat, _, _) = input_down(mut rt, node, count)
     input_up(mut rt, node, node, count, compat)
+    if light && connected(rt.host.doc, node) && rt.host.doc.at(node).flags & dom.F_MODAL != 0 {
+        dialog_close_request(mut rt, node, true)
+    }
     if !connected(rt.host.doc, node) { return }
     let _ = mouse_notify(mut rt, node, "click", count, base.NO_NODE)
     if count == 2 { let _ = mouse_notify(mut rt, node, "dblclick", 2, base.NO_NODE) }
