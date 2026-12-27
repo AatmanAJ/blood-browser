@@ -32,6 +32,7 @@ priv fn dialog_show(mut rt: js.Runtime, n: base.NodeId, modal: bool) fails { js.
     if !html_toggle_event(mut rt, n, true, true) || has_html(rt.host.doc, n, "open") || (modal && !connected(rt.host.doc, n)) { return }
     let old = rt.host.html_api.focused.get(rt.host.at) ?? base.NO_NODE
     rt.host.html_api.data[i].restore_focus = old
+    rt.host.html_api.data[i].dialog_order = rt.host.doc.version
     rt.host.html_api.data[i].modal = modal
     html_flag(mut rt.host.doc, n, dom.F_MODAL, modal)
     html_attr(mut rt, n, "open", .Some(""))
@@ -58,6 +59,7 @@ pub fn HTMLDialogElement_close(mut rt: js.Runtime, this: base.NodeId, value: Opt
     html_attr(mut rt, this, "open", .None)
     if value is .Some(v) { rt.host.html_api.data[i].return_value = base.own(v) }
     rt.host.html_api.data[i].modal = false
+    rt.host.html_api.data[i].dialog_order = 0
     html_flag(mut rt.host.doc, this, dom.F_MODAL, false)
     let old = rt.host.html_api.data[i].restore_focus
     if old.is_some() { HTMLOrSVGOrMathMLElement_focus(mut rt, old, FocusOptions {}) }
