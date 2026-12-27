@@ -17,10 +17,10 @@ test "remove keeps a subtree reparented by blur and preserves unrelated focus" {
     let p = input_page("<div id=panel><button id=item>one</button></div><button id=other>two</button><div id=dest></div>")?
     defer p.close()
     assert p.evaluate("""
-        let count=0;
+        let count=0, nameSeen='';
         item.onblur=()=>{count++;dest.append(panel);other.focus()};
-        item.focus(); panel.remove();
-        count===1 && panel.parentNode===dest && document.activeElement===other
+        item.focus(); try { panel.remove() } catch(e) { nameSeen=e.name }
+        nameSeen==='NotFoundError' && count===1 && panel.parentNode===dest && document.activeElement===other
         """)? == "true"
 }
 
@@ -32,5 +32,20 @@ test "removeChild rechecks its child after a blur listener moves it" {
         item.onblur=()=>dest.append(item);item.focus();
         try { panel.removeChild(item) } catch(e) { nameSeen=e.name }
         nameSeen==='NotFoundError' && item.parentNode===dest
+        """)? == "true"
+}
+
+test "a blur handler can synchronously detach the item before focusout reaches the document" {
+    // Chrome 151 delivers only blur to the document in this case. An
+    // event fired after nested removal cannot use the old ancestor path.
+    let p = input_page("<div id=panel><button id=item>one</button></div>")?
+    defer p.close()
+    assert p.evaluate("""
+        let log=[];
+        for(const name of ['blur','focusout']) document.addEventListener(name,e=>log.push(e.type),true);
+        const button=item;
+        button.onblur=()=>button.remove();
+        button.focus(); panel.remove();
+        log.join(',')==='blur' && button.parentNode===null
         """)? == "true"
 }
