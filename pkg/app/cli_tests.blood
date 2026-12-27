@@ -95,4 +95,7 @@ test "Chrome print-to-pdf flags translate to native PDF defaults" {
     assert default_path == ["pdf", "-o", "output.pdf", "file:///tmp/invoice.html", "--header-footer", "--print-background"]
     assert chrome_pdf_args(["--headless", "file:///tmp/invoice.html"]).is_none()
     assert chrome_pdf_args(["--print-to-pdf="]).is_none()
+    assert chrome_pdf_args(["pdf", "--html", "--print-to-pdf"]).is_none()
+    assert chrome_pdf_args(["--headless", "--", "--print-to-pdf"]).is_none()
+    assert chrome_pdf_args(["--remote-debugging-port=0", "--print-to-pdf", "file:///tmp/invoice.html"])? == default_path
 }

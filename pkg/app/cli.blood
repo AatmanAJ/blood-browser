@@ -255,24 +255,25 @@ priv fn parse_batch(what: What, args: Vec<str>) -> Batch needs { std.sys.Fs } fa
     move b
 }
 
-/// Translate Chrome's one-shot PDF launch spelling to the native PDF command.
-/// Keep all other Chrome flags harmless: launchers commonly supply them unchanged.
+/// Translate one-shot Chrome PDF launches before remote-debugging flags
+/// can start a server. A native command may contain a flag as a literal.
 priv fn chrome_pdf_args(args: Vec<str>) -> Option<Vec<str>> {
+    let first = args.get(0) ?? return .None
+    if what_of(first).is_some() || first is "serve" | "help" | "doctor" | "version" | "reference" { return .None }
     let output: Option<str> = .None
+    let header = true
+    let flag = "--print-to-pdf="
     for a in args {
-        if a == "--print-to-pdf" { output = .Some("output.pdf"); continue }
-        if a.starts_with("--print-to-pdf=") { output = .Some(base.own(a[15..])); continue }
+        if a == "--" { break }
+        if a == "--print-to-pdf" { output = .Some("output.pdf") }
+        if a.starts_with(flag) { output = .Some(base.own(a[flag.len()..])) }
+        if a == "--no-pdf-header-footer" { header = false }
     }
     let .Some(path) = output else { return .None }
-    if path == "" { return .None }
+    if path.is_empty() { return .None }
     let out: Vec<str> = ["pdf", "-o", path]
-    let header = true
     for a in args {
-        if a.starts_with("--print-to-pdf") || a == "--headless" || a.starts_with("--headless=") { continue }
-        if a == "--no-pdf-header-footer" { header = false; continue }
-        if a == "--print-background" { continue }
-        if a.starts_with("-") { continue }
-        out.push(a.clone())
+        if !a.starts_with("-") { out.push(a.clone()) }
     }
     if header { out.push("--header-footer") }
     out.push("--print-background")
@@ -280,7 +281,6 @@ priv fn chrome_pdf_args(args: Vec<str>) -> Option<Vec<str>> {
 }
 
 priv fn command(args: Vec<str>, entered: u64) -> u8 needs { std.sys.Host, std.tasks.Tasks, Sys, std.os.Libc, std.sys.ProcSys } fails { ApiError, cli.Usage, std.sys.IoError } {
-    let args = chrome_pdf_args(args) ?? args
     let cmd = args.get(0) ?? "help"
     match cmd {
         "version" | "--version" | "-V" => { std.sys.Stdio.write_out("blood-browser $VERSION\n")?; return 0 }
