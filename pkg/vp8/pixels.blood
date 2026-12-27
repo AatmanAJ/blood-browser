@@ -109,6 +109,22 @@ fn encode_one(mut w: BoolWriter, plane: u32, context: u32, src: [i32], pred: i32
     nz
 }
 
+/// One chroma pair represents four pixels. Weight each by coverage so that
+/// transparent neighbors do not desaturate the visible edge.
+fn chroma(pixels: [u8], width: u32, height: u32, x: u32, y: u32, plane: u32) -> i32 {
+    let sum = 0
+    let weight = 0
+    for k in 0..4u32 {
+        let sx = x*2+(k&1); let sy = y*2+(k>>1)
+        let alpha = source_rgba(pixels,width,height,sx,sy,3)
+        if alpha == 0 { continue }
+        let value = if plane == 1 { u_of(pixels,width,height,sx,sy) } else { v_of(pixels,width,height,sx,sy) }
+        sum += alpha * value
+        weight += alpha
+    }
+    if weight == 0 { 128 } else { (sum + weight/2) / weight }
+}
+
 /// Reuse one macroblock row per plane. The last scanline still contains
 /// the bottom edge of the preceding row until this column is reconstructed.
 fn plane_mb(mut w: BoolWriter, pixels: [u8], width: u32, height: u32,
@@ -146,14 +162,7 @@ fn plane_mb(mut w: BoolWriter, pixels: [u8], width: u32, height: u32,
         for j in 0..4u32 { for i in 0..4u32 {
             let px = x+i; let py = my*size+row+j
             if y { src[4*j+i] = y_of(pixels,width,height,px,py) }
-            else {
-                let sum = 2
-                for k in 0..4u32 {
-                    let sx = px*2+(k&1); let sy = py*2+(k>>1)
-                    sum += if plane == 1 {u_of(pixels,width,height,sx,sy)} else {v_of(pixels,width,height,sx,sy)}
-                }
-                src[4*j+i] = sum >> 2
-            }
+            else { src[4*j+i] = chroma(pixels,width,height,px,py,plane) }
         } }
         let pitch = stride/4
         let slot = by*pitch+x/4
