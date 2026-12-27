@@ -13,6 +13,8 @@ const fixture = http.createServer((req, res) => {
   calls.set(req.url, (calls.get(req.url) || 0) + 1);
   switch (req.url) {
     case '/hang': return;
+    case '/price': return setTimeout(() => res.end('USD 19'), 3000);
+    case '/two': return;
     case '/slow.css':
       return setTimeout(() => { res.setHeader('content-type','text/css'); res.end('p{color:green}'); }, 500);
     case '/tick': res.setHeader('cache-control','no-store'); res.end('ok'); return;
@@ -50,10 +52,15 @@ try {
     assert.ok(o.notes.includes(marker) && o.content.includes('ready') && o.ms<2400);
   }
   assert.ok(calls.get('/tick')>1);
-  const pending = await job('text','<p>Loading</p><script>fetch("/hang").then(r=>r.text()).then(t=>document.querySelector("p").textContent=t)</script>');
+  // The issue fixture uses the default settled wait, not an explicit short cutoff.
+  const pending = await job('text','<p>Loading</p><script>fetch("/price").then(r=>r.text()).then(t=>document.querySelector("p").textContent=t)</script>');
   assert.ok(pending.content.includes('Loading'));
   assert.ok(pending.notes.includes('page did not settle'));
   assert.ok(pending.notes.includes('returned with 1 request pending'));
+  const done = await job('text','<p>Loading</p><script>fetch("/tick").then(r=>r.text()).then(t=>document.querySelector("p").textContent=t)</script>');
+  assert.ok(done.content.includes('ok') && !done.notes.includes('request pending'));
+  const plural = await job('text','<p>Loading</p><script>fetch("/hang").then(()=>{});fetch("/two").then(()=>{})</script>');
+  assert.ok(plural.notes.includes('returned with 2 requests pending'));
   const css = await job('screenshot','<link rel="stylesheet" href="/slow.css"><p>slow</p>');
   assert.ok(css.ms>=470 && !css.notes.includes(marker));
   const hang = await job('screenshot','<p>loaded</p><img src="/hang">');
