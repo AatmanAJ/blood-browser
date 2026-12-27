@@ -221,20 +221,22 @@ priv fn wheel_scroll(mut h: Host, n: base.NodeId, delta: base.Point) -> bool {
         }
         at = h.doc.at(at).parent
     }
-    // The viewport takes its scrolling policy from the root, or from the
-    // body when the root leaves that policy visible.  A clipped root/body
-    // must not fall through to viewport scrolling.
+    // The viewport takes each overflow axis from the root, falling back to
+    // body when that root axis is visible. Visible permits viewport scrolling;
+    // hidden and clip lock that axis.
     let root = root_element(h.doc)
-    let policy = if root.is_some() && root.ix < h.view.tree.of_node.len() {
-        let box = h.view.tree.of_node[root.ix]
-        if box < h.view.tree.boxes.len() {
-            let style = h.view.tree.boxes[box].style
-            if style < h.view.styles.pool.len() { h.view.styles.pool[style] } else { return false }
-        } else { return false }
-    } else { return false }
+    let root_style = css.style_id(h.view.styles, root, .None)
+    let body = if root.is_some() { h.doc.find(root, base.atom.BODY) } else { base.NO_NODE }
+    let body_style = css.style_id(h.view.styles, body, .None)
+    let rx = if root_style != css.NO_STYLE { h.view.styles.pool[root_style].overflow_x } else { css.Overflow.Visible }
+    let ry = if root_style != css.NO_STYLE { h.view.styles.pool[root_style].overflow_y } else { css.Overflow.Visible }
+    let bx = if body_style != css.NO_STYLE { h.view.styles.pool[body_style].overflow_x } else { css.Overflow.Visible }
+    let by = if body_style != css.NO_STYLE { h.view.styles.pool[body_style].overflow_y } else { css.Overflow.Visible }
+    let ox = if rx is .Visible { bx } else { rx }
+    let oy = if ry is .Visible { by } else { ry }
     let pos = h.view.scroll
-    let x = if policy.overflow_x is .Auto | .Scroll { pos.x + delta.x } else { pos.x }
-    let y = if policy.overflow_y is .Auto | .Scroll { pos.y + delta.y } else { pos.y }
+    let x = if ox is .Hidden | .Clip { pos.x } else { pos.x + delta.x }
+    let y = if oy is .Hidden | .Clip { pos.y } else { pos.y + delta.y }
     scroll_to(mut h, .Viewport, base.Point { x, y })
 }
 
