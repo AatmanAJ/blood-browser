@@ -118,6 +118,23 @@ t('buttonless release clears a pending drag without clicking', async ({ cdp, eq 
   eq((await send('Runtime.evaluate', { expression: 'log.join()' })).result.value, 'mousedown');
 });
 
+t('CDP touch drags scroll unless touchmove cancels or touch-action disables it', async ({ cdp, eq }) => {
+  const { send } = await cdp.page();
+  const evaluate = async expression => (await send('Runtime.evaluate', { expression })).result.value;
+  const swipe = async () => {
+    await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 80, y: 180, id: 1 }] });
+    await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 80, y: 80, id: 1 }] });
+    await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
+  await evaluate(`document.body.innerHTML = '<div style="height:2000px"></div>'; window.moves = 0;
+    addEventListener('touchmove', () => moves++, { passive: false })`);
+  await swipe();
+  eq(await evaluate('JSON.stringify([moves, scrollY > 0])'), '[1,true]');
+  await evaluate(`scrollTo(0, 0); addEventListener('touchmove', e => e.preventDefault(), { passive: false })`);
+  await swipe();
+  eq(await evaluate('scrollY'), 0);
+});
+
 t('buttonless mouse release leaves explicit touches alone', async ({ cdp, eq }) => {
   const { send } = await cdp.page();
   await send('Emulation.setTouchEmulationEnabled', { enabled: true });
