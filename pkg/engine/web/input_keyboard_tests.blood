@@ -54,10 +54,21 @@ test "input: Tab continues from a negative tabindex focus, in both directions" {
 test "input: Tab keeps the positive tabindex ordering from an ordinary stop" {
     let p = input_page("<a id=top href=#x>top</a><h2 id=heading tabindex=-1>heading</h2><button id=positive tabindex=1>positive</button><button id=disabled disabled>disabled</button><button id=hidden hidden>hidden</button><button id=next>next</button>")?
     defer p.close()
-    let _ = p.evaluate("top.focus()")?
+    let _ = p.evaluate("document.getElementById('top').focus();document.activeElement.id==='top'")?
     p.press("Tab")?
-    assert p.evaluate("document.activeElement.id")? == "\"positive\""
-    let _ = p.evaluate("next.focus()")?
+    assert p.evaluate("document.activeElement.id")? == "\"next\""
+    let _ = p.evaluate("document.getElementById('next').focus();document.activeElement.id==='next'")?
+    p.press("Shift+Tab")?
+    assert p.evaluate("document.activeElement.id")? == "\"top\""
+}
+
+test "input: negative tabindex follows document order, not tabindex sorting" {
+    let p = input_page("<a id=top href=#x>top</a><h2 id=heading tabindex=-1>heading</h2><button id=normal>normal</button><button id=positive tabindex=1>positive</button>")?
+    defer p.close()
+    let _ = p.evaluate("document.getElementById('heading').focus();document.activeElement.id==='heading'")?
+    p.press("Tab")?
+    assert p.evaluate("document.activeElement.id")? == "\"normal\""
+    let _ = p.evaluate("document.getElementById('heading').focus();document.activeElement.id==='heading'")?
     p.press("Shift+Tab")?
     assert p.evaluate("document.activeElement.id")? == "\"top\""
 }
