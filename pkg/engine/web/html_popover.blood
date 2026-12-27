@@ -111,6 +111,13 @@ priv fn pop_ancestor(h: Host, n: base.NodeId, source: base.NodeId, kind: PopKind
     found
 }
 
+/// Whether `n` is an enabled button whose commandfor invokes `target` as a popover.
+priv fn popover_command_invoker(rt: js.Runtime, n: base.NodeId, target: base.NodeId) -> bool {
+    if html_tag(rt.host.doc, n) != "button" || control_disabled(rt.host.doc, n) { return false }
+    if HTMLButtonElement_command_for_element(rt, n) != target { return false }
+    HTMLButtonElement_command(rt.host.doc, n) is "show-popover" | "hide-popover" | "toggle-popover"
+}
+
 /// Resolve an endpoint of a primary pointer press to the open auto/hint
 /// popover which owns it, or to an open popover targeted by its invoker.
 /// Invokers count as inside their target even when the pointer is on a child.
@@ -122,7 +129,7 @@ priv fn pop_light_target(rt: js.Runtime, n: base.NodeId) -> base.NodeId {
         if host_including_ancestor(rt.host.doc, e.node, n) { found = e.node; continue }
         let at = n
         while at.is_some() {
-            if PopoverTargetAttributes_popover_target_element(rt, at) == e.node || HTMLButtonElement_command_for_element(rt, at) == e.node { found = e.node; break }
+            if PopoverTargetAttributes_popover_target_element(rt, at) == e.node || popover_command_invoker(rt, at, e.node) { found = e.node; break }
             at = rt.host.doc.at(at).parent
         }
     }
