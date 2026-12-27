@@ -95,6 +95,20 @@ test "input: negative tabindex reaches the document boundary instead of wrapping
     assert p.evaluate("document.activeElement === document.body")? == "true"
 }
 
+test "input: assigned headings occupy their slot and excluded hosts are skipped" {
+    let p = input_page("<button id=prior>before</button><div id=host><h2 id=heading tabindex=-1>Heading</h2></div><button id=next>next</button>")?
+    defer p.close()
+    let _ = p.evaluate("host.attachShadow({mode:'open'}).innerHTML='<slot></slot><button id=after>after</button>';heading.focus()")?
+    p.press("Shift+Tab")?
+    assert p.evaluate("document.activeElement.id")? == "\"prior\""
+    let _ = p.evaluate("heading.focus()")?
+    p.press("Tab")?
+    assert p.evaluate("host.shadowRoot.activeElement.id")? == "\"after\""
+    let _ = p.evaluate("prior.tabIndex=-1; host.tabIndex=-1; prior.focus()")?
+    p.press("Tab")?
+    assert p.evaluate("document.activeElement.id")? == "\"next\""
+}
+
 test "input: execCommand replaces the current selection and fires only input" {
     let p = input_page("<input id=x value='abcd'><textarea></textarea><div contenteditable></div>")?
     defer p.close()

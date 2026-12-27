@@ -142,11 +142,18 @@ priv fn tab_stops(mut h: Host, from: base.NodeId, reverse: bool) -> Vec<base.Nod
             let rank = HTMLOrSVGOrMathMLElement_tab_index(h.doc, at)
             if rank >= 0 && !quiet_radio(h.doc, at) { list.push((if rank == 0 { 2147483647 } else { rank }, at)) }
         }
-        // Last first, as the last one in is the next one out.
-        let c = h.doc.at(at).last
-        while c.is_some() { todo.push(c); c = h.doc.at(c).prev }
-        let shadow = h.doc.at(at).shadow
-        if shadow.is_some() { todo.push(shadow) }
+        // An explicitly negative host excludes its whole focus scope from
+        // outside traversal. A script may already have focused a child.
+        if h.doc.at(at).shadow.is_some() && web.bind.integer(ha(h.doc,at,"tabindex")) is .Some(index)
+            && index < 0 && (at == from || from.is_none() || !host_including_ancestor(h.doc,at,from)) { continue }
+        if h.doc.at(at).shadow.is_some() || is_slot(h.doc,at) {
+            let children = flat_children(h,at)
+            let i = children.len()
+            while i > 0 { i -= 1; todo.push(children[i]) }
+        } else {
+            let c = h.doc.at(at).last
+            while c.is_some() { todo.push(c); c = h.doc.at(c).prev }
+        }
     }
     // The position was recorded during the shadow-aware walk, before
     // positive tabindex sorting. An omitted stop has a directional neighbor
