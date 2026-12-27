@@ -121,9 +121,10 @@ t('buttonless release clears a pending drag without clicking', async ({ cdp, eq 
 t('CDP touch drags have isolated scroll default actions', async ({ cdp, eq }) => {
   const { send } = await cdp.page();
   const evaluate = async expression => (await send('Runtime.evaluate', { expression })).result.value;
-  const swipe = async (from = 180, to = 80) => {
+  const swipe = async (from = 180, to = 80, steps = 1) => {
     await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 80, y: from, id: 1 }] });
-    await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 80, y: to, id: 1 }] });
+    for (let i = 1; i <= steps; i++)
+      await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 80, y: from + (to - from) * i / steps, id: 1 }] });
     await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   };
   await evaluate(`document.body.innerHTML = '<div style=\"height:2000px\"></div>'; window.wheels=0; window.cancelMove=e=>e.preventDefault(); window.cancelStart=e=>e.preventDefault(); addEventListener('wheel',()=>wheels++)`);
@@ -153,6 +154,9 @@ t('CDP touch drags have isolated scroll default actions', async ({ cdp, eq }) =>
   await evaluate(`removeEventListener('touchstart',cancelStart,{passive:false});scrollTo(0,0)`);
   await swipe(180,178);
   eq(await evaluate('scrollY'), 0);
+  await evaluate(`document.body.innerHTML='<button id=button style=\"height:2000px;width:200px\">tap</button>';window.clicks=0;button.onclick=()=>clicks++;scrollTo(0,0)`);
+  await swipe(180,160,10);
+  eq(await evaluate('JSON.stringify([scrollY > 0, clicks])'), '[true,0]');
 });
 
 t('buttonless mouse release leaves explicit touches alone', async ({ cdp, eq }) => {
