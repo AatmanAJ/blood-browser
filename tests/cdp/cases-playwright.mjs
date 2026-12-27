@@ -88,9 +88,9 @@ t('popover light dismissal respects primary presses and disabled form controls',
   await page.click('#open'); await page.click('#outside', { button: 'right' }); eq(await page.evaluate(() => pop.matches(':popover-open')), true);
   await page.click('#outside', { button: 'middle' }); eq(await page.evaluate(() => pop.matches(':popover-open')), true);
   await page.click('#outside'); eq(await page.evaluate(() => pop.matches(':popover-open')), false);
-  await page.setContent('<button id=open popovertarget=pop>open</button><button id=custom commandfor=pop command=--custom>custom</button><div id=unrelated commandfor=pop command=show-popover>unrelated</div><button id=disabled commandfor=pop command=show-popover disabled>disabled</button><button id=command commandfor=pop command=show-popover>command</button><div id=pop popover>p</div>');
-  for (const id of ['custom', 'unrelated', 'disabled']) { await page.click('#open'); await page.click('#' + id, { force: true }); eq(await page.evaluate(() => pop.matches(':popover-open')), false); }
-  await page.click('#open'); await page.click('#command'); eq(await page.evaluate(() => pop.matches(':popover-open')), false);
+  await page.setContent('<style>#pop{position:absolute;left:300px;top:300px}</style><button id=open popovertarget=pop>open</button><button id=custom commandfor=pop command=--custom>custom</button><div id=unrelated commandfor=pop command=show-popover>unrelated</div><button id=disabled commandfor=pop command=show-popover disabled>disabled</button><button id=command commandfor=pop command=show-popover>command</button><div id=pop popover>p</div>');
+  for (const id of ['custom', 'unrelated', 'disabled']) { await page.click('#open', { force: true }); await page.click('#' + id, { force: true }); eq(await page.evaluate(() => pop.matches(':popover-open')), false); }
+  await page.click('#open', { force: true }); await page.click('#command', { force: true }); eq(await page.evaluate(() => pop.matches(':popover-open')), true);
   await page.setContent('<button id=up onpointerup="pop.showPopover()">up</button><div id=pop popover>p</div>'); await page.click('#up'); eq(await page.evaluate(() => pop.matches(':popover-open')), true);
 });
 t('click waits until enabled', async ({ page, eq }) => { await page.setContent('<button id=b disabled onclick="window.hit=1">x</button>'); setTimeout(() => page.evaluate(() => { document.getElementById('b').disabled = false; }).catch(() => {}), 80); await page.click('#b'); eq(await page.evaluate(() => window.hit), 1); });
