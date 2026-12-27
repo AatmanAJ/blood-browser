@@ -4286,7 +4286,7 @@ priv fn html_85_do(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
 priv fn html_96(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
     let this = web.bind.this_node(mut rt, a, web.CLS_DOCUMENT, web.CLS_DOCUMENT_END)?
     let v0 = web.bind.arg(rt, a, 0)
-    let x0: js.Value = if v0 == js.UNDEFINED { js.NULL } else { web.bind.to_callback_or_null(mut rt, v0)? }
+    let x0: js.Value = if v0 == js.UNDEFINED { js.NULL } else { v0 }
     let r = web.Document_start_view_transition(mut rt, this, x0)?
     rt.ret = web.wrap_view_transition(mut rt, r)
 }

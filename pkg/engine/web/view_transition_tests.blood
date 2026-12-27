@@ -61,3 +61,41 @@ test "view transitions expose active identity only during their update" {
         """)?
     p.wait(.Function("result==='true,null'"), 1000)?
 }
+
+
+test "view transitions update after initiating microtasks and accept options" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts:true, visuals:false })
+    defer p.close()
+    let _ = p.evaluate("""
+        globalThis.result='';
+        document.startViewTransition({update:()=>result+='update,'});
+        queueMicrotask(()=>result+='micro,');
+        """)?
+    p.wait(.Function("result==='micro,update,'"), 1000)?
+}
+
+test "detached document view transitions do not supersede the page" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts:true, visuals:false })
+    defer p.close()
+    let _ = p.evaluate("""
+        let t=document.startViewTransition(()=>new Promise(()=>{}));
+        let d=document.implementation.createHTMLDocument('x'); let thrown=false;
+        try { d.startViewTransition(()=>{}) } catch(e) { thrown=e.name==='InvalidStateError' }
+        globalThis.result=String(thrown)+','+String(document.activeViewTransition===t);
+        t.skipTransition();
+        """)?
+    p.wait(.Function("result==='true,true'"), 1000)?
+}
+
+test "view transition supersession never invokes a promise's overridden then" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts:true, visuals:false })
+    defer p.close()
+    let _ = p.evaluate("""
+        globalThis.result='';
+        let first=document.startViewTransition();
+        first.ready.then=()=>{result+='unexpected,'};
+        let second=document.startViewTransition({update:()=>{result+='updated,'}});
+        second.finished.then(()=>result+=String(document.activeViewTransition===null));
+        """)?
+    p.wait(.Function("result==='updated,true'"), 1000)?
+}
