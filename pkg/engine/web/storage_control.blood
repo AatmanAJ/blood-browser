@@ -71,12 +71,13 @@ pub fn Host.receive_storage_change(mut h: Host, origin: str, move key: Option<st
     let bytes:u64 = 0
     h.platform.areas[i].data.items.for_each { k,v => bytes += storage_size(k)+storage_size(v) }
     h.platform.areas[i].data.bytes = bytes
-    if !h.o.scripts || h.view.scripts.realm == NO_SLOT || h.platform.realm.worker_cls != 0 { return }
+    if !h.o.scripts || h.platform.realm.worker_cls != 0 { return }
     let size = url.len()+string_space(key)+string_space(old)+string_space(value)
     if h.platform.realm.changes.len() >= 1024 || h.platform.realm.change_bytes+size > 16777216 { return }
     let init = StorageEventInit { url:base.own(url),key:move key,old_value:move old,new_value:move value }
     h.platform.realm.changes.push(StorageChange { area:i,init:move init,bytes:size })
     h.platform.realm.change_bytes += size
+    if h.view.scripts.realm == NO_SLOT { h.view.scripts.realm = 0 }
     h.schedule(.Platform,STORAGE_TASK,0,false)
 }
 
