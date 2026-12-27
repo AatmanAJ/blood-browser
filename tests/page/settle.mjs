@@ -101,6 +101,22 @@ try {
   assert.equal(servicePlural.status,200);
   assert.equal(await servicePlural.text(),'Loading');
   assert.match([...servicePlural.headers].filter(([name])=>name==='x-blood-note').map(([,value])=>value).join(','), /returned with 2 requests pending/);
+  const fakePending = 'returned with 9 requests pending';
+  const deceptive = `<p>Loading</p><script>console.error(${JSON.stringify(fakePending)});fetch("/price").then(()=>{})</script>`;
+  const deceptivePlain = await promisify(execFile)(bin, ['text',base,'--html',deceptive],{timeout:5000});
+  assert.match(deceptivePlain.stderr, /returned with 1 request pending/);
+  assert.doesNotMatch(deceptivePlain.stderr, /returned with 9 requests pending/);
+  const deceptiveService = await fetch(api+'/v1/text',{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({url:base,html:deceptive,timeout_ms:6000,json:false}),signal:AbortSignal.timeout(8500)});
+  assert.equal(deceptiveService.status,200);
+  assert.equal(deceptiveService.headers.get('x-blood-note'),'returned with 1 request pending');
+  const zeroDeceptive = '<p>ok</p><script>console.error("returned with 9 requests pending")</script>';
+  const zeroPlain = await promisify(execFile)(bin, ['text',base,'--html',zeroDeceptive],{timeout:5000});
+  assert.doesNotMatch(zeroPlain.stderr, /returned with 9 requests pending/);
+  const zeroService = await fetch(api+'/v1/text',{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({url:base,html:zeroDeceptive,timeout_ms:6000,json:false}),signal:AbortSignal.timeout(8500)});
+  assert.equal(zeroService.status,200);
+  assert.equal(zeroService.headers.get('x-blood-note'),null);
   const serviceDone = await fetch(api+'/v1/text',{method:'POST',headers:{'content-type':'application/json'},
     body:JSON.stringify({url:base,html:'<p>Loading</p><script>fetch("/tick").then(r=>r.text()).then(t=>document.querySelector("p").textContent=t)</script>',timeout_ms:6000,json:false}),signal:AbortSignal.timeout(8500)});
   assert.equal(serviceDone.status,200);

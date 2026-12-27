@@ -205,9 +205,10 @@ priv fn emit(b: Batch, n: u64, move o: Output) -> u8 needs { std.sys.Host, std.o
     let code = page_exit(o.fail)
     if !b.json {
         for note in o.notes {
-            let pending = pending_request_note(note)
-            if note == "page did not settle" || pending != "" { std.sys.Stdio.eprintln("blood-browser: ${if pending != "" { pending } else { note }}") }
+            if note == "page did not settle" { std.sys.Stdio.eprintln("blood-browser: $note") }
         }
+        let pending = pending_request_note(o.pending_requests)
+        if pending != "" { std.sys.Stdio.eprintln("blood-browser: $pending") }
     }
     if code != 0 {
         std.sys.Stdio.eprintln("blood-browser: page $n: ${fail_code(o.fail)}: ${o.message}")
