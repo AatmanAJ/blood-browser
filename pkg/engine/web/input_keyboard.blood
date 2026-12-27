@@ -187,8 +187,7 @@ priv fn key_default(mut rt: js.Runtime, n: base.NodeId, k: KeyStroke) {
             at -= 1
             let dlg = base.NodeId { ix: at.to_u32() }
             if rt.host.doc.is_element(dlg, base.atom.DIALOG) && rt.host.doc.has_attr(dlg, base.atom.OPEN) && connected(rt.host.doc, dlg) {
-                let r = node_target(rt.host.doc, dlg)
-                if fire_event(mut rt, r, "cancel", false, true, false) { input_close_dialog(mut rt, dlg) }
+                dialog_close_request(mut rt, dlg, false)
                 break
             }
         }

@@ -68,6 +68,16 @@ pub fn HTMLDialogElement_request_close(mut rt: js.Runtime, this: base.NodeId, va
     if has_html(rt.host.doc, this, "open") && html_event(mut rt, this, "cancel", false, true) { HTMLDialogElement_close(mut rt, this, value) }
 }
 
+/// Apply the dialog's close-request policy. `light` is a backdrop pointer
+/// request; Escape and requestClose are ordinary close requests.
+pub fn dialog_close_request(mut rt: js.Runtime, n: base.NodeId, light: bool) {
+    if !has_html(rt.host.doc, n, "open") { return }
+    let closed_by = HTMLDialogElement_closed_by(rt, n)
+    if (light && closed_by == "any") || (!light && closed_by is "any" | "closerequest") {
+        HTMLDialogElement_request_close(mut rt, n, .None)
+    }
+}
+
 pub fn PopoverTargetAttributes_popover_target_element(rt: js.Runtime, this: base.NodeId) -> base.NodeId {
     if !has_html(rt.host.doc, this, "popovertarget") { return base.NO_NODE }
     let id: view str = ha(rt.host.doc, this, "popovertarget")

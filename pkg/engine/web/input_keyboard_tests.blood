@@ -24,7 +24,7 @@ test "input: Chrome key order, cancelable beforeinput, value and caret" {
 }
 
 test "input: Tab order, Enter submits and Escape cancels a dialog" {
-    let p = input_page("<dialog open><form><input id=x tabindex=2><button tabindex=1>Go</button></form></dialog>")?
+    let p = input_page("<dialog open closedby=closerequest><form><input id=x tabindex=2><button tabindex=1>Go</button></form></dialog>")?
     defer p.close()
     let _ = p.evaluate("""
     var submitted=false;
@@ -100,4 +100,21 @@ test "beforeinput expands deletions in editors and returns no ranges for form fi
     let _ = p.evaluate("f.focus()")?
     p.press("a")?
     assert p.evaluate("log.join()")? == "\"2-3,3-4,3-3,empty\""
+}
+
+
+test "input: Escape observes closedby, cancellation and manual close" {
+    let p = input_page("<dialog id=d closedby=none><button>inside</button></dialog>")?
+    defer p.close()
+    let _ = p.evaluate("d.showModal();globalThis.initial=[d.getAttribute('closedby'),d.closedBy].join(':')")?
+    assert p.evaluate("initial")? == "\"none:none\""
+    p.press("Escape")?
+    assert p.evaluate("d.open")? == "true"
+    let _ = p.evaluate("d.setAttribute('closedby','closerequest');d.addEventListener('cancel',e=>e.preventDefault(),{once:true})")?
+    p.press("Escape")?
+    assert p.evaluate("d.open")? == "true"
+    p.press("Escape")?
+    assert p.evaluate("d.open")? == "false"
+    let _ = p.evaluate("d.setAttribute('closedby','any');d.showModal();d.close()")?
+    assert p.evaluate("d.open")? == "false"
 }
