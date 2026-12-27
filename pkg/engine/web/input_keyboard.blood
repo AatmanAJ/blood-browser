@@ -125,7 +125,6 @@ priv fn input_key(mut rt: js.Runtime, n: base.NodeId, text: str) -> bool {
     true
 }
 
-/// What Tab stops at in this document, in order. Shadow trees are where their hosts are.
 /// The newest modal dialog makes every other document subtree inert for focus.
 priv fn active_modal(d: dom.Document) -> base.NodeId {
     let modal = base.NO_NODE
@@ -150,6 +149,7 @@ priv fn modal_focusable(h: Host, modal: base.NodeId, n: base.NodeId) -> bool {
     modal.is_none()
 }
 
+/// What Tab stops at in this document, in order. Shadow trees are where their hosts are.
 priv fn tab_stops(mut h: Host) -> Vec<base.NodeId> {
     h.ensure_layout()
     let modal = active_modal(h.doc)
@@ -157,9 +157,9 @@ priv fn tab_stops(mut h: Host) -> Vec<base.NodeId> {
     let todo: Vec<base.NodeId> = [h.doc.root]
     while !todo.is_empty() {
         let at = todo.pop() catch { NotFound {} => break }
-        if h.doc.at(at).kind is .Element && modal_focusable(h, modal, at) && can_focus(h.doc, at) && input_bounds(mut h, at).is_some() {
+        if h.doc.at(at).kind is .Element && can_focus(h.doc, at) && input_bounds(mut h, at).is_some() {
             let rank = HTMLOrSVGOrMathMLElement_tab_index(h.doc, at)
-            if rank >= 0 && !quiet_radio(mut h, modal, at) { list.push((if rank == 0 { 2147483647 } else { rank }, at)) }
+            if rank >= 0 && modal_focusable(h, modal, at) && !quiet_radio(mut h, modal, at) { list.push((if rank == 0 { 2147483647 } else { rank }, at)) }
         }
         // Last first, as the last one in is the next one out.
         let c = h.doc.at(at).last
