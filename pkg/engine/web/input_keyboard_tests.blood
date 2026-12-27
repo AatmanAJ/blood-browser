@@ -144,3 +144,16 @@ test "input: modal Tab ignores detached dialogs, follows rendered ancestry and k
     p.press("Tab")?
     assert p.evaluate("document.activeElement.id")? == "\"under_button\""
 }
+
+test "input: detached modals reset and rendered inert slots are skipped" {
+    let p = input_page("<a id=page href=#page>page</a><dialog id=under><button id=under_button>under</button></dialog><div id=holder><dialog id=removed><button>removed</button></dialog></div><x-host><button id=slotted>slotted</button></x-host><script>customElements.define('x-host',class extends HTMLElement {constructor(){super().attachShadow({mode:'open'}).innerHTML='<dialog id=modal><div inert><slot></slot></div><button id=ok>ok</button></dialog>';this.shadowRoot.querySelector('#modal').showModal()}});under.showModal();removed.showModal();holder.remove()</script>")?
+    defer p.close()
+    p.press("Tab")?
+    assert p.evaluate("document.activeElement.id")? == "\"under_button\""
+    let _ = p.evaluate("removed.open && removed.matches(':modal')")?
+    assert p.evaluate("removed.open && !removed.matches(':modal')")? == "true"
+    let _ = p.evaluate("document.querySelector('x-host').shadowRoot.querySelector('#modal').showModal()")?
+    assert p.evaluate("document.querySelector('x-host').shadowRoot.activeElement.id")? == "\"ok\""
+    p.press("Shift+Tab")?
+    assert p.evaluate("document.querySelector('x-host').shadowRoot.activeElement.id")? == "\"ok\""
+}

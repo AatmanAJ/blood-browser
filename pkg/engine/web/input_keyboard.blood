@@ -143,6 +143,7 @@ priv fn active_modal(d: dom.Document) -> base.NodeId {
 priv fn modal_focusable(h: Host, modal: base.NodeId, n: base.NodeId) -> bool {
     let at = n
     while at.is_some() {
+        if has_html(h.doc, at, "inert") { return false }
         if at == modal { return true }
         at = shown_parent(h, at)
     }
