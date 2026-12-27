@@ -228,3 +228,22 @@ pub fn Output.decode(frame: [u8]) -> Output fails { BadFrame } {
     let OutputHead { fail: kind, message, content_type, url, status, title, width, height, notes, timings, session_jar, session_cache } = move h
     Output { fail: kind, message, content_type, body, url, status, title, width, height, notes, timings, session_jar, session_cache }
 }
+
+/// Canonical, trusted wording for an observation made by the renderer. Return
+/// empty for arbitrary page/error notes so callers never reflect them in headers.
+pub fn pending_request_note(note: str) -> str {
+    let prefix = "returned with "
+    if !note.starts_with(prefix) { return "" }
+    let rest = note[prefix.len()..]
+    let split = rest.find(" ") ?? return ""
+    let digits = rest[..split]
+    if digits.len() == 0 { return "" }
+    for i in 0..digits.len() { let c = digits.byte(i); if c < '0' || c > '9' { return "" } }
+    let count = std.num.parse_u64(digits) ?? return ""
+    if count == 0 { return "" }
+    let ending = rest[split..]
+    if ending != " request pending" && ending != " requests pending" { return "" }
+    if count == 1 && ending != " request pending" { return "" }
+    if count != 1 && ending != " requests pending" { return "" }
+    "returned with $count request${if count == 1 { "" } else { "s" }} pending"
+}
