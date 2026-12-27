@@ -79,12 +79,14 @@ test "detached document view transitions do not supersede the page" {
     defer p.close()
     let _ = p.evaluate("""
         let t=document.startViewTransition(()=>new Promise(()=>{}));
-        let d=document.implementation.createHTMLDocument('x'); let thrown=false;
-        try { d.startViewTransition(()=>{}) } catch(e) { thrown=e.name==='InvalidStateError' }
-        globalThis.result=String(thrown)+','+String(document.activeViewTransition===t);
+        let d=document.implementation.createHTMLDocument('x');
+        globalThis.result='';
+        let other=d.startViewTransition(()=>{result+='callback,'});
+        result+=String(d.activeViewTransition===null && document.activeViewTransition===t)+',';
+        Promise.all([other.ready.catch(e=>e.name),other.finished,other.updateCallbackDone]).then(x=>result+=x[0]);
         t.skipTransition();
         """)?
-    p.wait(.Function("result==='true,true'"), 1000)?
+    p.wait(.Function("result==='true,callback,AbortError'"), 1000)?
 }
 
 test "view transition supersession never invokes a promise's overridden then" {

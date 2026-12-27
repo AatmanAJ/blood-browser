@@ -28,7 +28,6 @@ pub fn Document_start_view_transition(mut rt: js.Runtime, this: base.NodeId, opt
             let update = rt.get(options, key)?
             if update == js.UNDEFINED { js.NULL } else { web.bind.to_callback(mut rt, update)? }
         } else { fail rt.type_error("The callback must be a function") }
-    if this != rt.host.doc.root { fail dom_error(mut rt,"InvalidStateError","Document is not active") }
     // A newer transition aborts the visual phase of the prior active one.
     for i in 0..rt.host.slots.view_transition.at.len() {
         if rt.host.slots.view_transition.cls[i] != 0 && rt.host.slots.view_transition.at[i].active && rt.host.slots.view_transition.at[i].doc == this {
@@ -36,6 +35,9 @@ pub fn Document_start_view_transition(mut rt: js.Runtime, this: base.NodeId, opt
         }
     }
     let h = add_view_transition(mut rt, ViewTransition { update: rt.new_promise(), ready: rt.new_promise(), finished: rt.new_promise(), doc: this })
+    // A document without a browsing context still runs the callback,
+    // but has no visual phase and cannot replace the visible page's transition.
+    if this != rt.host.doc.root { ViewTransition_skip_transition(mut rt, h) }
     let me = wrap_view_transition(mut rt, h)
     // This runs in a later platform task, after the initiating task's microtasks.
     win_job(mut rt, 33, [me, callback], 0)
