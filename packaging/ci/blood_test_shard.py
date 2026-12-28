@@ -2,9 +2,7 @@
 """Shard the pinned Blood compiler's workspace test run by declared test name."""
 
 import argparse
-from bisect import bisect_left
 from collections import Counter
-from itertools import accumulate
 import json
 import subprocess
 import sys
@@ -19,27 +17,39 @@ def blood_json(*args):
     return json.loads(result.stdout)
 
 
-# App, page-engine and paint tests pulled in more native work in the hosted
-# baseline than the same number of parser or utility tests. Weight those
-# sources rather than adding runners. This only changes placement, not scope.
+# These suites compile more of the browser than parser and utility tests.
+# Keep them on the wider lanes without making the lighter lanes pay for the
+# same native dependency closure. Paths only choose a lane, never eligibility.
 BROWSER_PATHS = ("pkg/app/", "pkg/engine/web/", "pkg/paint/", "tests/apps/", "tests/sites/")
 
 
-def plan(rows, count):
+def split(names, count):
+    if len(names) < count:
+        raise ValueError(f"cannot fill {count} test shards from {len(names)} tests")
+    return [names[i * len(names) // count : (i + 1) * len(names) // count] for i in range(count)]
+
+
+def plan(rows, heavy_count, light_count):
     # Keep nearby files together so related tests share native compilation.
     rows = sorted(rows, key=lambda row: (row["file"], row["name"]))
     names = [row["name"] for row in rows]
-    if not all(names) or len(names) != len(set(names)) or len(names) < count:
-        raise ValueError("expected enough distinct, nonempty Blood test names")
-    weights = (2 if row["file"].startswith(BROWSER_PATHS) else 1 for row in rows)
-    costs = list(accumulate(weights, initial=0))
-    boundaries = [0]
-    for i in range(1, count):
-        cut = bisect_left(costs, i * costs[-1] // count)
-        # Keep at least one test in each lane, including on small workspaces.
-        boundaries.append(max(boundaries[-1] + 1, min(cut, len(names) - (count - i))))
-    boundaries.append(len(names))
-    return [names[start:end] for start, end in zip(boundaries, boundaries[1:])]
+    if not all(names) or len(names) != len(set(names)):
+        raise ValueError("expected distinct, nonempty Blood test names")
+    heavy, light = [], []
+    for row in rows:
+        pool = heavy if row["file"].startswith(BROWSER_PATHS) else light
+        pool.append(row["name"])
+    return split(heavy, heavy_count) + split(light, light_count)
+
+
+def shard_index(label, heavy_count, light_count):
+    pool, _, index = label.partition("-")
+    if pool not in ("heavy", "light") or not index.isascii() or not index.isdecimal():
+        raise ValueError(f"invalid shard name {label!r}")
+    count = heavy_count if pool == "heavy" else light_count
+    if not 1 <= int(index) <= count:
+        raise ValueError(f"shard {label!r} is outside 1..{count}")
+    return int(index) - 1 + (0 if pool == "heavy" else heavy_count)
 
 
 def verify(report, names, *, listing):
@@ -72,19 +82,24 @@ def verify(report, names, *, listing):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--count", type=int, required=True)
+    parser.add_argument("--heavy-count", type=int, required=True)
+    parser.add_argument("--light-count", type=int, required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--inventory", action="store_true")
-    mode.add_argument("--shard", type=int)
+    mode.add_argument("--shard", help="pool and index, for example heavy-1")
     args = parser.parse_args()
-    if args.count < 1 or (args.shard is not None and not 1 <= args.shard <= args.count):
-        parser.error("shard numbers must be in 1..count")
+    if min(args.heavy_count, args.light_count) < 1:
+        parser.error("each pool needs at least one shard")
 
-    shards = plan(blood_json("map", "--kind", "test", "--all", "--limit", "100000"), args.count)
+    shards = plan(
+        blood_json("map", "--kind", "test", "--all", "--limit", "100000"),
+        args.heavy_count,
+        args.light_count,
+    )
     if args.inventory:
         verify(blood_json("test", "--all-reaching", "--list"), sum(shards, []), listing=True)
     else:
-        names = shards[args.shard - 1]
+        names = shards[shard_index(args.shard, args.heavy_count, args.light_count)]
         filters = [arg for name in names for arg in ("-k", name)]
         verify(blood_json("test", "--all-reaching", "--exact", *filters), names, listing=False)
 

@@ -55,6 +55,22 @@ jobs:
           node --version
           python3 --version
 
+      - name: Prepare the portable sysroot, compiler, and Docker builder
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./packaging/glibc/sysroot.sh x64 "$RUNNER_TEMP/sysroot" &
+          sysroot=$!
+          ./install.sh toolchain &
+          compiler=$!
+          docker buildx inspect --bootstrap &
+          builder=$!
+          status=0
+          for task in "$sysroot" "$compiler" "$builder"; do
+            wait "$task" || status=1
+          done
+          exit "$status"
+
       - name: Build browser
         shell: bash
         run: |
@@ -62,7 +78,7 @@ jobs:
           export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
           # Use the repository's glibc sysroot and linker wrapper, matching the
           # portable Linux release build (glibc 2.28 rather than runner glibc).
-          BLOOD_SYSROOT="$(./packaging/glibc/sysroot.sh x64 "$RUNNER_TEMP/sysroot")"
+          BLOOD_SYSROOT="$RUNNER_TEMP/sysroot"
           export BLOOD_SYSROOT
           BLOOD_CC="$GITHUB_WORKSPACE/packaging/glibc/clang"
           export BLOOD_CC
@@ -82,7 +98,6 @@ jobs:
           ) &
           native=$!
           (
-            docker buildx inspect --bootstrap
             ./packaging/docker/build.sh --x64 "$browser"
             ./packaging/docker/test.sh blood-browser:test
           ) &
@@ -95,14 +110,19 @@ jobs:
   validate:
     needs: jog-access
     if: ${{ !cancelled() }}
-    runs-on: ${{ (github.event_name == 'merge_group' || needs.jog-access.outputs.eligible == 'true') && 'jog-max-8vcpu' || 'ubuntu-24.04' }}
+    # Reserve the wider existing runner for browser-heavy units, not setup
+    # or the lighter package tests. Forks keep the GitHub-hosted runner.
+    runs-on: >-
+      ${{ (github.event_name == 'merge_group' || needs.jog-access.outputs.eligible == 'true')
+          && (startsWith(matrix.lane, 'heavy-') && 'jog-max-16vcpu' || 'jog-max-8vcpu')
+          || 'ubuntu-24.04' }}
     name: ${{ matrix.lane == 'check' && 'Workspace check' || matrix.lane == 'inventory' && 'Unit test inventory' || format('Unit tests ({0})', matrix.lane) }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        # Keep test shard numbers consecutive, starting at 1.
-        lane: [check, inventory, '1', '2', '3', '4', '5', '6', '7', '8', '9', '10']
+        # Keep each pool numbered consecutively from 1.
+        lane: [check, inventory, heavy-1, heavy-2, heavy-3, heavy-4, heavy-5, light-1, light-2]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -121,24 +141,28 @@ jobs:
         env:
           LANE: ${{ matrix.lane }}
           MATRIX_JOBS: ${{ strategy.job-total }}
+          HEAVY_SHARDS: 5
           BLOOD_TEST_COHORT: 1
           BLOOD_TEST_VM: 1
           BLOOD_NO_VERDICT_CACHE: 1
         run: |
           set -euo pipefail
           export PATH="$HOME/.blood/bin:$PATH"
-          shards=$((MATRIX_JOBS - 2)) # workspace check and inventory aren't shards
+          light_shards=$((MATRIX_JOBS - HEAVY_SHARDS - 2)) # exclude check and inventory
+          # Disposable stores avoid widening native batches to compile
+          # unselected siblings on runners that only execute one shard.
+          unit() {
+            BLOOD_QUERY_V2_COLD=1 python3 packaging/ci/blood_test_shard.py \
+              --heavy-count "$HEAVY_SHARDS" --light-count "$light_shards" "$@"
+          }
           case "$LANE" in
             check) blood check ;;
             inventory)
               python3 -B packaging/ci/test/blood_test_shard_test.py
-              python3 packaging/ci/blood_test_shard.py --count "$shards" --inventory
+              unit --inventory
               ;;
-            *)
-              # Disposable stores avoid widening native batches to compile
-              # unselected siblings on runners that only execute one shard.
-              BLOOD_QUERY_V2_COLD=1 python3 packaging/ci/blood_test_shard.py --count "$shards" --shard "$LANE"
-              ;;
+            heavy-*|light-*) unit --shard "$LANE" ;;
+            *) echo "Unknown validation lane: $LANE" >&2; exit 1 ;;
           esac
 
   required:
