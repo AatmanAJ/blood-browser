@@ -56,6 +56,10 @@ jobs:
 
       - name: Build browser
         shell: bash
+        env:
+          # Use LLVM in process rather than spawning clang for every object.
+          # The glibc sysroot and clang linker wrapper below are still used.
+          BLOOD_DEV_CC: libllvm
         run: |
           set -euo pipefail
           export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
@@ -69,43 +73,39 @@ jobs:
           test -x "$HOME/.local/bin/blood-browser"
           "$HOME/.local/bin/blood-browser" version
 
-      - name: Browser smoke tests
+      - name: Browser smoke, native WebDriver, and Docker integration
         shell: bash
         run: |
           set -euo pipefail
           browser="$HOME/.local/bin/blood-browser"
-          node "$GITHUB_WORKSPACE/tests/smoke/smoke.mjs" "$browser" --js
-          node "$GITHUB_WORKSPACE/packaging/font-smoke.mjs" "$browser"
-
-      - name: Native WebDriver integration
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 "$GITHUB_WORKSPACE/tests/webdriver/native.py" "$HOME/.local/bin/blood-browser"
-
-      - name: Docker integration
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$GITHUB_WORKSPACE"
-          docker buildx inspect --bootstrap
-          ./packaging/docker/build.sh --x64 "$HOME/.local/bin/blood-browser"
-          ./packaging/docker/test.sh blood-browser:test
+          (
+            node tests/smoke/smoke.mjs "$browser" --js
+            node packaging/font-smoke.mjs "$browser"
+            python3 tests/webdriver/native.py "$browser"
+          ) &
+          native=$!
+          (
+            docker buildx inspect --bootstrap
+            ./packaging/docker/build.sh --x64 "$browser"
+            ./packaging/docker/test.sh blood-browser:test
+          ) &
+          container=$!
+          status=0
+          wait "$native" || status=1
+          wait "$container" || status=1
+          exit "$status"
 
   validate:
     needs: jog-access
     if: ${{ !cancelled() }}
     runs-on: ${{ (github.event_name == 'merge_group' || needs.jog-access.outputs.eligible == 'true') && 'jog-max-8vcpu' || 'ubuntu-24.04' }}
-    name: ${{ matrix.kind == 'check' && 'Workspace check' || 'Unit tests' }}
+    name: ${{ matrix.lane == 'check' && 'Workspace check' || matrix.lane == 'inventory' && 'Unit test inventory' || format('Unit tests ({0})', matrix.lane) }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - kind: check
-            command: blood check
-          - kind: unit
-            command: BLOOD_TEST_COHORT=1 BLOOD_TEST_VM=1 blood test --all-reaching
+        # Keep test shard numbers consecutive, starting at 1.
+        lane: [check, inventory, '1', '2', '3', '4', '5', '6', '7', '8']
     steps:
       - uses: actions/checkout@v7
         with:
@@ -120,12 +120,23 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld fonts-liberation >/dev/null
           ./install.sh toolchain
-      - name: ${{ matrix.kind == 'check' && 'Check workspace' || 'Run all reaching unit tests' }}
+      - name: Run validation
         shell: bash
+        env:
+          LANE: ${{ matrix.lane }}
+          MATRIX_JOBS: ${{ strategy.job-total }}
+          BLOOD_TEST_COHORT: 1
+          BLOOD_TEST_VM: 1
+          BLOOD_NO_VERDICT_CACHE: 1
         run: |
           set -euo pipefail
           export PATH="$HOME/.blood/bin:$PATH"
-          ${{ matrix.command }}
+          shards=$((MATRIX_JOBS - 2)) # workspace check and inventory aren't shards
+          case "$LANE" in
+            check) blood check ;;
+            inventory) python3 packaging/ci/blood_test_shard.py --count "$shards" --inventory ;;
+            *) python3 packaging/ci/blood_test_shard.py --count "$shards" --shard "$LANE" ;;
+          esac
 
   required:
     name: PR tests
