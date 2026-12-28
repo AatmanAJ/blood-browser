@@ -62,8 +62,7 @@ test('resume and Docker promotion verify before consuming or publishing', () => 
   for (const index of [resumeVerify, resumeChecksum, staging, imageVerify, promote, downloadVerify, downloadChecksum]) assert.ok(index >= 0);
   assert.ok(resumeVerify < resumeChecksum);
   assert.match(release, /for file in release\/\*/);
-  assert.match(yaml, /id: attest-release
-        if: needs\.plan\.outputs\.resume != 'true'/);
+  assert.ok(yaml.includes("id: attest-release\n        if: needs.plan.outputs.resume != 'true'"));
   assert.ok(staging < imageVerify);
   assert.ok(imageVerify < promote);
   assert.ok(downloadVerify < downloadChecksum);
