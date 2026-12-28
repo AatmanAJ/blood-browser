@@ -50,10 +50,10 @@ priv fn claim_update_check() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Cl
 
 
 priv fn managed_install(prefix: str, path: str) -> bool needs { std.sys.Fs, std.sys.Process } {
-    let receipt = std.sys.Fs.read_text("$prefix/.blood-browser-installer") ?? return false
+    let receipt = std.sys.Fs.read_text("$prefix/bin/.blood-browser-installer") ?? return false
     let sh = std.sys.command("/bin/sh")
     std.sys.arg(mut sh, "-c")
-    std.sys.arg(mut sh, "sha256sum \"$$1\" 2>/dev/null | awk '{print $$1}'")
+    std.sys.arg(mut sh, "(sha256sum \"$$1\" 2>/dev/null || shasum -a 256 \"$$1\") | awk '{print $$1}'")
     std.sys.arg(mut sh, "hash")
     std.sys.arg(mut sh, path)
     let out = std.sys.Process.run_status(sh) ?? return false
@@ -64,7 +64,7 @@ priv fn maybe_offer_update(args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.
     if update_skip(args) { return }
     let self_path = std.sys.Process.self_path() ?? return
     let prefix = installer_prefix(self_path) ?? return
-    if !managed_install(prefix, self_path) { return }
+    if !(std.sys.Fs.exists("$prefix/bin/.blood-browser-installer") ?? false) { return }
     if !claim_update_check() { return }
     // curl is a fixed, conventional installer dependency. Its timeout keeps
     // this optional check below the reference CLI's half-second budget.
@@ -81,6 +81,7 @@ priv fn maybe_offer_update(args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.
     let tag = release.get_view("tag_name") ?? return
     let tag = tag.as_str() ?? return
     if !stable_release(tag) || !newer_release(tag, VERSION) { return }
+    if !managed_install(prefix, self_path) { return }
     if !foreground_terminal() { return }
     std.sys.Stdio.eprintln("\nUpdate available: v$VERSION → $tag. Update now? [Y/n]")
     let input = std.bytes.Bytes.new()

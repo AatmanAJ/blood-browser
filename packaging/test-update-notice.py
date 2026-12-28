@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Offline PTY smoke test for daily update notices; standard library only."""
-import os, pty, sys, tempfile, pathlib, select
+import os, pty, sys, tempfile, pathlib, select, hashlib
 if len(sys.argv) != 2: raise SystemExit('usage: test-update-notice.py BINARY')
 bin = pathlib.Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory() as td:
@@ -22,7 +22,7 @@ SH
  chmod +x "$out";; esac
 '''); (fake/'curl').chmod(0o755)
  def setup(name):
-  prefix=root/name; (prefix/'bin').mkdir(parents=True); dst=prefix/'bin'/'blood-browser'; dst.write_bytes(bin.read_bytes()); dst.chmod(0o755); (prefix/'.blood-browser-installer').write_text('receipt\n'); return prefix,dst
+  prefix=root/name; (prefix/'bin').mkdir(parents=True); dst=prefix/'bin'/'blood-browser'; dst.write_bytes(bin.read_bytes()); dst.chmod(0o755); (prefix/'bin'/'.blood-browser-installer').write_text(hashlib.sha256(dst.read_bytes()).hexdigest()+'\n'); return prefix,dst
  def run(dst, cache, answer):
   env=os.environ.copy(); env.update(PATH=str(fake)+':'+env['PATH'],XDG_CACHE_HOME=str(cache),HOME=str(root),TERM='xterm'); env.pop('CI',None)
   pid,fd=pty.fork()

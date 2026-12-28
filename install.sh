@@ -28,7 +28,7 @@ test -n "$prefix" || usage
 case "$prefix" in /*) ;; *) prefix=$PWD/$prefix ;; esac
 case "$from" in ''|/*) ;; *) from=$PWD/$from ;; esac
 dest=$prefix/bin/blood-browser
-receipt=$prefix/.blood-browser-installer
+receipt=$prefix/bin/.blood-browser-installer
 work=
 stage=
 trap 'test -z "$work" || rm -rf "$work"; test -z "$stage" || rm -f "$stage"' EXIT
@@ -40,6 +40,13 @@ place() { # FILE: into the prefix, in one step
     cat "$1" >"$stage"
     chmod 755 "$stage"
     "$stage" version >/dev/null || { echo "The program doesn't start on this machine." >&2; exit 1; }
+    if test -n "${receipt_digest:-}"; then
+        receipt_stage=$(mktemp "$prefix/bin/.blood-browser-installer.XXXXXXXX")
+        printf '%s\n' "$receipt_digest" >"$receipt_stage"
+        chmod 644 "$receipt_stage"
+        mv -f "$receipt_stage" "$receipt"
+        receipt_digest=
+    fi
     mv -f "$stage" "$dest"
     stage=
     echo "Installed $("$dest" version): $dest"
@@ -93,10 +100,8 @@ finished() {
     place "$work/blood-browser"
     # A receipt binds update eligibility to the installed binary.  Create it
     # atomically beside the binary after a finished release install only.
-    if command -v sha256sum >/dev/null; then digest=$(sha256sum "$dest" | awk '{print $1}'); else digest=$(shasum -a 256 "$dest" | awk '{print $1}'); fi
-    receipt_stage=$(mktemp "$prefix/bin/.blood-browser-installer.XXXXXXXX")
-    printf '%s\n' "$digest" >"$receipt_stage"
-    mv -f "$receipt_stage" "$receipt"
+    if command -v sha256sum >/dev/null; then receipt_digest=$(sha256sum "$work/blood-browser" | awk '{print $1}'); else receipt_digest=$(shasum -a 256 "$work/blood-browser" | awk '{print $1}'); fi
+    # place consumes receipt_digest and publishes the receipt atomically.
     on_path
     if test "$(uname -s)" = Linux && test -z "$(find /usr/share/fonts /usr/local/share/fonts "${HOME:-/nonexistent}/.fonts" "${HOME:-/nonexistent}/.local/share/fonts" \
         -type f \( -iname '*.ttf' -o -iname '*.otf' -o -iname '*.ttc' \) -print 2>/dev/null | head -1)"; then
