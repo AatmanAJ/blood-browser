@@ -344,7 +344,7 @@ priv fn apply(mut rt: Runtime, f: Value, this: Value, args: [Value], target: Val
         let all_args = elements(mut rt, list)?
         for x in args { all_args.push(x) }
         rt.open = open
-        return apply(mut rt, callee, receiver, all_args, if target == f { callee } else { target })?
+        return apply(mut rt, callee, receiver, all_args, if target == f { callee } else { target }, rooted_callback)?
     }
     if rt.class_of(f) == CLASS_FUNCTION {
         // Open rooted callbacks have already published f, this and args above.

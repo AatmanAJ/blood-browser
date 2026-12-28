@@ -318,3 +318,19 @@ test "spreading into a fresh array preserves iterator and hole behavior" {
         [b.length,1 in b,b[1]===undefined,b[10],...[...a,12]].join()
     """, "11,true,true,10,11,12")?
 }
+
+test "bound reduce callbacks service pending collection after unwrapping" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    rt.set_heap_limit(rt.live_bytes + 16_777_216)
+    let v = rt.eval_script("""
+        function append(offset, acc, value, i) {
+            return [...acc, {n:this.bias+offset+i}];
+        }
+        const bound=append.bind({bias:4},2).bind(null);
+        const result=Array(3500).fill(0).reduce(bound,[]);
+        [result.length,result[0].n,result[3499].n].join(',')
+    """, "bound-reduce")?
+    assert rt.to_utf8(v) == "3500,6,3505"
+    assert rt.gc_count > 0 && !rt.terminated
+}
