@@ -1,6 +1,10 @@
-# Default review owner for this repository. GitHub branch protection must
-# require Code Owner review for this file to have enforcement effect.
-* @YahiaBakour @contextualbeer
+# Ordinary PRs: every path is owned by all verified human maintainers. This
+# ensures a bot-only approval cannot satisfy required Code Owner review.
+* @rocketman-w @YahiaBakour @contextualbeer
+
+# Security-sensitive paths: CODEOWNERS uses the last matching pattern, so these
+# designated security owners replace the ordinary-maintainer rule below.
+# GitHub branch protection must require Code Owner review for enforcement.
 
 # CI policy, privileged workflow definitions, and dependency resolution.
 /.github/ @YahiaBakour @contextualbeer

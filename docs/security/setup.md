@@ -11,9 +11,10 @@ Protect `main` (or create a ruleset covering it):
 1. Require a pull request before merging, with **one approving review** and
    **require approval of the most recent push**. Enable **dismiss stale
    approvals when new commits are pushed** and require conversation resolution.
-2. Require review from Code Owners. Verified administrative owners from repository metadata:
-   `@YahiaBakour` and `@contextualbeer`; do not add placeholders or
-   unverified accounts.
+2. Require review from Code Owners. Verified human maintainers from repository metadata are `@rocketman-w`,
+   `@YahiaBakour`, and `@contextualbeer`. The default `*` rule names all
+   three; designated security-path rules name the two administrators. Do not
+   add placeholders or unverified accounts.
 3. Require the current PR test, CI, and CodeQL checks, and require them to be
    up to date before merging. Include merge-queue checks if merge queue is
    enabled. Select the exact check names GitHub records after first runs.

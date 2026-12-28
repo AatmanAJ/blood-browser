@@ -8,9 +8,10 @@ settings must enforce the protected-branch and environment controls in
 ## Pull requests
 
 * Every pull request must have an approval from a reviewer other than its
-  author. The verified administrative owners are `@YahiaBakour` and
-  `@contextualbeer`; GitHub must enforce that the approving reviewer is not
-  the PR author. GitHub branch protection must require that
+  author. All ordinary paths are owned by the verified human maintainers
+  `@rocketman-w`, `@YahiaBakour`, and `@contextualbeer`; security paths use
+  last-matching rules that designate `@YahiaBakour` and `@contextualbeer`.
+  GitHub must enforce that the approving reviewer is not the PR author. GitHub branch protection must require that
   approval and dismiss it when new commits are pushed.
 * `CODEOWNERS` assigns sensitive paths to that verified owner. Branch
   protection must require Code Owner review so changes in those paths cannot
