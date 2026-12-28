@@ -23,6 +23,21 @@ client ── WebSocket or pipe ── front process ── socket pair ── p
 - **Engine hooks** are in `pkg/engine/web/inspect.blood` (heaps, console, exceptions, bindings, dialogs) and `user_input.blood` (single steps of mouse, keys and touch).
 - A page that traps or hangs takes nothing else with it. Its sessions get `Inspector.targetCrashed`, then detach. Closing the last target detaches the process immediately. An unresponsive process is killed, not reused.
 
+## CDP page memory
+
+If Playwright reports `RangeError: Page memory limit exceeded`, you can
+give each CDP page a larger budget. For example, start the server with:
+
+```sh
+blood-browser serve --cdp --port 9222 --page-memory-mb=1536
+```
+
+Connect with `chromium.connectOverCDP('http://127.0.0.1:9222')` instead
+of launching another browser. Only `serve --cdp` accepts this flag.
+The default is 768 MiB per page and the range is 768–1536 MiB. Allow
+for all the pages open at once. The render pool's `--memory-mb` setting
+does not change this limit.
+
 ## Page process lifetime
 
 By default CDP and WebDriver may sequentially reuse an automation process.
