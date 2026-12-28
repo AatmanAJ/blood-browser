@@ -425,6 +425,54 @@ t('worker response CSP controls imports and their redirects', async ({ page, eq 
     for (const server of [site, outside]) { server.close(); server.closeAllConnections(); }
   }
 });
+t('IndexedDB: a page and a worker alternate writes on held connections', async ({ page, base, eq }) => {
+  await page.goto(base + '/');
+  const result = await page.evaluate(async () => {
+    // Use the same operations on both sides. Don't start the next transaction
+    // until the previous one has committed, even for the worker replies.
+    const source = `
+      const open = () => new Promise((resolve, reject) => {
+        const r = indexedDB.open('shared', 1);
+        r.onupgradeneeded = () => r.result.createObjectStore('rows');
+        r.onsuccess = () => resolve(r.result);
+        r.onerror = () => reject(r.error);
+      });
+      const step = (db, key) => new Promise((resolve, reject) => {
+        const tx = db.transaction('rows', key ? 'readwrite' : 'readonly');
+        const s = tx.objectStore('rows');
+        if (key) s.put(key, key);
+        const keys = s.getAllKeys();
+        tx.oncomplete = () => resolve(keys.result);
+        tx.onabort = () => reject(tx.error);
+      });`;
+    const { open, step } = new Function(source + 'return { open, step }')();
+    const db = await open();
+    await step(db, 'a');
+    const url = URL.createObjectURL(new Blob([source + `
+      let db;
+      onmessage = async e => {
+        db ??= await open();
+        postMessage(await step(db, e.data));
+      };`], { type: 'text/javascript' }));
+    const worker = new Worker(url);
+    const ask = key => new Promise((resolve, reject) => {
+      worker.onmessage = e => resolve(e.data);
+      worker.onerror = e => reject(Error(e.message));
+      worker.postMessage(key);
+    });
+    try {
+      const first = await ask('b'), seen = await step(db);
+      await step(db, 'c');
+      const second = await ask('d');
+      db.close();
+      const reopened = await open();
+      try { return [first, seen, second, await step(reopened)]; }
+      finally { reopened.close(); }
+    } finally { db.close(); worker.terminate(); URL.revokeObjectURL(url); }
+  });
+  eq(result, [['a', 'b'], ['a', 'b'], ['a', 'b', 'c', 'd'], ['a', 'b', 'c', 'd']]);
+});
+
 t('a page with a worker', async ({ page, base }) => { await page.goto(base + '/worker'); await page.getByText('worker says 40').waitFor(); });
 t('a single-page app', async ({ page, base, eq }) => { await page.goto(base + '/spa'); await page.getByRole('link', { name: 'A' }).click(); await page.waitForURL('**/spa/a'); eq(await page.textContent('#view'), 'at /spa/a'); });
 t('a device', async ({ browser, base, eq }) => { const c = await browser.newContext({ viewport: { width: 390, height: 700 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, userAgent: 'Phone/2' }); const p = await c.newPage(); await p.goto(base + '/button'); await p.tap('#b'); eq(await p.textContent('#b'), 'clicked 1'); eq(await p.evaluate(() => navigator.maxTouchPoints > 0), true); await c.close(); });
