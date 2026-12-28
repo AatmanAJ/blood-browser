@@ -235,12 +235,20 @@ priv fn push_rest(mut out: std.bytes.Bytes, s: [u8], scheme: [u8]) {
         let c = host[k]
         if c > ' ' && c != '<' && c != '>' && c != '"' { out.push_byte(c) }
     }
-    let name = text_of(host[at..cut])
+    let end = if at < cut && host[at] == '[' { cut } else {
+        let colon = find_any(host, at, b":")
+        if colon < cut { colon } else { cut }
+    }
+    let name = text_of(host[at..end])
     // Match the URL parser's canonical host spelling so equivalent Unicode
     // and ACE references compare and deduplicate as one destination.
     let ascii = try std.url.domain_to_ascii(name)
     if ascii is .Ok(mapped) {
         out.push_str(mapped)
+        for k in end..cut {
+            let c = host[k]
+            if c > ' ' && c != '<' && c != '>' && c != '"' { out.push_byte(c) }
+        }
     } else {
         for k in at..cut {
             let c = host[k]
