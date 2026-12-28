@@ -1,17 +1,24 @@
 #!/usr/bin/env node
-/** Resumable, matched load-event public-site comparison. No raw HTML is saved. */
-import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import {spawnSync} from 'node:child_process';
-const opt=Object.fromEntries(process.argv.slice(2).map(s=>{const [k,v='true']=s.split('=');return[k.slice(2).replaceAll('-','_'),v]}));
-const OUT=opt.out||'out/live-1200.jsonl', N=+(opt.limit||1200), JOBS=+(opt.jobs||8), T=+(opt.timeout||15), BLOOD=opt.blood||`${process.env.HOME}/.local/bin/blood-browser`, CHROME=opt.chrome||'google-chrome';
-fs.mkdirSync(path.dirname(OUT),{recursive:true});
-const prior=new Set(fs.existsSync(OUT)?fs.readFileSync(OUT,'utf8').trim().split('\n').filter(Boolean).map(x=>JSON.parse(x).domain):[]);
-function cmd(bin,args,ms){const t=Date.now(),r=spawnSync(bin,args,{encoding:'utf8',timeout:ms,maxBuffer:16<<20,env:{...process.env,HOME:fs.mkdtempSync('/tmp/live-home-')}}); return {ms:Date.now()-t,code:r.status,signal:r.signal,out:r.stdout||'',err:(r.error?.message||r.stderr||'').slice(0,240)};}
-function text(html){return html.replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi,' ').replace(/<[^>]*>/g,' ').replace(/&\w+;/g,' ').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();}
-function tokens(s){return new Set(s.split(' ').filter(x=>x.length>2).slice(0,5000));}
-function overlap(a,b){let A=tokens(a),B=tokens(b),n=0;for(const x of A)if(B.has(x))n++;return A.size&&B.size?n/Math.min(A.size,B.size):0;}
-function classify(html,body){let l=html.toLowerCase(), scripts=(html.match(/<script\b/gi)||[]).length;return {scripts,react:/__next|_next\/static|react(?:\.production|min\.js)|data-reactroot/i.test(l),next:/__next|_next\/static/i.test(l),challenge:/captcha|just a moment|access denied|verify you are human|unusual traffic/i.test(body)};}
-function one(name,url){let r=name==='blood'?cmd(BLOOD,['html','--wait-until','load','--timeout',String(T*1000),url],T*1000+7000):cmd(CHROME,['--headless=new','--no-first-run','--disable-background-networking','--disable-default-apps','--dump-dom',url],T*1000+7000);let body=text(r.out), meta=classify(r.out,body);return {engine:name,ms:r.ms,ok:r.code===0&&!r.signal,body_tokens:tokens(body).size,bytes:Buffer.byteLength(r.out),...meta,error:r.err,body};}
-let domains=[]; if(opt.domains) domains=fs.readFileSync(opt.domains,'utf8').split(/\s+/).map(x=>x.trim()).filter(x=>/^[a-z0-9.-]+$/i.test(x)); else {let z='/tmp/tranco-live.zip';let d=cmd('curl',['-LfsS','--max-time','90','-o',z,'https://tranco-list.eu/top-1m.csv.zip'],100000);if(d.code!==0)throw Error('Tranco: '+d.err);let csv=cmd('unzip',['-p',z],60000).out;domains=csv.split('\n').map(x=>(x.split(',')[1]||'').trim()).filter(Boolean);}
-domains=[...new Set(domains)].slice(0,N).filter(d=>!prior.has(d));
-async function worker(){while(domains.length){let d=domains.shift(),url='https://'+d+'/';let order=(d.charCodeAt(0)&1)?['blood','chrome']:['chrome','blood'];let a=one(order[0],url),b=one(order[1],url), R=Object.fromEntries([[a.engine,a],[b.engine,b]]);let score=overlap(a.body,b.body), valid=R.blood.ok&&R.chrome.ok&&!a.challenge&&!b.challenge&&a.body_tokens>=8&&b.body_tokens>=8&&score>=.35;let row={time:new Date().toISOString(),domain:d,valid,overlap:+score.toFixed(3),react:a.react||b.react,next:a.next||b.next,results:[...order].map(e=>{let x=R[e];delete x.body;return x})};fs.appendFileSync(OUT,JSON.stringify(row)+'\n');console.log(d,valid?'valid':'invalid',`${R.blood.ms}/${R.chrome.ms}`,score.toFixed(2));}}
-await Promise.all(Array.from({length:JOBS},worker));
+/** Resumable, concurrent matched load-event public-site comparison. */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+const exec=promisify(execFile);
+const args=Object.fromEntries(process.argv.slice(2).map(s=>{const [k,v='true']=s.split('=');return[k.slice(2).replaceAll('-','_'),v]}));
+const out=args.out||'out/live-1200-v2.jsonl', limit=+(args.limit||1200), jobs=+(args.jobs||8), timeout=+(args.timeout||12);
+const blood=args.blood||`${process.env.HOME}/.local/bin/blood-browser`, chrome=args.chrome||'google-chrome';
+fs.mkdirSync(path.dirname(out),{recursive:true});
+const seen=new Set(fs.existsSync(out) ? fs.readFileSync(out, 'utf8').trim().split('\n').filter(Boolean).map(x => JSON.parse(x).domain) : []);
+async function cmd(file,argv,ms,home){const start=Date.now();try{const {stdout,stderr}=await exec(file,argv,{timeout:ms,maxBuffer:16<<20,env:{...process.env,HOME:home}});return{ms:Date.now()-start,code:0,out:stdout,err:stderr.slice(0,240)};}catch(e){return{ms:Date.now()-start,code:e.code??null,out:e.stdout||'',err:(e.message||e.stderr||'').slice(0,240)};}}
+function body(html){return html.replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi,' ').replace(/<[^>]*>/g,' ').replace(/&\w+;/g,' ').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();}
+function words(s){return new Set(s.split(' ').filter(x=>x.length>2).slice(0,5000));}
+function overlap(a,b){const A=words(a),B=words(b);let n=0;for(const x of A)if(B.has(x))n++;return A.size&&B.size?n/Math.min(A.size,B.size):0;}
+async function one(engine,url){const home=fs.mkdtempSync(path.join(os.tmpdir(),'blood-live-'));try{const r=engine==='blood'?await cmd(blood,['html','--wait-until','load','--timeout',String(timeout*1000),url],timeout*1000+7000,home):await cmd(chrome,['--headless=new','--no-first-run','--disable-background-networking','--disable-default-apps','--dump-dom',url],timeout*1000+7000,home);const t=body(r.out),l=r.out.toLowerCase();return{engine,ms:r.ms,ok:r.code===0,tokens:words(t).size,bytes:Buffer.byteLength(r.out),scripts:(r.out.match(/<script\b/gi)||[]).length,react:/__next|_next\/static|react(?:\.production|min\.js)|data-reactroot/i.test(l),next:/__next|_next\/static/i.test(l),challenge:/captcha|just a moment|access denied|verify you are human|unusual traffic/i.test(t),error:r.err,text:t};}finally{fs.rmSync(home,{recursive:true,force:true});}}
+let domains=[];
+if(args.domains) domains=fs.readFileSync(args.domains,'utf8').split(/\s+/).map(x=>x.trim()).filter(x=>/^[a-z0-9.-]+$/i.test(x));
+else {const dir=fs.mkdtempSync('/tmp/tranco-live-'),zip=path.join(dir,'top.zip');try{let r=await cmd('curl',['-LfsS','--max-time','90','-o',zip,'https://tranco-list.eu/top-1m.csv.zip'],100000,dir);if(r.code!==0)throw Error('Tranco: '+r.err);let u=await cmd('unzip',['-p',zip],60000,dir);domains=u.out.split('\n').map(x=>(x.split(',')[1]||'').trim()).filter(Boolean);}finally{fs.rmSync(dir,{recursive:true,force:true});}}
+const queue=[...new Set(domains.slice(0,limit))].filter(x=>!seen.has(x));
+async function worker(){while(queue.length){const domain=queue.shift(),url=`https://${domain}/`,order=domain.charCodeAt(0)&1?['blood','chrome']:['chrome','blood'];const [a,b]=await Promise.all(order.map(x=>one(x,url))),r=Object.fromEntries([[a.engine,a],[b.engine,b]]),ov=overlap(a.text,b.text),ratio=Math.min(a.tokens,b.tokens)/Math.max(1,a.tokens,b.tokens),valid=r.blood.ok&&r.chrome.ok&&!a.challenge&&!b.challenge&&a.tokens>=8&&b.tokens>=8&&ov>=.35,strict=valid&&ov>=.7&&ratio>=.7;for(const x of [a,b])delete x.text;fs.appendFileSync(out,JSON.stringify({time:new Date().toISOString(),domain,valid,strict,overlap:+ov.toFixed(3),token_ratio:+ratio.toFixed(3),react:a.react||b.react,next:a.next||b.next,results:order.map(x=>r[x])})+'\n');console.log(domain,strict?'strict':valid?'valid':'invalid',`${r.blood.ms}/${r.chrome.ms}`);}}
+await Promise.all(Array.from({length:jobs},worker));
