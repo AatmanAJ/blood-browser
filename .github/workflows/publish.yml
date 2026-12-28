@@ -48,6 +48,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      attestations: read
     uses: ./.github/workflows/release.yml
     with:
       version: ${{ needs.plan.outputs.version }}
@@ -116,6 +117,7 @@ jobs:
       - name: Recheck release checksums before attestation
         run: (cd release && sha256sum -c SHA256SUMS)
       - id: attest-release
+        if: needs.plan.outputs.resume != 'true'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: release/*
