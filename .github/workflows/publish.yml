@@ -1,8 +1,9 @@
 name: Publish
 
 on:
-  push:
-    branches: [main]
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
 
 # Serialize version selection through the last registry update. Never cancel a publication.
 concurrency:
@@ -13,7 +14,29 @@ permissions:
   contents: read
 
 jobs:
+  gate:
+    if: github.repository == 'context-dot-dev/blood-browser' && github.ref == 'refs/heads/main'
+    runs-on: jog-4vcpu
+    timeout-minutes: 5
+    outputs:
+      publish: ${{ steps.gate.outputs.publish }}
+    steps:
+      - name: Publish only new commits, while allowing recovery of partial releases
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(gh release view --json tagName --jq .tagName)
+          released=$(gh api "repos/$GITHUB_REPOSITORY/commits/$latest" --jq .sha)
+          if [[ "$GITHUB_EVENT_NAME" = workflow_dispatch || "$GITHUB_SHA" != "$released" ]]; then
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'publish=false' >> "$GITHUB_OUTPUT"
+          fi
+
   ci:
+    needs: gate
+    if: needs.gate.outputs.publish == 'true'
     # The called workflow also defines a read-only PR access check.
     permissions:
       contents: read
@@ -22,8 +45,8 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   plan:
-    if: github.repository == 'context-dot-dev/blood-browser' && github.ref == 'refs/heads/main' && !github.event.deleted
-    needs: ci
+    if: needs.gate.outputs.publish == 'true'
+    needs: [gate, ci]
     runs-on: jog-4vcpu
     timeout-minutes: 5
     outputs:
