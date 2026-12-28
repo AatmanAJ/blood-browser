@@ -18,32 +18,33 @@ priv fn eval_source(mut rt: Runtime, source: str, name: str, external: bool) -> 
     let tree = parse_web(mut rt.host, source, external, false) catch {
         js.ast.SyntaxError { message, pos } => { fail source_error(mut rt, message, source, name, pos) }
     }
-    // Runtime.evaluate often asks for an immediate primitive. Parsing still
-    // happens, so malformed source and debugger-visible names retain their
-    // usual behavior; only an unnamed one-expression literal can avoid a
-    // linked script unit because it has no bindings, closures or location.
-    if !external && !tree.is_module && name == "" && source_url(tree.text()).is_empty()
-        && !rt.host.view.debug_evals && !rt.host.tools.recording_coverage
-        && rt.origin_row == 0 && rt.origin_column == 0 && tree.list(tree.body).len() == 1 {
-        let stmt = tree.nodes[tree.list(tree.body)[0]]
-        if stmt.op is .ExprStmt {
-            let item = tree.nodes[stmt.a]
-            let value = match item.op {
-                .Null => NULL
-                .True => TRUE
-                .False => FALSE
-                .Num => Value.num(tree.nums[item.a])
-                .Str => rt.str_wtf8(tree.str(item.a))
-                _ => EMPTY
-            }
-            if !value.is_empty() {
-                // Parsing and materializing the result can cost time and heap.
-                rt.poll(true)?
-                return value
-            }
-        }
+    if !external && !tree.is_module && name == "" {
+        let v = immediate_primitive(mut rt, tree)?
+        if !v.is_empty() { return v }
     }
     rt.eval_program(move tree, name, external && eligible(rt.host, source.len()))?
+}
+
+/// An unnamed primitive expression cannot capture bindings or install a
+/// function. Parse first, and still link any script visible to devtools.
+priv fn immediate_primitive(mut rt: Runtime, tree: js.ast.Program) -> Value fails { Throw } {
+    if tree.list(tree.body).len() != 1 || rt.host.view.debug_evals || rt.host.tools.recording_coverage
+        || rt.origin_row != 0 || rt.origin_column != 0 { return EMPTY }
+    let stmt = tree.nodes[tree.list(tree.body)[0]]
+    if !(stmt.op is .ExprStmt) { return EMPTY }
+    let item = tree.nodes[stmt.a]
+    if !(item.op is .Null | .True | .False | .Num | .Str) || !source_url(tree.text()).is_empty() { return EMPTY }
+    let value = match item.op {
+        .Null => NULL
+        .True => TRUE
+        .False => FALSE
+        .Num => Value.num(tree.nums[item.a])
+        .Str => rt.str_wtf8(tree.str(item.a))
+        _ => EMPTY
+    }
+    // Parsing and materializing the result can cost time and heap.
+    rt.poll(true)?
+    value
 }
 
 pub fn Runtime.eval_program(mut rt: Runtime, move tree: js.ast.Program, name: str, reusable: bool = false) -> Value fails { Throw } {
