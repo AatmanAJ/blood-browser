@@ -125,11 +125,14 @@ priv fn focus_target(mut h: Host, n: base.NodeId) -> base.NodeId {
     let sr = h.doc.at(n).shadow
     if sr.is_some() && h.doc.at(sr).flags & dom.F_SHADOW_DELEGATES_FOCUS != 0 {
         let current = input_focused(h)
-        if current.is_some() && host_including_ancestor(h.doc, sr, current) { return current }
+        if current.is_some() && host_including_ancestor(h.doc, sr, current) {
+            h.ensure_style()
+            if !in_skipped(h, current) { return current }
+        }
         let first = base.NO_NODE
         let child = h.doc.at(sr).first
         while child.is_some() {
-            if h.doc.at(child).kind is .Element && input_focusable(mut h, child) {
+            if h.doc.at(child).kind is .Element && input_focusable(mut h, child) && !in_skipped(h, child) {
                 if h.doc.has_attr(child, base.atom.AUTOFOCUS) { return child }
                 if first.is_none() { first = child }
             }
