@@ -139,4 +139,8 @@ test "root help presents the guided Blood Browser workflow" {
     assert help.contains("BLOOD BROWSER")
     assert help.contains("START HERE") && help.contains("AUTOMATE A WORKFLOW") && help.contains("CONNECT & OPERATE")
     assert help.contains("screenshot URL -o page.png") && help.contains("safe first step: blood-browser doctor")
+    for command in ["html URL", "links URL", "metadata URL", "tables URL", "run FILE.js", "serve --mcp"] {
+        assert help.contains(command)
+    }
+    assert help.contains("██░██") && !help.contains("\u{1b}")
 }
