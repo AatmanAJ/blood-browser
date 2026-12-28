@@ -93,10 +93,52 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  attest:
+    # Keyless provenance is generated only after protected release approval.
+    needs: [plan, pack]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    outputs:
+      release_bundle: ${{ steps.release_attestation.outputs.bundle-path }}
+      npm_bundle: ${{ steps.npm_attestation.outputs.bundle-path }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm
+          path: npm
+      - name: Verify release checksums before attesting
+        run: (cd release && sha256sum -c SHA256SUMS)
+      - id: release_attestation
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            release/*
+      - id: npm_attestation
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            npm/*.tgz
+      - name: Fail closed: verify the keyless attestations
+        env:
+          RELEASE_BUNDLE: ${{ steps.release_attestation.outputs.bundle-path }}
+          NPM_BUNDLE: ${{ steps.npm_attestation.outputs.bundle-path }}
+        run: |
+          gh attestation verify --bundle "$RELEASE_BUNDLE" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_WORKFLOW_REF" --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners release/*
+          gh attestation verify --bundle "$NPM_BUNDLE" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_WORKFLOW_REF" --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners npm/*.tgz
+
   release:
     # A GitHub environment with required reviewers is the release approval gate.
     # Configure the remote environment as documented in docs/security/setup.md.
-    needs: [plan, pack]
+    needs: [plan, pack, attest]
     runs-on: jog-4vcpu
     timeout-minutes: 10
     environment: release
@@ -126,7 +168,7 @@ jobs:
           fi
 
   npm:
-    needs: [plan, release]
+    needs: [plan, release, attest]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment: npm
@@ -144,6 +186,10 @@ jobs:
         with:
           name: npm
           path: npm
+      - name: Fail closed: verify exactly the tarballs being published
+        env:
+          BUNDLE: ${{ needs.attest.outputs.npm_bundle }}
+        run: gh attestation verify --bundle "$BUNDLE" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_WORKFLOW_REF" --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners npm/*.tgz
       - name: Publish native packages before the launcher with npm trusted publishing
         env:
           GH_TOKEN: ${{ github.token }}
