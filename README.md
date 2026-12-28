@@ -47,11 +47,9 @@ The [Windows CLI](docs/WINDOWS.md) requires AVX2. To update, run the installer a
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/context-dot-dev/blood-browser/main/install.sh | sh
-
-### Daily update notice
-
-Installer-managed Linux and macOS copies check GitHub for a newer stable release at most once every 24 hours, only when stdin, stdout, and stderr are interactive. The prompt is `Update now? [Y/n]`; Enter, `y`, or `yes` installs the pinned release into the same prefix after a verified download. Set `BLOOD_BROWSER_NO_UPDATE_NOTIFIER=1` to disable notices. It never prompts in CI, machine/JSON modes, pipes, help/version, MCP/server commands, Windows, or unmanaged installs.
 ```
+
+On Linux and macOS, the installer above enables a daily check for new releases in interactive terminals. At `Update now? [Y/n]`, press Enter to upgrade in place or type `n` to skip. Set `BLOOD_BROWSER_NO_UPDATE_NOTIFIER=1` to disable the check. CI and piped commands skip it automatically.
 
 Open a new terminal. Grab a page's HTML, after its JavaScript has run:
 
