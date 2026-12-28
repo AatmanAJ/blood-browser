@@ -1,0 +1,85 @@
+namespace app
+
+/// A deliberately small, best-effort update notice. It runs only in an
+/// interactive foreground terminal and never changes command output or exit
+/// status. The shell installer remains the only updater we trust.
+priv const UPDATE_STATE: str = "update-check"
+priv const UPDATE_DAY_NS: u64 = 86_400_000_000_000
+
+priv fn update_skip(args: Vec<str>) -> bool needs { std.sys.Env } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { return true }
+    if std.sys.Env.var("CI") != .None || std.sys.Env.var("BLOOD_BROWSER_NO_UPDATE_NOTIFIER") != .None { return true }
+    let cmd = args.get(0) ?? "help"
+    if cmd is "version" | "--version" | "-V" | "help" | "--help" | "-h" | "doctor" | "reference" | "mcp" | "serve" { return true }
+    for arg in args {
+        if arg is "--json" | "--timings" | "--mcp" { return true }
+    }
+    false
+}
+
+/// Claim the interval before doing anything that might touch the network.
+/// A malformed, missing, or future timestamp is safely replaced. Atomic
+/// writes make concurrent shells converge without making a failed check retry.
+priv fn claim_update_check() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let home = std.sys.Env.var(if std.os.target() is .Windows { "LOCALAPPDATA" } else { "XDG_CACHE_HOME" })
+        ?? (std.sys.Env.var("HOME") ?? "")
+    if home == "" { return false }
+    let root = if std.os.target() is .Windows { "${home}/blood-browser" } else if std.sys.Env.var("XDG_CACHE_HOME") != .None { "${home}/blood-browser" } else { "${home}/.cache/blood-browser" }
+    let path = std.path.join(root, UPDATE_STATE)
+    let now = std.sys.Clock.wall().ns
+    let old = std.num.parse_u64((std.sys.Fs.read_text(path) ?? "").trim()) ?? 0
+    if old > 0 && old <= now && now - old < UPDATE_DAY_NS { return false }
+    let _ = try std.sys.Fs.make_dir_all(root)
+    let _ = try std.sys.Fs.write_atomic(path, "$now\n")
+    true
+}
+
+priv fn maybe_offer_update(args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
+    if update_skip(args) || !claim_update_check() { return }
+    // curl is a fixed, conventional installer dependency. Its timeout keeps
+    // this optional check below the reference CLI's half-second budget.
+    let curl = std.sys.which("curl", .BinaryOnly) ?? return
+    let cmd = std.sys.command(curl)
+    std.sys.arg(mut cmd, "-fsSL")
+    std.sys.arg(mut cmd, "--max-time")
+    std.sys.arg(mut cmd, "0.5")
+    std.sys.arg(mut cmd, "https://api.github.com/repos/context-dot-dev/blood-browser/releases/latest")
+    std.sys.timeout(mut cmd, 500_000_000)
+    let out = std.sys.Process.run_status(cmd) ?? return
+    if !(out.status is .Code { code: 0 }) || out.timed_out || out.stdout.len() > 1_000_000 { return }
+    let release: std.json.Value = std.json.decode(out.stdout) ?? return
+    let tag = release.get("tag_name")?.as_str() ?? return
+    if !stable_release(tag) || !newer_release(tag, VERSION) { return }
+    std.sys.Stdio.eprintln("\nUpdate available: v$VERSION → $tag. Update now? [Y/n] ") ?? return
+    let input = std.bytes.Bytes.new()
+    while (std.sys.Stdio.read_in(mut input) ?? 0) > 0 {
+        if input.contains("\n") { break }
+    }
+    let answer = (input.to_str() ?? "").trim().ascii_lower_str()
+    if answer != "" && answer != "y" && answer != "yes" { return }
+    let script = std.sys.command("/bin/sh")
+    std.sys.arg(mut script, "-c")
+    std.sys.arg(mut script, "curl -fsSL https://raw.githubusercontent.com/context-dot-dev/blood-browser/main/install.sh | sh")
+    let result = std.sys.Process.run_status(script) ?? return
+    if result.status is .Code { code: 0 } { std.sys.Stdio.eprintln("Updated to $tag") ?? () }
+    else { std.sys.Stdio.eprintln("Update failed. Run the installer again: curl -fsSL https://raw.githubusercontent.com/context-dot-dev/blood-browser/main/install.sh | sh") ?? () }
+}
+
+priv fn stable_release(tag: str) -> bool {
+    let v = if tag.starts_with("v") { tag[1..] } else { tag }
+    let parts = v.split(".")
+    parts.len() == 3 && !v.contains("-") && !v.contains("+")
+        && std.num.parse_u64(parts[0]).is_some() && std.num.parse_u64(parts[1]).is_some() && std.num.parse_u64(parts[2]).is_some()
+}
+
+priv fn newer_release(tag: str, current: str) -> bool {
+    let a = (if tag.starts_with("v") { tag[1..] } else { tag }).split(".")
+    let b = current.split(".")
+    if a.len() != 3 || b.len() != 3 { return false }
+    for i in 0..3 {
+        let x = std.num.parse_u64(a[i]) ?? return false
+        let y = std.num.parse_u64(b[i]) ?? return false
+        if x != y { return x > y }
+    }
+    false
+}
