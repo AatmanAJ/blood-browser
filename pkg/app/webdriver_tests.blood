@@ -96,6 +96,8 @@ test "Manual SOCKS configuration and incompatible upstreams" {
     set_proxies(mut io,"http://user:dG9rZW4=@proxy.test:3128")?
     assert proxy_name(io,false) == "http://proxy.test" && !io.split_proxy
     assert io.proxy.clone().get()?.password == "dG9rZW4="
+    set_proxies(mut io,"http://user:alpha;http=beta@proxy.test:3128")?
+    assert !io.split_proxy && io.proxy.clone().get()?.password == "alpha;http=beta"
     set_proxies(mut io,"direct://")?
     assert proxy_name(io,false) == "" && proxy_name(io,true) == "" && !io.split_proxy
 }

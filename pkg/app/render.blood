@@ -397,7 +397,7 @@ priv fn set_proxies(mut c: net.Config, text: str) fails { web.LoadError } {
     for part in text.split(";") {
         let t = part.trim()
         if t.is_empty() { continue }
-        let cut = t.find("=") catch { std.NotFound { .. } => continue }
+        let cut = t.find("=") catch { std.NotFound { .. } => break }
         {
             let key = t[..cut].trim()
             list = key == "http" || key == "https" || key == "socks" || key == "ftp"
