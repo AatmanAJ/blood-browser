@@ -9,10 +9,8 @@ priv const UPDATE_DAY_NS: u64 = 86_400_000_000_000
 priv fn update_skip(args: Vec<str>) -> bool needs { std.sys.Env, std.sys.Stdio } {
     if std.os.target() is .Windows || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) || !std.sys.Stdio.is_tty(2) { return true }
     if std.sys.Env.var("CI") != .None || std.sys.Env.var("BLOOD_BROWSER_NO_UPDATE_NOTIFIER") != .None { return true }
-    let cmd = args.get(0) ?? "help"
-    if cmd is "version" | "--version" | "-V" | "help" | "--help" | "-h" | "doctor" | "reference" | "mcp" | "serve" { return true }
     for arg in args {
-        if arg is "--json" | "--timings" | "--mcp" { return true }
+        if arg is "version" | "--version" | "-V" | "help" | "--help" | "-h" | "doctor" | "reference" | "mcp" | "serve" | "--json" | "--timings" | "--mcp" { return true }
     }
     false
 }
@@ -29,16 +27,17 @@ priv fn claim_update_check() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Cl
     let now = std.sys.Clock.wall().ns.to_u64()
     let old = try { std.num.parse_u64((std.sys.Fs.read_text(path) ?? "").trim())? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
     if old > 0 && old <= now && now - old < UPDATE_DAY_NS { return false }
-    let _ = try std.sys.Fs.make_dir_all(root)
-    let _ = try std.sys.Fs.write_atomic(path, "$now\n")
+    if (try std.sys.Fs.make_dir_all(root)).is_err() { return false }
+    if (try std.sys.Fs.write_atomic(path, "$now\n")).is_err() { return false }
     true
 }
 
 priv fn maybe_offer_update(args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
-    if update_skip(args) || !claim_update_check() { return }
+    if update_skip(args) { return }
     let self_path = std.sys.Process.self_path() ?? return
     let prefix = installer_prefix(self_path) ?? return
     if !(std.sys.Fs.exists("$prefix/.blood-browser-installer") ?? false) { return }
+    if !claim_update_check() { return }
     // curl is a fixed, conventional installer dependency. Its timeout keeps
     // this optional check below the reference CLI's half-second budget.
     let curl = std.sys.which("curl", .BinaryOnly) ?? return
