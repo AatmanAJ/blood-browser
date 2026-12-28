@@ -79,11 +79,13 @@ jobs:
       !cancelled() && needs.test.result == 'success' && inputs.release != '' &&
       github.repository == 'context-dot-dev/blood-browser' && github.ref == 'refs/heads/main' &&
       github.event_name == 'push'
-    runs-on: jog-4vcpu
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
       packages: write
+      attestations: write
+      id-token: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -108,4 +110,18 @@ jobs:
           cd programs && cat SHA256SUMS-linux-* | sha256sum -c - && cd ..
           image=ghcr.io/context-dot-dev/blood-browser
           packaging/docker/build.sh --x64 programs/blood-browser-linux-x64 --arm64 programs/blood-browser-linux-arm64 -- \
-            -t "$image:latest" -t "$image:${RELEASE#v}" --push
+            -t "$image:latest" -t "$image:${RELEASE#v}" --metadata-file metadata.json --push
+          digest=$(jq -er '.["containerimage.digest"]' metadata.json)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "DIGEST=$digest" >> "$GITHUB_ENV"
+      - id: image_attestation
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/context-dot-dev/blood-browser
+          subject-digest: ${{ env.DIGEST }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Verify image provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh attestation verify "ghcr.io/context-dot-dev/blood-browser@${DIGEST}" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/docker.yml" --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
