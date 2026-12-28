@@ -93,4 +93,14 @@ test "document.open announces lifecycle init before its new completion" {
     sync_phases(mut c, mut p)
     let done = std.text.from_utf8_lossy(c.tx)
     assert done.contains("\"name\":\"load\"") && !done.contains("\"name\":\"init\"")
+
+    // A real navigation supplies its own init at commit. A stale opens
+    // counter on the surviving frame must not announce another one.
+    c.tx.clear()
+    replace_document(mut c, mut p,"https://example.test/next","second")
+    c.committed(p,0)
+    assert std.text.from_utf8_lossy(c.tx).contains("\"name\":\"init\"")
+    c.tx.clear()
+    sync_phases(mut c, mut p)
+    assert !std.text.from_utf8_lossy(c.tx).contains("\"name\":\"init\"")
 }
