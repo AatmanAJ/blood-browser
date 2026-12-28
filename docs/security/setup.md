@@ -1,0 +1,79 @@
+# GitHub security setup and verification
+
+This file is a handoff for repository administrators. These controls cannot be
+enforced from a checkout. Apply them to `context-dot-dev/blood-browser` after
+confirming who has repository administration and release authority.
+
+## Required branch and PR controls
+
+Protect `main` (or create a ruleset covering it):
+
+1. Require a pull request before merging, with **one approving review** and
+   **require approval of the most recent push**. Enable **dismiss stale
+   approvals when new commits are pushed** and require conversation resolution.
+2. Require review from Code Owners. Current verified owner from this checkout:
+   `@YahiaBakour`; do not add placeholders or unverified accounts.
+3. Require the current PR test, CI, and CodeQL checks, and require them to be
+   up to date before merging. Include merge-queue checks if merge queue is
+   enabled. Select the exact check names GitHub records after first runs.
+4. Restrict direct pushes, force pushes, branch deletion, and bypasses. Keep
+   administrators subject to the rule unless there is a documented emergency
+   process. Require signed commits if the organization can support it.
+5. Require approval and checks for GitHub Actions workflow changes through the
+   `CODEOWNERS` rule. Set Actions policy to allow only GitHub-owned and
+   explicitly approved actions, preferably pinned to full commit SHAs.
+
+## CI isolation
+
+* Keep fork PR workflows on GitHub-hosted ephemeral runners. Do not expose
+  secrets, environments, self-hosted/private runners, write tokens, caches
+  containing secrets, or `pull_request_target` to code from forks.
+* Configure repository default workflow permissions as **Read repository
+  contents** and do not allow Actions to create or approve pull requests.
+* Treat the `jog-*` runners as privileged infrastructure: restrict their use
+  to trusted collaborators as the workflow does, rotate/segregate runner
+  credentials, and ensure the runners are ephemeral and have no persistent
+  workspace, Docker state, or cloud credentials between jobs.
+* Review third-party actions periodically. Pin all action references to commit
+  SHAs before making workflow changes a required security boundary.
+
+## Protected publishing
+
+1. Create a GitHub environment named **`release`**. Require explicit approval
+   from verified release maintainers; prohibit self-review, restrict deployment
+   branches to protected `main`, and keep environment secrets empty unless
+   strictly required.
+2. This repository's npm publication uses trusted publishing/OIDC. In npm,
+   configure the package's trusted publisher to this repository/workflow and
+   avoid long-lived `NPM_TOKEN` secrets.
+3. Restrict GitHub Packages publishing to the release workflow identity. Keep
+   its token scoped to `packages: write` only for the Docker job.
+4. Configure provenance/attestations and signing for the exact release
+   artifacts. Require verification in a clean, offline-capable consumer test;
+   fail publication when signing or verification fails. Do not put signing
+   keys in repository or organization-wide PR-accessible secrets.
+5. Protect tags matching `v*` from non-release maintainers and prevent mutable
+   release assets. Document an emergency revoke/rollback procedure.
+
+## Verification drill
+
+After configuration, open a fork PR that changes a protected path. Confirm it
+cannot use a `jog-*` runner, cannot read a secret, cannot publish, requires a
+Code Owner plus independent approval, and loses approvals after a new commit.
+Then use a protected-main dry run to confirm the `release` environment pauses
+before release creation and that an unauthorized actor cannot approve it.
+Finally, verify a test release's checksum and provenance/signature from a clean
+machine before permitting production releases.
+
+## Current limitations and decisions needed
+
+* This checkout can verify only `@YahiaBakour` from existing `CODEOWNERS`; an
+  administrator must confirm eligible independent reviewers and release
+  approvers. One person cannot provide independent approval for their own PR.
+* GitHub branch protection/rulesets, environment reviewers, runner
+  administration, npm trusted-publisher settings, tag protection, and signing
+  identity are remote controls and need administrator action.
+* Existing release artifacts have SHA-256 checksums, but no repository-side
+  cryptographic release signing or artifact-attestation verification was found.
+  The release workflow therefore now gates release creation on the protected
+  environment but cannot itself make an unsigned artifact signed.
