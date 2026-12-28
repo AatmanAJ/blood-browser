@@ -26,7 +26,7 @@ jobs:
           persist-credentials: false
       - name: Test release tooling
         run: |
-          node --test packaging/publish.test.mjs
+          node --test packaging/publish.test.mjs packaging/workflow-attestation.test.mjs
           node packaging/npm/test/windows.mjs
           packaging/ci/test/provision-compiler-memory.test.sh
       - name: Validate GitHub community files
