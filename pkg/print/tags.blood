@@ -2,7 +2,7 @@ namespace print
 
 // Text runs from one DOM element, including inline descendants, share a
 // structure element. A split element can reference several selected pages.
-priv struct TextElement { id: u64, parent: u64, role: str, kids: str = "" }
+priv struct TextElement { id: u64, parent: u64, role: str, attrs: str = "", kids: str = "" }
 priv struct Tags {
     by_node: Map<u32,u64> = Map.new()
     elements: Vec<TextElement> = []
@@ -30,9 +30,47 @@ priv fn text_role(tag: base.Atom) -> str {
     ""
 }
 
-// Add ancestors before children, on first use. Unpainted and unselected
-// content therefore cannot leave empty structure elements in the PDF.
-priv fn text_parent(mut p: Pdf, d: dom.Document, node: base.NodeId) -> u64 {
+priv fn add_tag(mut p: Pdf, ix: u32, parent: u64, role: str, attrs: str) -> u64 {
+    let id = reserve(mut p.w)
+    let up: u64 = 0
+    if parent == std.u64.MAX {
+        p.tags.top.push("$id 0 R ")
+    } else {
+        up = p.tags.elements[parent].id
+        p.tags.elements[parent].kids.push("$id 0 R ")
+    }
+    let at = p.tags.elements.len()
+    p.tags.by_node.insert(ix,at)
+    p.tags.elements.push(TextElement { id,parent:up,role:role.clone(),attrs:attrs.clone() })
+    at
+}
+
+// A row enters the structure when its first run is printed. Reserve every
+// laid-out cell in row order at that point, including cells with no text.
+// Use the resolved grid spans (rowspan=0 only spans its own row group).
+priv fn add_cells(mut p: Pdf, d: dom.Document, tree: layout.Tree, row: u32, parent: u64) {
+    if row >= tree.of_node.len() { return }
+    let b = tree.of_node[row]
+    if b >= tree.boxes.len() || !(tree.boxes[b].kind is .TableRow) { return }
+    let x = tree.boxes[b].first
+    while x < tree.boxes.len() {
+        let cell: view layout.LBox = tree.boxes[x]
+        let n = cell.node
+        if cell.kind is .TableCell && cell.pseudo is .None && n.ix < d.nodes.len()
+            && (d.at(n).name == base.atom.TH || d.at(n).name == base.atom.TD)
+            && (p.tags.by_node.get(n.ix) ?? std.u64.MAX) == std.u64.MAX {
+            let span = ""
+            if cell.row_span > 1 && cell.row_span != layout.NONE { span.push(" /RowSpan ${cell.row_span}") }
+            if cell.col_span > 1 && cell.col_span != layout.NONE { span.push(" /ColSpan ${cell.col_span}") }
+            let attrs = if span.is_empty() { "" } else { " /A << /O /Table$span >>" }
+            let _ = add_tag(mut p,n.ix,parent,text_role(d.at(n).name),attrs)
+        }
+        x = cell.next
+    }
+}
+
+// Build ancestors on first use, not for pages outside the selected range.
+priv fn text_parent(mut p: Pdf, d: dom.Document, tree: layout.Tree, node: base.NodeId) -> u64 {
     let path: Vec<u32> = []
     let n = node
     let depth: u32 = 0
@@ -48,26 +86,19 @@ priv fn text_parent(mut p: Pdf, d: dom.Document, node: base.NodeId) -> u64 {
     if path.is_empty() && parent == std.u64.MAX { path.push(node.ix) }
     while !path.is_empty() {
         let ix = path.pop() ?? break
+        let reserved = p.tags.by_node.get(ix) ?? std.u64.MAX
+        if reserved != std.u64.MAX { parent = reserved; continue }
         let name = text_role(d.nodes[ix].name)
         let role = if name.is_empty() { "Span" } else { name }
-        let id = reserve(mut p.w)
-        let up: u64 = 0
-        if parent == std.u64.MAX {
-            p.tags.top.push("$id 0 R ")
-        } else {
-            up = p.tags.elements[parent].id
-            p.tags.elements[parent].kids.push("$id 0 R ")
-        }
-        parent = p.tags.elements.len()
-        p.tags.by_node.insert(ix,parent)
-        p.tags.elements.push(TextElement { id,parent:up,role:role.clone() })
+        parent = add_tag(mut p,ix,parent,role,"")
+        if role == "TR" { add_cells(mut p,d,tree,ix,parent) }
     }
     parent
 }
 
-priv fn mark_text(mut p: Pdf, mut s: str, d: dom.Document, node: base.NodeId) -> bool {
+priv fn mark_text(mut p: Pdf, mut s: str, d: dom.Document, tree: layout.Tree, node: base.NodeId) -> bool {
     if node.ix >= d.nodes.len() { return false }
-    let at = text_parent(mut p,d,node)
+    let at = text_parent(mut p,d,tree,node)
     let mcid = p.tags.mcid
     let page = p.tags.page
     let id = p.tags.elements[at].id
@@ -95,7 +126,7 @@ priv fn finish_tags(mut p: Pdf) -> str {
     let doc = reserve(mut p.w)
     for e in p.tags.elements {
         let parent = if e.parent == 0 { doc } else { e.parent }
-        define(mut p.w,e.id,"<< /Type /StructElem /S /${e.role} /P $parent 0 R /K [${e.kids}] >>")
+        define(mut p.w,e.id,"<< /Type /StructElem /S /${e.role} /P $parent 0 R${e.attrs} /K [${e.kids}] >>")
     }
     define(mut p.w,doc,"<< /Type /StructElem /S /Document /P $root 0 R /K [${p.tags.top}] >>")
     let parents = obj(mut p.w,"<< /Nums [${p.tags.nums}] >>")

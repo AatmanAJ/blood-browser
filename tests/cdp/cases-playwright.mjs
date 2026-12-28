@@ -235,6 +235,29 @@ t('pdf text structure groups table rows and cells', async ({ page, context, eq }
   eq((pdf.match(/\/S\s*\/TH\b/g) || []).length, 2);
   eq((pdf.match(/\/S\s*\/TD\b/g) || []).length, 2);
 });
+t('pdf text structure keeps the empty first cell under its header', async ({ page, context, eq }) => {
+  await page.setContent('<table><tr><th>Item<th>Cost<tr><td></td><td>$30</td></tr></table>');
+  const session = await context.newCDPSession(page);
+  const { data } = await session.send('Page.printToPDF', { generateTaggedPDF: true });
+  const pdf = Buffer.from(data, 'base64').toString('latin1');
+  eq((pdf.match(/\/S\s*\/TD\b/g) || []).length, 2);
+  eq((pdf.match(/\/Type\s*\/MCR\b/g) || []).length, 3);
+});
+t('pdf text structure uses resolved row and column spans', async ({ page, context, eq }) => {
+  await page.setContent('<table><thead><tr><th colspan="2">Amounts</thead><tbody><tr><td rowspan="0">Cost<td>1<tr><td>2</tbody></table>');
+  const session = await context.newCDPSession(page);
+  const { data } = await session.send('Page.printToPDF', { generateTaggedPDF: true });
+  const pdf = Buffer.from(data, 'base64').toString('latin1');
+  eq((pdf.match(/\/ColSpan\s+2\b/g) || []).length, 1);
+  eq((pdf.match(/\/RowSpan\s+2\b/g) || []).length, 1);
+});
+t('pdf text structure keeps an ellipsized heading', async ({ page, context, eq }) => {
+  await page.setContent('<h1 style="width:100px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Visible title with a long hidden tail</h1>');
+  const session = await context.newCDPSession(page);
+  const { data } = await session.send('Page.printToPDF', { generateTaggedPDF: true });
+  const pdf = Buffer.from(data, 'base64').toString('latin1');
+  eq((pdf.match(/\/S\s*\/H1\b/g) || []).length, 1);
+});
 
 // Network
 t('request and response events', async ({ page, base, ok }) => { const q = [], r = []; page.on('request', x => q.push(x.resourceType())); page.on('response', x => r.push(x.status())); await page.goto(base + '/assets'); for (const k of ['document', 'stylesheet', 'script', 'image']) ok(q.includes(k), q.join()); ok(r.every(s => s === 200), r.join()); });
