@@ -1,34 +1,34 @@
 # Default review owner for this repository. GitHub branch protection must
 # require Code Owner review for this file to have enforcement effect.
-* @YahiaBakour
+* @YahiaBakour @contextualbeer
 
 # CI policy, privileged workflow definitions, and dependency resolution.
-/.github/ @YahiaBakour
-/CODEOWNERS @YahiaBakour
-/package.lock @YahiaBakour
-/apps/web/package.json @YahiaBakour
-/apps/web/package-lock.json @YahiaBakour
-/workspace.blood @YahiaBakour
-/pkg/ @YahiaBakour
+/.github/ @YahiaBakour @contextualbeer
+/CODEOWNERS @YahiaBakour @contextualbeer
+/package.lock @YahiaBakour @contextualbeer
+/apps/web/package.json @YahiaBakour @contextualbeer
+/apps/web/package-lock.json @YahiaBakour @contextualbeer
+/workspace.blood @YahiaBakour @contextualbeer
+/pkg/ @YahiaBakour @contextualbeer
 
 # Release, signing/publishing, installation, container, and platform tooling.
-/packaging/release.sh @YahiaBakour
-/packaging/check-release.sh @YahiaBakour
-/packaging/version.mjs @YahiaBakour
-/packaging/publish.test.mjs @YahiaBakour
-/packaging/npm/ @YahiaBakour
-/packaging/mcp/ @YahiaBakour
-/packaging/docker/ @YahiaBakour
-/packaging/docker-entrypoint.sh @YahiaBakour
-/packaging/windows/ @YahiaBakour
-/packaging/glibc/ @YahiaBakour
-/install.sh @YahiaBakour
-/install.ps1 @YahiaBakour
-/Dockerfile @YahiaBakour
-/compose.yaml @YahiaBakour
+/packaging/release.sh @YahiaBakour @contextualbeer
+/packaging/check-release.sh @YahiaBakour @contextualbeer
+/packaging/version.mjs @YahiaBakour @contextualbeer
+/packaging/publish.test.mjs @YahiaBakour @contextualbeer
+/packaging/npm/ @YahiaBakour @contextualbeer
+/packaging/mcp/ @YahiaBakour @contextualbeer
+/packaging/docker/ @YahiaBakour @contextualbeer
+/packaging/docker-entrypoint.sh @YahiaBakour @contextualbeer
+/packaging/windows/ @YahiaBakour @contextualbeer
+/packaging/glibc/ @YahiaBakour @contextualbeer
+/install.sh @YahiaBakour @contextualbeer
+/install.ps1 @YahiaBakour @contextualbeer
+/Dockerfile @YahiaBakour @contextualbeer
+/compose.yaml @YahiaBakour @contextualbeer
 
 # Browser runtime, IPC/sandbox-facing code, tests, and service configuration.
-/src/ @YahiaBakour
-/tests/ @YahiaBakour
-/packaging/blood-browser.service @YahiaBakour
-/docs/security/ @YahiaBakour
+/src/ @YahiaBakour @contextualbeer
+/tests/ @YahiaBakour @contextualbeer
+/packaging/blood-browser.service @YahiaBakour @contextualbeer
+/docs/security/ @YahiaBakour @contextualbeer

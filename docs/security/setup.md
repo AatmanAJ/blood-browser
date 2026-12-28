@@ -11,8 +11,9 @@ Protect `main` (or create a ruleset covering it):
 1. Require a pull request before merging, with **one approving review** and
    **require approval of the most recent push**. Enable **dismiss stale
    approvals when new commits are pushed** and require conversation resolution.
-2. Require review from Code Owners. Current verified owner from this checkout:
-   `@YahiaBakour`; do not add placeholders or unverified accounts.
+2. Require review from Code Owners. Verified administrative owners from repository metadata:
+   `@YahiaBakour` and `@contextualbeer`; do not add placeholders or
+   unverified accounts.
 3. Require the current PR test, CI, and CodeQL checks, and require them to be
    up to date before merging. Include merge-queue checks if merge queue is
    enabled. Select the exact check names GitHub records after first runs.
@@ -39,7 +40,8 @@ Protect `main` (or create a ruleset covering it):
 
 ## Protected publishing
 
-1. Create a GitHub environment named **`release`**. Require explicit approval
+1. Create a GitHub environment named **`release`** (the workflow now requests
+   this environment; it is distinct from the existing `npm` environment). Require explicit approval
    from verified release maintainers; prohibit self-review, restrict deployment
    branches to protected `main`, and keep environment secrets empty unless
    strictly required.
@@ -67,9 +69,10 @@ machine before permitting production releases.
 
 ## Current limitations and decisions needed
 
-* This checkout can verify only `@YahiaBakour` from existing `CODEOWNERS`; an
-  administrator must confirm eligible independent reviewers and release
-  approvers. One person cannot provide independent approval for their own PR.
+* The verified administrative owners are `@YahiaBakour` and
+  `@contextualbeer`; configure them (or separately confirmed release
+  maintainers) as independent reviewers and release approvers. A person cannot
+  provide independent approval for their own PR.
 * GitHub branch protection/rulesets, environment reviewers, runner
   administration, npm trusted-publisher settings, tag protection, and signing
   identity are remote controls and need administrator action.
