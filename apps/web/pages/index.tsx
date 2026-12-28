@@ -29,7 +29,7 @@ export const getStaticProps: GetStaticProps<Props> = async () => {
   return {
     props: {
       tabs: await Promise.all(examples().map(async ({ id, label, code, lang }) => ({ id, label, code, html: await highlight(code, lang, 'card') }))),
-      install: await Promise.all(install.map(async ({ id, label, code, lang }) => ({ id, label, code, copy: code.replace(/^\s*#.*(?:\n|$)/gm, '').replace(/\n{3,}/g, '\n\n').trim(), html: await highlight(code, lang, 'window') }))),
+      install: await Promise.all(install.map(async ({ id, label, code, lang }) => ({ id, label, code, html: await highlight(code, lang, 'window') }))),
       ...support(),
       data: bench(),
       drop: readFileSync('public/art/drop.svg', 'utf8'),

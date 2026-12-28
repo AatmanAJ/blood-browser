@@ -18,7 +18,7 @@ export function Section({ id, title, accent, lead, aside, children }: { id: stri
   );
 }
 
-export interface Panel { id: string; label: string; html: string; code: string; copy?: string }
+export interface Panel { id: string; label: string; html: string; code: string }
 
 /** Tabs that all stay in the page. The script in public/site.js switches them; without it they are a list. */
 export function Tabs({ name, label, panels, foot }: { name: string; label: string; panels: Panel[]; foot?: ReactNode }) {
@@ -34,7 +34,7 @@ export function Tabs({ name, label, panels, foot }: { name: string; label: strin
       </div>
       <div className="panels">
         {panels.map((p, i) => (
-          <div key={p.id} role="tabpanel" id={`${name}-${p.id}-panel`} aria-labelledby={`${name}-${p.id}`} tabIndex={0} className={i === 0 ? 'on' : undefined} data-copy-value={p.copy} dangerouslySetInnerHTML={{ __html: p.html }} />
+          <div key={p.id} role="tabpanel" id={`${name}-${p.id}-panel`} aria-labelledby={`${name}-${p.id}`} tabIndex={0} className={i === 0 ? 'on' : undefined} dangerouslySetInnerHTML={{ __html: p.html }} />
         ))}
       </div>
       {foot}
