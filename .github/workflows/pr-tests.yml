@@ -50,8 +50,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld fonts-liberation binutils >/dev/null
+          packaging/ci/install-runner-deps.sh clang lld fonts-liberation binutils
           docker buildx version
           node --version
           python3 --version
@@ -115,8 +114,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld fonts-liberation >/dev/null
+          packaging/ci/install-runner-deps.sh clang lld fonts-liberation
           ./install.sh toolchain
       - name: Run validation
         shell: bash

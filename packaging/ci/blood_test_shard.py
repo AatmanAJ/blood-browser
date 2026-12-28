@@ -2,7 +2,9 @@
 """Shard the pinned Blood compiler's workspace test run by declared test name."""
 
 import argparse
+from bisect import bisect_left
 from collections import Counter
+from itertools import accumulate
 import json
 import subprocess
 import sys
@@ -17,13 +19,27 @@ def blood_json(*args):
     return json.loads(result.stdout)
 
 
+# App, page-engine and paint tests pulled in more native work in the hosted
+# baseline than the same number of parser or utility tests. Weight those
+# sources rather than adding runners. This only changes placement, not scope.
+BROWSER_PATHS = ("pkg/app/", "pkg/engine/web/", "pkg/paint/", "tests/apps/", "tests/sites/")
+
+
 def plan(rows, count):
     # Keep nearby files together so related tests share native compilation.
     rows = sorted(rows, key=lambda row: (row["file"], row["name"]))
     names = [row["name"] for row in rows]
     if not all(names) or len(names) != len(set(names)) or len(names) < count:
         raise ValueError("expected enough distinct, nonempty Blood test names")
-    return [names[i * len(names) // count : (i + 1) * len(names) // count] for i in range(count)]
+    weights = (2 if row["file"].startswith(BROWSER_PATHS) else 1 for row in rows)
+    costs = list(accumulate(weights, initial=0))
+    boundaries = [0]
+    for i in range(1, count):
+        cut = bisect_left(costs, i * costs[-1] // count)
+        # Keep at least one test in each lane, including on small workspaces.
+        boundaries.append(max(boundaries[-1] + 1, min(cut, len(names) - (count - i))))
+    boundaries.append(len(names))
+    return [names[start:end] for start, end in zip(boundaries, boundaries[1:])]
 
 
 def verify(report, names, *, listing):

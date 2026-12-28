@@ -32,6 +32,12 @@ class ShardTest(unittest.TestCase):
         self.assertEqual(plan(rows, 2), expected)
         self.assertEqual(plan(list(reversed(rows)), 2), expected)
 
+    def test_heavier_browser_paths_take_fewer_tests_per_shard(self):
+        rows = [{"file": "pkg/app/suite.blood", "name": f"app{i}"} for i in range(4)]
+        rows += [{"file": "pkg/dom/suite.blood", "name": f"dom{i}"} for i in range(4)]
+        self.assertEqual(list(map(len, plan(rows, 2))), [3, 5])
+        self.assertEqual(list(map(len, plan(rows, len(rows)))), [1] * len(rows))
+
     def test_rejects_empty_or_ambiguous_plan(self):
         with self.assertRaises(ValueError):
             plan([], 2)
