@@ -13,11 +13,11 @@ START HERE
   tables URL --format csv           Export tables as JSON or CSV
 
 AUTOMATE A WORKFLOW
-  render URL --outputs LIST          Produce JSON output from one visit
-  extract URL --spec JSON            Pull structured data with CSS selectors
-  eval URL --script JS               Run JavaScript in the page
-  pdf URL -o page.pdf                Print a page to PDF
-  run FILE.js                        Execute a page script without a model
+  render URL --outputs LIST         Produce JSON output from one visit
+  extract URL --spec JSON           Pull structured data with CSS selectors
+  eval URL --script JS              Run JavaScript in the page
+  pdf URL -o page.pdf               Print a page to PDF
+  run FILE.js                       Execute a page script without a model
 
 CONNECT & OPERATE
   serve                             Run the HTTP API
@@ -44,10 +44,10 @@ priv fn root_help(tty: bool, color: bool) -> str {
     if !tty || !color { return INTRO.clone() }
     let red = "\u{1b}[1;38;5;160m"
     let reset = "\u{1b}[0m"
-    let help = INTRO.replace("START HERE", "$redSTART HERE$reset")
-        .replace("AUTOMATE A WORKFLOW", "$redAUTOMATE A WORKFLOW$reset")
-        .replace("CONNECT & OPERATE", "$redCONNECT & OPERATE$reset")
-        .replace("UTILITY", "$redUTILITY$reset")
+    let help = INTRO.replace("START HERE", "${red}START HERE$reset")
+        .replace("AUTOMATE A WORKFLOW", "${red}AUTOMATE A WORKFLOW$reset")
+        .replace("CONNECT & OPERATE", "${red}CONNECT & OPERATE$reset")
+        .replace("UTILITY", "${red}UTILITY$reset")
     "$TTY_MARK\n$help"
 }
 
