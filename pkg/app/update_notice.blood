@@ -34,7 +34,7 @@ priv fn foreground_terminal() -> bool needs { std.sys.Process } {
 /// Claim the interval before doing anything that might touch the network.
 /// A malformed, missing, or future timestamp is safely replaced. Atomic
 /// writes make concurrent shells converge without making a failed check retry.
-priv fn claim_update_check() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+priv fn claim_update_check() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
     let home = std.sys.Env.var(if std.os.target() is .Windows { "LOCALAPPDATA" } else { "XDG_CACHE_HOME" })
         ?? (std.sys.Env.var("HOME") ?? "")
     if home == "" { return false }
@@ -43,6 +43,7 @@ priv fn claim_update_check() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Cl
     let now = std.sys.Clock.wall().ns.to_u64()
     let old = try { std.num.parse_u64((std.sys.Fs.read_text(path) ?? "").trim())? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
     if old > 0 && old <= now && now - old < UPDATE_DAY_NS { return false }
+    if !foreground_terminal() { return false }
     if (try std.sys.Fs.make_dir_all(root)).is_err() { return false }
     if (try std.sys.Fs.write_atomic(path, "$now\n")).is_err() { return false }
     true
@@ -53,9 +54,10 @@ priv fn managed_install(prefix: str, path: str) -> bool needs { std.sys.Fs, std.
     let receipt = std.sys.Fs.read_text("$prefix/bin/.blood-browser-installer") ?? return false
     let sh = std.sys.command("/bin/sh")
     std.sys.arg(mut sh, "-c")
-    std.sys.arg(mut sh, "(sha256sum \"$$1\" 2>/dev/null || shasum -a 256 \"$$1\") | awk '{print $$1}'")
+    std.sys.arg(mut sh, "test -w \"$$2\" && test -x \"$$2\" || exit 1; (sha256sum \"$$1\" 2>/dev/null || shasum -a 256 \"$$1\") | awk '{print $$1}'")
     std.sys.arg(mut sh, "hash")
     std.sys.arg(mut sh, path)
+    std.sys.arg(mut sh, "$prefix/bin")
     let out = std.sys.Process.run_status(sh) ?? return false
     out.status is .Code { code: 0 } && receipt.trim() == out.stdout.trim() && receipt.trim() != ""
 }
@@ -81,7 +83,7 @@ priv fn maybe_offer_update(args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.
     let tag = release.get_view("tag_name") ?? return
     let tag = tag.as_str() ?? return
     if !stable_release(tag) || !newer_release(tag, VERSION) { return }
-    if !managed_install(prefix, self_path) { return }
+    if !managed_install(prefix, self_path) { std.sys.Stdio.eprintln("Update available, but this installation is protected. Run the installer manually with a writable prefix."); return }
     if !foreground_terminal() { return }
     std.sys.Stdio.eprintln("\nUpdate available: v$VERSION → $tag. Update now? [Y/n]")
     let input = std.bytes.Bytes.new()
