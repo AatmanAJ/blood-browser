@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline PTY regression test for the daily update notice; standard library only."""
+import errno
 import hashlib
 import os
 import pathlib
@@ -20,7 +21,6 @@ with tempfile.TemporaryDirectory() as temporary:
     root = pathlib.Path(temporary)
     fake = root / "fake"
     fake.mkdir()
-    expected_prefix = root / "prefix with spaces"
     fake_curl = fake / "curl"
     fake_curl.write_text(f'''#!/bin/sh
 case "$*" in
@@ -39,6 +39,7 @@ while test $# -gt 0; do
   shift
 done
 test "$p" = "$EXPECTED_PREFIX" || exit 92
+test "$r" = "{tag}" || exit 93
 mkdir -p "$p/bin"
 tmp="$p/bin/blood-browser.new"
 printf '#!/bin/sh\necho "blood-browser 9999.0.0"\n' >"$tmp"
@@ -82,7 +83,9 @@ esac
                 if ready:
                     try:
                         chunk = os.read(fd, 8192)
-                    except OSError:
+                    except OSError as error:
+                        if error.errno != errno.EIO:
+                            raise
                         eof = True
                         break
                     if not chunk:
@@ -90,15 +93,6 @@ esac
                         break
                     output += chunk
                     continue
-                done, _ = os.waitpid(child, os.WNOHANG)
-                if done:
-                    # PTYs may report EIO rather than an empty EOF read; drain once.
-                    try:
-                        chunk = os.read(fd, 8192)
-                        output += chunk
-                    except OSError:
-                        eof = True
-                    break
             if expect_prompt and not sent:
                 raise AssertionError("no prompt: " + repr(output))
             if not eof:

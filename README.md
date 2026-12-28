@@ -47,6 +47,10 @@ The [Windows CLI](docs/WINDOWS.md) requires AVX2. To update, run the installer a
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/context-dot-dev/blood-browser/main/install.sh | sh
+
+### Daily update notice
+
+Installer-managed Linux and macOS copies check GitHub for a newer stable release at most once every 24 hours, only when stdin, stdout, and stderr are interactive. The prompt is `Update now? [Y/n]`; Enter, `y`, or `yes` installs the pinned release into the same prefix after a verified download. Set `BLOOD_BROWSER_NO_UPDATE_NOTIFIER=1` to disable notices. It never prompts in CI, machine/JSON modes, pipes, help/version, MCP/server commands, Windows, or unmanaged installs.
 ```
 
 Open a new terminal. Grab a page's HTML, after its JavaScript has run:
@@ -257,6 +261,3 @@ On another system, `doctor` names the packages it needs. [How the code is laid o
 
 **Why it exists:** we're [Context.dev](https://link.context.dev/blood), and we wanted to see if our web crawler could run faster on far fewer resources. So we built it a browser.
 
-### Daily update notice
-
-Installer-managed Linux and macOS copies check GitHub for a newer stable release at most once every 24 hours, only when stdin, stdout, and stderr are interactive. The prompt is `Update now? [Y/n]`; Enter, `y`, or `yes` installs the pinned release into the same prefix after a verified download. Set `BLOOD_BROWSER_NO_UPDATE_NOTIFIER=1` to disable notices. It never prompts in CI, machine/JSON modes, pipes, help/version, MCP/server commands, Windows, or unmanaged installs.
