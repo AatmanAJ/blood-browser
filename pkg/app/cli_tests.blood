@@ -11,6 +11,14 @@ test "page options and parallel URLs" {
     }
 }
 
+test "pdf text tagging is opt-in on the command line" {
+    provide { std.sys.Host } {
+        let plain = batch(.Pdf, cli.matches(page_spec(), ["example.com"])?)?
+        let tagged = batch(.Pdf, cli.matches(page_spec(), ["--tagged-pdf", "example.com"])?)?
+        assert !plain.job.tagged_pdf && tagged.job.tagged_pdf
+    }
+}
+
 test "cookie files" {
     let r = ApiRequest { job: Job {} }
     cookies_from(mut r, "a=b\n#HttpOnly_example.com\tTRUE\t/\tTRUE\t0\tx\ty")?
