@@ -24,6 +24,7 @@ function run(t, { missing = false, failSecond = false } = {}) {
 count=$(cat "$COUNT" 2>/dev/null || echo 0); count=$((count + 1)); echo "$count" > "$COUNT"
 echo "$@" >> "$LOG"
 [ "$FAIL_SECOND" = 1 ] && [ "$count" = 2 ] && exit 1
+exit 0
 `);
   fs.chmodSync(path.join(bin, 'gh'), 0o755);
   const log = path.join(dir, 'log');
@@ -42,6 +43,8 @@ test('verifies each artifact separately and fails closed', (t) => {
   assert.match(success.log, /release\/binary/);
   assert.match(success.log, /npm\/package.tgz/);
   assert.equal(success.log.trim().split('\n').length, 2);
-  assert.notEqual(run(t, { failSecond: true }).result.status, 0);
+  const failed = run(t, { failSecond: true });
+  assert.notEqual(failed.result.status, 0);
+  assert.equal(failed.log.trim().split('\n').length, 2);
   assert.notEqual(run(t, { missing: true }).result.status, 0);
 });
