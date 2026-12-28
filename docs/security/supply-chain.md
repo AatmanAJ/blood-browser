@@ -1,9 +1,9 @@
 # Supply-chain security
 
 GitHub currently enforces fresh independent approval and Code Owner review on
-`main`. CODEOWNERS assigns all ordinary paths to the verified human maintainers
+`main`. CODEOWNERS assigns all ordinary paths to the verified human maintainers `@YahiaBakour`, `@contextualbeer`, and `@rocketman-w`
 and restricts sensitive CI, dependency, packaging, runtime, and policy paths to
-the designated security owners. Fork PR workflows use `pull_request`, read-only
+the the same three maintainers for security and release review. Fork PR workflows use `pull_request`, read-only
 default permissions, no secrets, and GitHub-hosted runners; private runners are
 selected only after the repository-side collaborator check.
 
@@ -23,3 +23,7 @@ gh attestation verify ./blood-browser-linux-x64.gz \
   --signer-workflow context-dot-dev/blood-browser/.github/workflows/publish.yml \
   --source-ref refs/heads/main --deny-self-hosted-runners
 ```
+
+The eligible ordinary, security, and release reviewers are exactly
+`@YahiaBakour`, `@contextualbeer`, and `@rocketman-w`; independent review is
+still required.
