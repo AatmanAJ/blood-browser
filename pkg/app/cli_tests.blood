@@ -133,3 +133,10 @@ test "Chrome PDF preserves the exact local filename before URL cleanup" {
     assert tidy_url(args[4])? == "file:///tmp/a%09b%0Ac%252F.html"
     assert args[5] == "file:///tmp/report%20one.html"
 }
+
+test "root help presents the guided Blood Browser workflow" {
+    let help = INTRO
+    assert help.contains("BLOOD BROWSER")
+    assert help.contains("START HERE") && help.contains("AUTOMATE A WORKFLOW") && help.contains("CONNECT & OPERATE")
+    assert help.contains("screenshot URL -o page.png") && help.contains("safe first step: blood-browser doctor")
+}
