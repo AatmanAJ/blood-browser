@@ -277,6 +277,7 @@ pub fn Page.take_refresh(mut p: Page, doc: u32) -> Option<(f64, str)> {
     let back = p.host.at
     p.host.enter(doc)
     let r = std.mem.replace(mut p.host.view.refresh, Option<(f64, str)>.None)
+    p.host.view.refresh_policy = .None
     p.host.enter(back)
     r
 }

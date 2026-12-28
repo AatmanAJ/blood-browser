@@ -167,16 +167,19 @@ priv fn on_head(mut h: Host, id: u64, move head: net.Head) {
     journal_address(mut h, doc, url)
     let attached = std.text.eq_ignore_ascii_case(header(head, "content-disposition").trim(), "attachment")
         || lower(header(head, "content-disposition")).starts_with("attachment;")
-    // A policy list falls back to its last understood directive.
+    // A policy list falls back to its last understood directive; a new
+    // response replaces the old document's policy, including with the default.
+    let policy = ""
     for field in head.headers {
         if field.name != "referrer-policy" { continue }
         for item in field.value.split(",") {
             let rule = lower(item.trim())
             if rule is "no-referrer" | "no-referrer-when-downgrade" | "same-origin" | "origin" | "strict-origin" | "origin-when-cross-origin" | "strict-origin-when-cross-origin" | "unsafe-url" {
-                h.view.referer_policy = move rule
+                policy = move rule
             }
         }
     }
+    h.view.referer_policy = move policy
     h.view.head = .Some(move head)
     if attached {
         fail_document(mut h, .Unsupported, "a download, not a page")
@@ -597,6 +600,7 @@ pub fn Window_stop(mut rt: js.Runtime) {
 
 priv fn stop_document(mut h: Host) {
     h.view.refresh = .None
+    h.view.refresh_policy = .None
     if h.view.phase is .Complete | .Failed | .Empty { return }
     let doc = h.at
     let ids: Vec<u64> = []

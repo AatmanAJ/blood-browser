@@ -169,6 +169,10 @@ pub struct View {
     pub referrer: str = ""
     pub stopped: bool = false
     pub referer_policy: str = ""
+    /// The policy that formed this document's referrer when it was requested.
+    pub referer_policy_used: str = ""
+    /// A cross-document navigation policy waiting for this view's refresh.
+    pub refresh_policy: Option<str> = .None
     /// Index of the document that has this one in a frame, and the frame's element there.
     pub parent: u32 = NO_SLOT
     pub owner: base.NodeId = base.NO_NODE

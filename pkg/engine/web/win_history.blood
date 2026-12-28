@@ -132,6 +132,7 @@ priv fn navigate_location(mut rt: js.Runtime, s: str, replace: bool) fails { js.
         return
     }
     if is_unloading(rt.host, rt.host.at) { return }
+    rt.host.view.refresh_policy = .None
     if navigate_turn(mut rt, NavAsk { kind, url: url.clone() })? { leave_for(mut rt, url, if instead { .Replace } else { .Auto }) }
 }
 
@@ -149,6 +150,7 @@ priv fn reload_document(mut rt: js.Runtime) {
     if rt.host.view.retired || rt.host.view.asleep || is_unloading(rt.host, rt.host.at) { return }
     let url = rt.host.doc.url.clone()
     if !(navigate_turn(mut rt, NavAsk { kind: .Reload, url: url.clone() }) ?? false) { return }
+    rt.host.view.refresh_policy = .None
     rt.host.view.refresh = .Some((0.0, move url))
     rt.host.view.arrival = .Reload
 }

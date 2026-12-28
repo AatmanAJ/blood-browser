@@ -568,7 +568,7 @@ pub fn Page.take_navigation(mut p: Page, doc: u32) -> Option<net.Request> {
     if ix == NO_SLOT || ix >= p.runtimes.len_linear() { return .None }
     let nav = std.mem.replace(mut p.runtimes[ix].host.events.navigation, .None)
     let .Some(pair) = nav else { return .None }
-    let req = net.Request { url: pair.0.clone(), dest: .Document, mode: .Navigate, stream: true, referrer: from }
+    let req = net.Request { url: pair.0.clone(), dest: .Document, mode: .Navigate, stream: true, referrer: from, referer_policy: pair.2.clone() }
     if pair.1 is .Some(post) {
         req.method = "POST"
         req.headers.push(net.Header { name: "Content-Type", value: "application/x-www-form-urlencoded" })

@@ -117,6 +117,7 @@ priv fn unload_here(mut rt: js.Runtime, ask: bool) {
         }
         let _ = fire_event(mut rt, WINDOW, "unload", false, false, false)
         rt.host.view.refresh = .None
+        rt.host.view.refresh_policy = .None
         rt.host.events.navigation = .None
         rt.host.unloading = outer
     }
