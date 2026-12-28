@@ -148,5 +148,7 @@ test "root help decorates only color terminals" {
     let decorated = root_help(true, true)
     assert decorated.contains("BLOOD BROWSER") && decorated.contains("\u{1b}")
     assert decorated.contains("\u{1b}[1;38;5;160mSTART HERE\u{1b}[0m")
+    assert TTY_MARK.contains("▀███▀\u{1b}[0m\n\n\u{1b}[1mBLOOD BROWSER\u{1b}[0m")
+    assert !TTY_MARK.contains("BLOOD BROWSER\n")
     assert root_help(true, false) == INTRO && root_help(false, true) == INTRO
 }

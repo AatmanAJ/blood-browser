@@ -38,7 +38,8 @@ Next: blood-browser screenshot https://example.com -o page.png
 More: blood-browser COMMAND --help · safe first step: blood-browser doctor
 """
 
-priv const TTY_MARK: str = "\u{1b}[38;5;160m       ▄\n      ▟█▙\n     ▟███▙\u{1b}[0m     \u{1b}[1mBLOOD BROWSER\u{1b}[0m\n\u{1b}[38;5;196m    ▟█▀████\u{1b}[0m    Capture, inspect and automate web pages.\n\u{1b}[38;5;203m    ██▄████\u{1b}[0m\n \u{1b}[38;5;160m    ▀███▀\u{1b}[0m\n"
+priv const TTY_MARK: str = "\u{1b}[38;5;160m      ▄\n     ▟█▙\n    ▟███▙\u{1b}[0m\n\u{1b}[38;5;196m   ▟█▀████\u{1b}[0m\n\u{1b}[38;5;203m   ██▄████\u{1b}[0m\n \u{1b}[38;5;160m    ▀███▀\u{1b}[0m\n\n\u{1b}[1mBLOOD BROWSER\u{1b}[0m\nCapture, inspect and automate web pages.\n"
+
 
 priv fn root_help(tty: bool, color: bool) -> str {
     if !tty || !color { return INTRO.clone() }
