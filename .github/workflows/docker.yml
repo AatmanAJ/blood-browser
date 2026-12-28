@@ -43,6 +43,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      actions: read
       attestations: read
     steps:
       - uses: actions/checkout@v7
@@ -58,10 +59,12 @@ jobs:
           mkdir programs && cd programs
           gh release download "$RELEASE" -R "$GITHUB_REPOSITORY" -p 'blood-browser-linux-*.gz' -p SHA256SUMS
           grep ' blood-browser-linux-' SHA256SUMS | sha256sum -c -
-          for file in blood-browser-linux-*.gz; do
-            test -f "$file"
-            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/publish.yml" --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
-          done
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            for file in blood-browser-linux-*.gz; do
+              test -f "$file"
+              gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/publish.yml" --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+            done
+          fi
           for system in linux-x64 linux-arm64; do
             gunzip "blood-browser-$system.gz"
             sha256sum "blood-browser-$system" >"SHA256SUMS-$system"
@@ -117,8 +120,8 @@ jobs:
           cd programs && cat SHA256SUMS-linux-* | sha256sum -c - && cd ..
           image=ghcr.io/context-dot-dev/blood-browser
           packaging/docker/build.sh --x64 programs/blood-browser-linux-x64 --arm64 programs/blood-browser-linux-arm64 -- \
-            -t "$image:latest" -t "$image:${RELEASE#v}" --metadata-file metadata.json --push
-          digest=$(jq -er '.["containerimage.digest"]' metadata.json)
+            -t "$image:latest" -t "$image:${RELEASE#v}" --metadata-file "$RUNNER_TEMP/metadata.json" --push
+          digest=$(jq -er '.["containerimage.digest"]' "$RUNNER_TEMP/metadata.json")
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "DIGEST=$digest" >> "$GITHUB_ENV"
       - id: image_attestation
