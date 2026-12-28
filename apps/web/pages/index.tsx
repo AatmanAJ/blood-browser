@@ -21,7 +21,7 @@ interface Props {
 
 export const getStaticProps: GetStaticProps<Props> = async () => {
   const install = [
-    { id: 'linux', label: 'Linux and Mac', lang: 'bash', code: `curl -fsSL \\\n  https://raw.githubusercontent.com/context-dot-dev/blood-browser/main/install.sh | sh` },
+    { id: 'linux', label: 'Linux and Mac', lang: 'bash', code: `# The finished program, in ~/.local/bin\ncurl -fsSL \\\n  https://raw.githubusercontent.com/context-dot-dev/blood-browser/main/install.sh | sh` },
     { id: 'npx', label: 'npx', lang: 'bash', code: `# Nothing to install, with Node 20 or later\nnpx -y @context-dot-dev/blood-browser html example.com\n\n# As an MCP server for your agent\nnpx -y @context-dot-dev/blood-browser mcp` },
     { id: 'docker', label: 'Docker', lang: 'bash', code: `docker run --rm ghcr.io/context-dot-dev/blood-browser html example.com\n\n# Browser control on port 9222\ndocker run --rm -p 127.0.0.1:9222:9222 -e BLOOD_BROWSER_TOKEN=secret \\\n  ghcr.io/context-dot-dev/blood-browser` },
     { id: 'source', label: 'From source', lang: 'bash', code: `git clone ${site.clone}\ncd blood-browser\n\n# What's missing, and how to get it\n./install.sh doctor\n\n# Build it: 20 GB of memory, 5 to 20 minutes\n./install.sh build` },
@@ -29,7 +29,7 @@ export const getStaticProps: GetStaticProps<Props> = async () => {
   return {
     props: {
       tabs: await Promise.all(examples().map(async ({ id, label, code, lang }) => ({ id, label, code, html: await highlight(code, lang, 'card') }))),
-      install: await Promise.all(install.map(async ({ id, label, code, lang }) => ({ id, label, code, html: await highlight(code, lang, 'window') }))),
+      install: await Promise.all(install.map(async ({ id, label, code, lang }) => ({ id, label, code, copy: code.replace(/^\s*#.*(?:\n|$)/gm, '').replace(/\n{3,}/g, '\n\n').trim(), html: await highlight(code, lang, 'window') }))),
       ...support(),
       data: bench(),
       drop: readFileSync('public/art/drop.svg', 'utf8'),

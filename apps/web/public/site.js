@@ -24,7 +24,7 @@
     });
     const copy = box.querySelector('[data-copy]'), said = document.getElementById('said');
     copy?.addEventListener('click', async () => {
-      try { await navigator.clipboard.writeText(box.querySelector('[role=tabpanel].on')?.textContent.trim() ?? ''); } catch { return; }
+      try { await navigator.clipboard.writeText(box.querySelector('[role=tabpanel].on')?.dataset.copyValue ?? ''); } catch { return; }
       copy.classList.add('done'); if (said) said.textContent = 'Copied';
       setTimeout(() => { copy.classList.remove('done'); if (said) said.textContent = ''; }, 1600);
     });
