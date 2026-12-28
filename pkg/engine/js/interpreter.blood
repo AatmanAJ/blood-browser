@@ -18,6 +18,26 @@ priv fn eval_source(mut rt: Runtime, source: str, name: str, external: bool) -> 
     let tree = parse_web(mut rt.host, source, external, false) catch {
         js.ast.SyntaxError { message, pos } => { fail source_error(mut rt, message, source, name, pos) }
     }
+    // Runtime.evaluate often asks for an immediate primitive. Parsing still
+    // happens, so malformed source and debugger-visible names retain their
+    // usual behavior; only an unnamed one-expression literal can avoid a
+    // linked script unit because it has no bindings, closures or location.
+    if !external && !tree.is_module && name == "" && source_url(tree.text()).is_empty()
+        && !rt.host.view.debug_evals && !rt.host.tools.recording_coverage
+        && rt.origin_row == 0 && rt.origin_column == 0 && tree.list(tree.body).len() == 1 {
+        let stmt = tree.nodes[tree.list(tree.body)[0]]
+        if stmt.op is .ExprStmt {
+            let item = tree.nodes[stmt.a]
+            match item.op {
+                .Null => return NULL
+                .True => return TRUE
+                .False => return FALSE
+                .Num => return Value.num(tree.nums[item.a])
+                .Str => return rt.str_wtf8(tree.str(item.a))
+                _ => {}
+            }
+        }
+    }
     rt.eval_program(move tree, name, external && eligible(rt.host, source.len()))?
 }
 
