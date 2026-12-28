@@ -21,17 +21,15 @@ jobs:
     outputs:
       publish: ${{ steps.gate.outputs.publish }}
     steps:
-      - name: Publish only new commits, while allowing recovery of partial releases
+      - name: Publish only commits without a completed publication
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          latest=$(gh release view --json tagName --jq .tagName)
-          released=$(gh api "repos/$GITHUB_REPOSITORY/commits/$latest" --jq .sha)
-          if [[ "$GITHUB_EVENT_NAME" = workflow_dispatch || "$GITHUB_SHA" != "$released" ]]; then
-            echo 'publish=true' >> "$GITHUB_OUTPUT"
-          else
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/published" --jq .object.sha 2>/dev/null | grep -Fxq "$GITHUB_SHA"; then
             echo 'publish=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
           fi
 
   ci:
@@ -188,3 +186,21 @@ jobs:
     uses: ./.github/workflows/mcp-registry.yml
     with:
       version: ${{ needs.plan.outputs.version }}
+
+  complete:
+    needs: [npm, docker, mcp]
+    if: >-
+      !cancelled() && needs.npm.result == 'success' && needs.docker.result == 'success' &&
+      needs.mcp.result == 'success' && github.repository == 'context-dot-dev/blood-browser' &&
+      github.ref == 'refs/heads/main'
+    runs-on: jog-4vcpu
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Record this fully published commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/published" \
+            -f sha="$GITHUB_SHA" -F force=true
