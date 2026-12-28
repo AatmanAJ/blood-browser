@@ -28,13 +28,18 @@ priv fn eval_source(mut rt: Runtime, source: str, name: str, external: bool) -> 
         let stmt = tree.nodes[tree.list(tree.body)[0]]
         if stmt.op is .ExprStmt {
             let item = tree.nodes[stmt.a]
-            match item.op {
-                .Null => return NULL
-                .True => return TRUE
-                .False => return FALSE
-                .Num => return Value.num(tree.nums[item.a])
-                .Str => return rt.str_wtf8(tree.str(item.a))
-                _ => {}
+            let value = match item.op {
+                .Null => NULL
+                .True => TRUE
+                .False => FALSE
+                .Num => Value.num(tree.nums[item.a])
+                .Str => rt.str_wtf8(tree.str(item.a))
+                _ => EMPTY
+            }
+            if !value.is_empty() {
+                if rt.deadline_ns != 0 { rt.unweighed = 0 }
+                rt.poll()?
+                return value
             }
         }
     }

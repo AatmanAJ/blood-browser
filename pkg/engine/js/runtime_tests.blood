@@ -274,6 +274,7 @@ test "unnamed immediate primitive scripts do not retain units" {
     assert rt.eval_script("-0", "")? != Value.int(0)
     assert rt.eval_script("'text'", "")?.is_string()
     assert rt.eval_script("true", "")? == TRUE
+    assert rt.eval_script("null", "")? == NULL
     assert rt.units.len() == start + 1
     rt.host.view.debug_evals = true
     assert rt.eval_script("2", "")? == Value.int(2)
@@ -289,4 +290,16 @@ test "unnamed immediate primitive scripts do not retain units" {
     assert rt.eval_script("globalThis.side=(globalThis.side||0)+1", "")? == Value.int(1)
     assert rt.eval_script("side", "")? == Value.int(1)
     assert rt.units.len() == start + 7
+}
+
+test "unnamed immediate strings check heap limits after materializing" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let padding = std.text.repeat("x", 65536)
+    let input = "'$padding'"
+    // Parsing the source is permitted; the materialized result is not.
+    rt.set_heap_limit(rt.live_bytes + rt.debt + 1024)
+    assert input.len() < rt.heap_limit
+    let result = try rt.eval_script(input, "")
+    assert result.is_err() && rt.terminated
 }
