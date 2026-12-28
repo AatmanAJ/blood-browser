@@ -15,6 +15,8 @@ let r=await run(timeoutBlood,chrome); assert.equal(r.status,0,r.stderr); let row
 await rm(path.join(dir,'out.jsonl'));
 const unicodeBlood=await fake('unicode-blood',`[ "$1" = --version ] && exit 0; printf '{"content":"<p>café 東京 привет</p>","notes":[]}'`);
 r=await run(unicodeBlood,chrome); assert.equal(r.status,0,r.stderr); row=JSON.parse((await readFile(path.join(dir,'out.jsonl'),'utf8')).trim()); assert.ok(row.results.find(x=>x.engine==='blood').tokens>=2);
+const cappedBlood=await fake('capped-blood',`[ "$1" = --version ] && exit 0; printf '{"content":"<p>'$(yes word | head -5001 | tr '\n' ' ')'</p>","notes":[]}'`);
+r=await run(cappedBlood,chrome); assert.equal(r.status,0,r.stderr); row=JSON.parse((await readFile(path.join(dir,'out.jsonl'),'utf8')).trim()); assert.equal(row.results.find(x=>x.engine==='blood').tokens,3);
 await rm(path.join(dir,'out.jsonl'));
 const missing=path.join(dir,'missing'); r=await run(missing,chrome); assert.notEqual(r.status,0); assert.match(r.stderr,/cannot launch/);
 const unzip=await fake('unzip',`exit 1`); const curl=await fake('curl',`exit 0`); const env={...process.env,PATH:`${dir}:${process.env.PATH}`}; r=spawnSync('node',[script,'--limit=1','--out='+path.join(dir,'zip.jsonl'),'--blood='+unicodeBlood,'--chrome='+chrome],{encoding:'utf8',env}); assert.notEqual(r.status,0); assert.match(r.stderr,/unzip:/);

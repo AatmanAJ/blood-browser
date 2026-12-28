@@ -38,10 +38,16 @@ function body(html) {
   return html.replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]*>/g, ' ').replace(/&\w+;/g, ' ').toLowerCase();
 }
 function words(s) {
-  return new Set([...segmenter.segment(s)].filter(x => x.isWordLike).map(x => x.segment).slice(0, 5000));
+  const result = new Set();
+  let count = 0;
+  for (const part of segmenter.segment(s)) {
+    if (!part.isWordLike) continue;
+    result.add(part.segment);
+    if (++count === 5000) break;
+  }
+  return result;
 }
-function overlap(a, b) {
-  const A = words(a), B = words(b);
+function overlap(A, B) {
   let n = 0;
   for (const x of A) if (B.has(x)) n++;
   return A.size && B.size ? n / Math.min(A.size, B.size) : 0;
@@ -71,8 +77,8 @@ async function one(engine, url) {
     if (!r.spawned) throw Error(`cannot launch ${engine}: ${r.err}`);
     const payload = engine === 'blood' ? bloodOutput(r) : null;
     const html = engine === 'blood' ? payload?.content || '' : r.out;
-    const text = body(html), lower = html.toLowerCase();
-    return {engine, ms: r.ms, ok: engine === 'blood' ? ready(r, payload) : r.code === 0, tokens: words(text).size, bytes: Buffer.byteLength(html), scripts: (html.match(/<script\b/gi) || []).length, react: /__next|_next\/static|react(?:\.production|min\.js)|data-reactroot/i.test(lower), next: /__next|_next\/static/i.test(lower), challenge: /captcha|just a moment|access denied|verify you are human|unusual traffic/i.test(text), text};
+    const text = body(html), lower = html.toLowerCase(), tokens = words(text);
+    return {engine, ms: r.ms, ok: engine === 'blood' ? ready(r, payload) : r.code === 0, tokens, bytes: Buffer.byteLength(html), scripts: (html.match(/<script\b/gi) || []).length, react: /__next|_next\/static|react(?:\.production|min\.js)|data-reactroot/i.test(lower), next: /__next|_next\/static/i.test(lower), challenge: /captcha|just a moment|access denied|verify you are human|unusual traffic/i.test(text), text};
   } finally { fs.rmSync(home, {recursive: true, force: true, maxRetries: 5}); }
 }
 let domains = [];
@@ -96,10 +102,10 @@ async function worker() {
     const order = domain.charCodeAt(0) & 1 ? ['blood', 'chrome'] : ['chrome', 'blood'];
     const [a, b] = await Promise.all(order.map(x => one(x, url)));
     const r = Object.fromEntries([[a.engine, a], [b.engine, b]]);
-    const ov = overlap(a.text, b.text), ratio = Math.min(a.tokens, b.tokens) / Math.max(1, a.tokens, b.tokens);
-    const valid = r.blood.ok && r.chrome.ok && !a.challenge && !b.challenge && a.tokens >= 8 && b.tokens >= 8 && ov >= .35;
+    const ov = overlap(a.tokens, b.tokens), ratio = Math.min(a.tokens.size, b.tokens.size) / Math.max(1, a.tokens.size, b.tokens.size);
+    const valid = r.blood.ok && r.chrome.ok && !a.challenge && !b.challenge && a.tokens.size >= 8 && b.tokens.size >= 8 && ov >= .35;
     const strict = valid && ov >= .7 && ratio >= .7;
-    for (const x of [a, b]) delete x.text;
+    for (const x of [a, b]) { x.tokens = x.tokens.size; delete x.text; }
     fs.appendFileSync(out, JSON.stringify({schema, time: new Date().toISOString(), domain, valid, strict, overlap: +ov.toFixed(3), token_ratio: +ratio.toFixed(3), react: a.react || b.react, next: a.next || b.next, results: order.map(x => r[x])}) + '\n');
     console.log(domain, strict ? 'strict' : valid ? 'valid' : 'invalid', `${r.blood.ms}/${r.chrome.ms}`);
   }
