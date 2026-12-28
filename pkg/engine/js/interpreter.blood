@@ -37,8 +37,8 @@ priv fn eval_source(mut rt: Runtime, source: str, name: str, external: bool) -> 
                 _ => EMPTY
             }
             if !value.is_empty() {
-                if rt.deadline_ns != 0 { rt.unweighed = 0 }
-                rt.poll()?
+                // Parsing and materializing the result can cost time and heap.
+                rt.poll(true)?
                 return value
             }
         }

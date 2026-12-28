@@ -303,3 +303,21 @@ test "unnamed immediate strings check heap limits after materializing" {
     let result = try rt.eval_script(input, "")
     assert result.is_err() && rt.terminated
 }
+
+test "unnamed immediate literals check the deadline without forcing a second RSS sample" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    // Start between ordinary clock and RSS samples. A tiny literal should
+    // leave the countdown running, not start a new sampling interval.
+    rt.set_deadline(std.perf.now_ns() + 10_000_000_000)
+    rt.unweighed = 8
+    rt.weighed = std.perf.heap_bytes()
+    assert rt.eval_script("1", "")? == Value.int(1)
+    assert rt.unweighed < 8
+    // The entry poll skips the clock at 8. The result check may not.
+    rt.set_deadline(std.perf.now_ns() - 1)
+    rt.unweighed = 8
+    rt.weighed = std.perf.heap_bytes()
+    let result = try rt.eval_script("1", "")
+    assert result.is_err() && rt.terminated
+}
