@@ -13,14 +13,11 @@ START HERE
   tables URL --format csv           Export tables as JSON or CSV
 
 AUTOMATE A WORKFLOW
-  render URL --outputs screenshot,markdown
-                                    Produce several outputs in one visit
-  extract URL --spec '{"title":"h1"}'
-                                    Pull structured data with CSS selectors
-  eval URL --script 'document.title'
-                                    Run JavaScript in the page
-  pdf URL -o page.pdf               Print a page to PDF
-  run FILE.js                       Execute a page script without a model
+  render URL --outputs LIST          Produce JSON output from one visit
+  extract URL --spec JSON            Pull structured data with CSS selectors
+  eval URL --script JS               Run JavaScript in the page
+  pdf URL -o page.pdf                Print a page to PDF
+  run FILE.js                        Execute a page script without a model
 
 CONNECT & OPERATE
   serve                             Run the HTTP API
@@ -43,13 +40,15 @@ More: blood-browser COMMAND --help · safe first step: blood-browser doctor
 
 priv const TTY_MARK: str = "\u{1b}[38;5;160m       ▄\n      ▟█▙\n     ▟███▙\u{1b}[0m     \u{1b}[1mBLOOD BROWSER\u{1b}[0m\n\u{1b}[38;5;196m    ▟█▀████\u{1b}[0m    Capture, inspect and automate web pages.\n\u{1b}[38;5;203m    ██▄████\u{1b}[0m\n \u{1b}[38;5;160m    ▀███▀\u{1b}[0m\n"
 
-priv fn root_help(tty: bool, color: bool) -> str {
-    if !tty || !color { return INTRO.clone() }
-    "$TTY_MARK\n$INTRO"
+priv fn root_help(tty: bool, color: bool, cols: u16) -> str {
+    if !tty || !color || cols < 56 { return INTRO.clone() }
+    let headings = "\u{1b}[1;38;5;160mSTART HERE\u{1b}[0m\n\u{1b}[1;38;5;160mAUTOMATE A WORKFLOW\u{1b}[0m\n\u{1b}[1;38;5;160mCONNECT & OPERATE\u{1b}[0m\n\u{1b}[1;38;5;160mUTILITY\u{1b}[0m"
+    "$TTY_MARK\n${INTRO.replace("START HERE\nAUTOMATE A WORKFLOW\nCONNECT & OPERATE\nUTILITY", headings)}"
 }
 
-priv fn color_help() -> str needs { std.sys.Stdio, std.sys.Env } {
-    root_help(std.sys.Stdio.is_tty(1), !std.sys.Env.var("NO_COLOR").is_some() && std.sys.Env.var("TERM") != .Some("dumb"))
+priv fn color_help() -> str needs { std.sys.Stdio, std.sys.Tty, std.os.Libc } {
+    let cols = std.sys.Tty.winsize(std.os.Fd { raw: 1 }) catch { 80 }
+    root_help(std.sys.Stdio.is_tty(1), !std.sys.Env.var("NO_COLOR").is_some() && std.sys.Env.var("TERM") != .Some("dumb"), cols.cols)
 }
 
 priv const EXIT_HELP: str = """
@@ -71,8 +70,8 @@ priv fn flag(mut s: cli.Spec, name: str, help: str) {
     })
 }
 
-priv fn page_spec_with_intro(intro: str) -> cli.Spec {
-    let s = cli.root("blood-browser", intro)
+priv fn page_spec_with_intro(move intro: str) -> cli.Spec {
+    let s = cli.root("blood-browser", move intro)
     let _ = cli.arg(mut s, cli.ROOT_CMD, "url", .Many, cli.Attrs { role: .Positional { value_name: "URL" } })
     option(mut s, "output", "o", "File, or - for stdout (default)")
     flag(mut s, "sync", "Flush output files and parent directories for power-loss durability")
