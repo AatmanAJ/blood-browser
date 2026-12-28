@@ -416,3 +416,14 @@ test "direct eval counts the parsed source even for a small primitive result" {
     let result = try evaluate_string(mut rt, source, env, receiver, js.parse.Options { direct:true })
     assert result.is_err() && rt.terminated
 }
+
+test "a small unnamed primitive keeps its separate source and result budgets" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let padding = std.text.repeat("x", 8192)
+    let source = "1/*$padding*/"
+    rt.set_heap_limit(rt.live_bytes + rt.debt + 1024)
+    assert source.len() > 8192 && source.len() < rt.heap_limit
+    assert rt.eval_script(source, "")? == Value.int(1)
+    assert !rt.terminated
+}

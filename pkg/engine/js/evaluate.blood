@@ -54,7 +54,7 @@ priv fn evaluate_string(mut rt: Runtime, source: [u8], env: Value, receiver: Val
         js.ast.SyntaxError { message, .. } => { fail rt.syntax_error(message) }
     }
     if direct {
-        let v = immediate_primitive(mut rt, tree)?
+        let v = immediate_primitive(mut rt, tree, true)?
         if !v.is_empty() { return v }
     }
     if within is .Some(kind) {

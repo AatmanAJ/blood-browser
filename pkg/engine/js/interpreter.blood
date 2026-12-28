@@ -19,7 +19,7 @@ priv fn eval_source(mut rt: Runtime, source: str, name: str, external: bool) -> 
         js.ast.SyntaxError { message, pos } => { fail source_error(mut rt, message, source, name, pos) }
     }
     if !external && !tree.is_module && name == "" {
-        let v = immediate_primitive(mut rt, tree)?
+        let v = immediate_primitive(mut rt, tree, false)?
         if !v.is_empty() { return v }
     }
     rt.eval_program(move tree, name, external && eligible(rt.host, source.len()))?
@@ -27,7 +27,7 @@ priv fn eval_source(mut rt: Runtime, source: str, name: str, external: bool) -> 
 
 /// An unnamed primitive expression cannot capture bindings or install a
 /// function. Parse first, and still link any script visible to devtools.
-priv fn immediate_primitive(mut rt: Runtime, tree: js.ast.Program) -> Value fails { Throw } {
+priv fn immediate_primitive(mut rt: Runtime, tree: js.ast.Program, direct: bool) -> Value fails { Throw } {
     if tree.list(tree.body).len() != 1 || rt.host.view.debug_evals || rt.host.tools.recording_coverage
         || rt.origin_row != 0 || rt.origin_column != 0 { return EMPTY }
     let stmt = tree.nodes[tree.list(tree.body)[0]]
@@ -42,10 +42,11 @@ priv fn immediate_primitive(mut rt: Runtime, tree: js.ast.Program) -> Value fail
         .Str => rt.str_wtf8(tree.str(item.a))
         _ => EMPTY
     }
-    // Match link_unit's syntax charge while parsing is still owned here.
+    // Only direct eval used to link this expression. Unnamed script
+    // evaluation already had a fast path with a separate source limit.
     // The parsed tree is about to be dropped, so count it for this poll
     // without retaining it in metadata on either success or failure.
-    let syntax = syntax_bytes(tree)
+    let syntax = if direct { syntax_bytes(tree) } else { 0u64 }
     rt.live_bytes += syntax
     defer { rt.live_bytes -= std.num.min(rt.live_bytes, syntax) }
     rt.poll(true)?
