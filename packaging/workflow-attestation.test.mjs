@@ -48,3 +48,13 @@ test('verifies each artifact separately and fails closed', (t) => {
   assert.equal(failed.log.trim().split('\n').length, 2);
   assert.notEqual(run(t, { missing: true }).result.status, 0);
 });
+
+test('resume and Docker promotion verify before consuming or publishing', () => {
+  const release = fs.readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
+  const docker = fs.readFileSync(path.join(root, '.github/workflows/docker.yml'), 'utf8');
+  assert.ok(release.indexOf('gh attestation verify') < release.indexOf('sha256sum -c SHA256SUMS'));
+  assert.match(release, /for file in release\/\*/);
+  assert.ok(docker.indexOf('staging-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT') < docker.indexOf('Verify image provenance'));
+  assert.ok(docker.indexOf('Verify image provenance') < docker.indexOf('Promote verified immutable image'));
+  assert.match(docker, /for file in SHA256SUMS blood-browser-linux-\*\.gz/);
+});

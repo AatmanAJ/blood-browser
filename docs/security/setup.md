@@ -27,3 +27,6 @@ gh attestation verify FILE --repo context-dot-dev/blood-browser \
 
 This checkout did not verify GitHub settings, environment behavior, registry
 provenance, or publication live.
+
+Docker publication first pushes a unique staging tag, verifies its digest
+attestation, and only then promotes public version and `latest` tags.

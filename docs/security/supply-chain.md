@@ -23,3 +23,7 @@ gh attestation verify ./blood-browser-linux-x64.gz \
   --signer-workflow context-dot-dev/blood-browser/.github/workflows/publish.yml \
   --source-ref refs/heads/main --deny-self-hosted-runners
 ```
+
+Docker pushes only a unique staging tag before provenance verification; public
+version and `latest` tags are promoted from the verified immutable digest after
+successful attestation.

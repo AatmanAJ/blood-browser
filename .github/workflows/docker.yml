@@ -60,7 +60,7 @@ jobs:
           gh release download "$RELEASE" -R "$GITHUB_REPOSITORY" -p 'blood-browser-linux-*.gz' -p SHA256SUMS
           grep ' blood-browser-linux-' SHA256SUMS | sha256sum -c -
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            for file in blood-browser-linux-*.gz; do
+            for file in SHA256SUMS blood-browser-linux-*.gz; do
               test -f "$file"
               gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/publish.yml" --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
             done
@@ -120,7 +120,7 @@ jobs:
           cd programs && cat SHA256SUMS-linux-* | sha256sum -c - && cd ..
           image=ghcr.io/context-dot-dev/blood-browser
           packaging/docker/build.sh --x64 programs/blood-browser-linux-x64 --arm64 programs/blood-browser-linux-arm64 -- \
-            -t "$image:latest" -t "$image:${RELEASE#v}" --metadata-file "$RUNNER_TEMP/metadata.json" --push
+            -t "$image:staging-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --metadata-file "$RUNNER_TEMP/metadata.json" --push
           digest=$(jq -er '.["containerimage.digest"]' "$RUNNER_TEMP/metadata.json")
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "DIGEST=$digest" >> "$GITHUB_ENV"
@@ -135,3 +135,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh attestation verify "oci://ghcr.io/context-dot-dev/blood-browser@${DIGEST}" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/docker.yml" --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+      - name: Promote verified immutable image
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: |
+          set -euo pipefail
+          image=ghcr.io/context-dot-dev/blood-browser
+          docker buildx imagetools create --tag "$image:${RELEASE#v}" --tag "$image:latest" "$image@$DIGEST"
