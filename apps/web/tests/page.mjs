@@ -27,6 +27,9 @@ const checks = {
     assert.equal(await p.locator('#install [role=tabpanel]').first().isVisible(), false);
     await p.locator('#install [data-copy]').click();
     assert.match(await p.evaluate(() => navigator.clipboard.readText()), /^# Nothing to install.*\nnpx -y @context-dot-dev\/blood-browser html example\.com/);
+    await tabs.first().click();
+    await p.locator('#install [data-copy]').click();
+    assert.equal(await p.evaluate(() => navigator.clipboard.readText()), 'curl -fsSL \\n  https://raw.githubusercontent.com/context-dot-dev/blood-browser/main/install.sh | sh');
   },
   async 'one theme for both parts of the site'() {
     const p = await open('/');
