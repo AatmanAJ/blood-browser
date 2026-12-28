@@ -374,7 +374,12 @@ priv fn sync_phases(mut c: Cdp, mut p: web.Page) {
         if !c.frames[i].seen.commit { continue }
         if f == 0 && stopped { continue }
         // `document.open` starts a finished document again.
-        if opens != c.frames[i].opens { c.frames[i].opens = opens; c.frames[i].seen = Steps { commit: true }; c.start_loading(f) }
+        if opens != c.frames[i].opens {
+            c.frames[i].opens = opens
+            c.frames[i].seen = Steps { commit: true }
+            c.start_loading(f)
+            c.lifecycle(f, "init")
+        }
         if (dom_ready || phase is .Failed) && !c.frames[i].seen.dom {
             c.frames[i].seen.dom = true
             addon_content(mut c,mut p,f)
