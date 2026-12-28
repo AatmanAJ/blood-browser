@@ -41,6 +41,9 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner == 'ubuntu-24.04' && 'jog-4vcpu' || matrix.runner }}
     timeout-minutes: 20
+    permissions:
+      contents: read
+      attestations: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -55,6 +58,10 @@ jobs:
           mkdir programs && cd programs
           gh release download "$RELEASE" -R "$GITHUB_REPOSITORY" -p 'blood-browser-linux-*.gz' -p SHA256SUMS
           grep ' blood-browser-linux-' SHA256SUMS | sha256sum -c -
+          for file in blood-browser-linux-*.gz; do
+            test -f "$file"
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/publish.yml" --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+          done
           for system in linux-x64 linux-arm64; do
             gunzip "blood-browser-$system.gz"
             sha256sum "blood-browser-$system" >"SHA256SUMS-$system"
@@ -124,4 +131,4 @@ jobs:
       - name: Verify image provenance
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh attestation verify "ghcr.io/context-dot-dev/blood-browser@${DIGEST}" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/docker.yml" --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+        run: gh attestation verify "oci://ghcr.io/context-dot-dev/blood-browser@${DIGEST}" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/docker.yml" --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
