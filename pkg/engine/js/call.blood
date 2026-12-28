@@ -396,13 +396,14 @@ priv fn native_window(mut rt: Runtime, f: Value, base: u32, argc: u32, target: V
         }
     }
     if !ok { fail Throw { v: rt.exc } }
-    // Amortize the clock like JS call edges. Native calls cost more
-    // fuel. Check resource failures immediately, and always poll at
-    // the boundary back to the host.
+    // Native allocation can request a collection by emptying fuel. Preserve
+    // that request for the next script loop edge or call, where temporary
+    // native values are no longer rooted. Ordinary native calls still refill
+    // their amortized clock budget after polling.
     if window { rt.fuel -= 4 }
     if !window || rt.fuel <= 0 || rt.terminated || rt.out_of_memory || rt.live_bytes + rt.debt > rt.heap_limit {
         rt.poll()?
-        if window { rt.refuel() }
+        if window && !rt.gc_due && !rt.full_due { rt.refuel() }
     }
     let result = rt.ret
     rt.ret = UNDEFINED

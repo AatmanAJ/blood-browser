@@ -265,3 +265,13 @@ test "the shared ThrowTypeError intrinsic is frozen, not its callers" {
          Reflect.deleteProperty(f,'length'),Reflect.deleteProperty(Function.prototype,'caller')].join()
         """, "true,true,false,false,true")?
 }
+
+test "native allocation leaves GC fuel empty for the next loop edge" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    rt.set_heap_limit(16_777_216)
+    let v = rt.eval_script("let n=0; for(let i=0;i<80;i++){new Uint8Array(1_000_000);n++} n", "native-loop-gc")?
+    assert v == Value.int(80) && rt.gc_count > 0 && !rt.terminated
+    let text = rt.eval_script("let s='x'.repeat(100_000);for(let i=0;i<500;i++)s.toUpperCase();'done'", "native-string-loop-gc")?
+    assert rt.to_utf8(text) == "done" && !rt.terminated
+}
