@@ -40,15 +40,19 @@ More: blood-browser COMMAND --help · safe first step: blood-browser doctor
 
 priv const TTY_MARK: str = "\u{1b}[38;5;160m       ▄\n      ▟█▙\n     ▟███▙\u{1b}[0m     \u{1b}[1mBLOOD BROWSER\u{1b}[0m\n\u{1b}[38;5;196m    ▟█▀████\u{1b}[0m    Capture, inspect and automate web pages.\n\u{1b}[38;5;203m    ██▄████\u{1b}[0m\n \u{1b}[38;5;160m    ▀███▀\u{1b}[0m\n"
 
-priv fn root_help(tty: bool, color: bool, cols: u16) -> str {
-    if !tty || !color || cols < 56 { return INTRO.clone() }
-    let headings = "\u{1b}[1;38;5;160mSTART HERE\u{1b}[0m\n\u{1b}[1;38;5;160mAUTOMATE A WORKFLOW\u{1b}[0m\n\u{1b}[1;38;5;160mCONNECT & OPERATE\u{1b}[0m\n\u{1b}[1;38;5;160mUTILITY\u{1b}[0m"
-    "$TTY_MARK\n${INTRO.replace("START HERE\nAUTOMATE A WORKFLOW\nCONNECT & OPERATE\nUTILITY", headings)}"
+priv fn root_help(tty: bool, color: bool) -> str {
+    if !tty || !color { return INTRO.clone() }
+    let red = "\u{1b}[1;38;5;160m"
+    let reset = "\u{1b}[0m"
+    let help = INTRO.replace("START HERE", "$redSTART HERE$reset")
+        .replace("AUTOMATE A WORKFLOW", "$redAUTOMATE A WORKFLOW$reset")
+        .replace("CONNECT & OPERATE", "$redCONNECT & OPERATE$reset")
+        .replace("UTILITY", "$redUTILITY$reset")
+    "$TTY_MARK\n$help"
 }
 
-priv fn color_help() -> str needs { std.sys.Stdio, std.sys.Tty, std.os.Libc } {
-    let cols = std.sys.Tty.winsize(std.os.Fd { raw: 1 }) catch { 80 }
-    root_help(std.sys.Stdio.is_tty(1), !std.sys.Env.var("NO_COLOR").is_some() && std.sys.Env.var("TERM") != .Some("dumb"), cols.cols)
+priv fn color_help() -> str needs { std.sys.Stdio, std.sys.Env } {
+    root_help(std.sys.Stdio.is_tty(1), !std.sys.Env.var("NO_COLOR").is_some() && std.sys.Env.var("TERM") != .Some("dumb"))
 }
 
 priv const EXIT_HELP: str = """
