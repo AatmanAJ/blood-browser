@@ -32,8 +32,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           manifest="$GITHUB_WORKSPACE/packaging/mcp/server.json"
-          if [[ "$GITHUB_EVENT_NAME" = workflow_dispatch ]]; then
-            # main can be ahead of the last release. Read only that tag's manifest, never execute its code.
+          if [[ "$GITHUB_EVENT_NAME" = workflow_dispatch && -z "$VERSION" ]]; then
+            # A standalone recovery dispatch has no requested version: use the latest release.
             tag=$(gh release view --json tagName --jq .tagName)
             [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
             VERSION=${tag#v}

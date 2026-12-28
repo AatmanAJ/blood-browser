@@ -12,6 +12,7 @@ concurrency:
 
 permissions:
   contents: read
+  statuses: read
 
 jobs:
   gate:
@@ -26,7 +27,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/published" --jq .object.sha 2>/dev/null | grep -Fxq "$GITHUB_SHA"; then
+          set -euo pipefail
+          status=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/status" --jq '.statuses[] | select(.context == "blood-browser/publish-complete" and .state == "success") | .state')
+          if [[ "$status" == success ]]; then
             echo 'publish=false' >> "$GITHUB_OUTPUT"
           else
             echo 'publish=true' >> "$GITHUB_OUTPUT"
@@ -196,11 +199,13 @@ jobs:
     runs-on: jog-4vcpu
     timeout-minutes: 5
     permissions:
-      contents: write
+      statuses: write
     steps:
       - name: Record this fully published commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/published" \
-            -f sha="$GITHUB_SHA" -F force=true
+          set -euo pipefail
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
+            -f state=success -f context='blood-browser/publish-complete' \
+            -f description='npm, Docker, and MCP publishing completed'

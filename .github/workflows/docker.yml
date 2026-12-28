@@ -78,7 +78,7 @@ jobs:
     if: >-
       !cancelled() && needs.test.result == 'success' && inputs.release != '' &&
       github.repository == 'context-dot-dev/blood-browser' && github.ref == 'refs/heads/main' &&
-      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: jog-4vcpu
     timeout-minutes: 20
     permissions:

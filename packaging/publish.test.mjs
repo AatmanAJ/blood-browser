@@ -222,10 +222,12 @@ test('Publish workflow gates on the durable completed-publication ref and suppor
   assert.match(workflow, /schedule:\n    - cron: '0 2 \* \* \*'/);
   assert.match(workflow, /workflow_dispatch:/);
   assert.doesNotMatch(workflow, /\n  push:/);
-  assert.match(workflow, /git\/ref\/heads\/published/);
+  assert.match(workflow, /commits\/\$GITHUB_SHA\/status/);
+  assert.match(workflow, /statuses\/\$GITHUB_SHA/);
   assert.match(workflow, /needs\.npm\.result == 'success'[\s\S]*needs\.docker\.result == 'success'[\s\S]*needs\.mcp\.result == 'success'/);
   for (const file of ['docker.yml', 'mcp-registry.yml']) {
     const child = readFileSync(new URL('../.github/workflows/' + file, import.meta.url), 'utf8');
     assert.match(child, /github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'/);
+    if (file === 'docker.yml') assert.match(child, /\(github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'\)/);
   }
 });
