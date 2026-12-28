@@ -52,9 +52,19 @@ test('verifies each artifact separately and fails closed', (t) => {
 test('resume and Docker promotion verify before consuming or publishing', () => {
   const release = fs.readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
   const docker = fs.readFileSync(path.join(root, '.github/workflows/docker.yml'), 'utf8');
-  assert.ok(release.indexOf('gh attestation verify') < release.indexOf('sha256sum -c SHA256SUMS'));
+  const resumeVerify = release.indexOf('gh attestation verify');
+  const resumeChecksum = release.indexOf('sha256sum -c SHA256SUMS');
+  const staging = docker.indexOf('staging-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT');
+  const imageVerify = docker.indexOf('Verify image provenance');
+  const promote = docker.indexOf('Promote verified immutable image');
+  const downloadVerify = docker.indexOf('for file in SHA256SUMS blood-browser-linux-*.gz');
+  const downloadChecksum = docker.indexOf("grep ' blood-browser-linux-' SHA256SUMS | sha256sum -c -");
+  for (const index of [resumeVerify, resumeChecksum, staging, imageVerify, promote, downloadVerify, downloadChecksum]) assert.ok(index >= 0);
+  assert.ok(resumeVerify < resumeChecksum);
   assert.match(release, /for file in release\/\*/);
-  assert.ok(docker.indexOf('staging-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT') < docker.indexOf('Verify image provenance'));
-  assert.ok(docker.indexOf('Verify image provenance') < docker.indexOf('Promote verified immutable image'));
-  assert.match(docker, /for file in SHA256SUMS blood-browser-linux-\*\.gz/);
+  assert.match(yaml, /id: attest-release
+        if: needs\.plan\.outputs\.resume != 'true'/);
+  assert.ok(staging < imageVerify);
+  assert.ok(imageVerify < promote);
+  assert.ok(downloadVerify < downloadChecksum);
 });

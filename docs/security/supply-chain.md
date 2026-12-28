@@ -9,8 +9,8 @@ selected only after the repository-side collaborator check.
 
 Once this branch is merged, the protected `release` environment gates the
 release job. The job keylessly attests and verifies each release asset and npm
-tarball before publishing. Docker verifies release inputs and attests the image
-digest **after** it is pushed to the registry. GitHub protects `v*` tags from
+tarball before publishing. Docker verifies release inputs, pushes only a unique staging tag, then attests
+and verifies the immutable image digest before public-tag promotion. GitHub protects `v*` tags from
 updates and deletion.
 
 The active GitHub settings and resulting attestations were not verified live
@@ -23,7 +23,3 @@ gh attestation verify ./blood-browser-linux-x64.gz \
   --signer-workflow context-dot-dev/blood-browser/.github/workflows/publish.yml \
   --source-ref refs/heads/main --deny-self-hosted-runners
 ```
-
-Docker pushes only a unique staging tag before provenance verification; public
-version and `latest` tags are promoted from the verified immutable digest after
-successful attestation.
