@@ -1,36 +1,58 @@
 namespace app
 
 priv const INTRO: str = """
-      ██
-    ██████       BLOOD BROWSER
-   ████████      A fast, scriptable browser for the work between URLs and data.
-    ██████
-      ██
+blood-browser COMMAND [OPTIONS] URL ...
 
 START HERE
   screenshot URL -o page.png        Capture a page you can inspect
   markdown URL                      Read a page as clean Markdown
   text URL                          Extract plain text for a quick pass
+  html URL                          Save page markup
+  links URL                         List links as JSON
+  metadata URL                      Read document metadata as JSON
+  tables URL --format csv           Export tables as JSON or CSV
 
 AUTOMATE A WORKFLOW
-  render URL --outputs screenshot,markdown   Produce several outputs in one visit
-  extract URL --spec '{"title":"h1"}'       Pull structured data with CSS selectors
-  eval URL --script 'document.title'         Run JavaScript in the page
-  pdf URL -o page.pdf                        Print a page to PDF
+  render URL --outputs screenshot,markdown
+                                    Produce several outputs in one visit
+  extract URL --spec '{"title":"h1"}'
+                                    Pull structured data with CSS selectors
+  eval URL --script 'document.title'
+                                    Run JavaScript in the page
+  pdf URL -o page.pdf               Print a page to PDF
+  run FILE.js                       Execute a page script without a model
 
 CONNECT & OPERATE
-  serve --cdp --port 9222          Drive the browser through Chrome DevTools
-  serve --webdriver                Run a WebDriver-compatible server
-  mcp                              Offer browser tools over stdio
-  agent                            Browse interactively or complete a one-shot task
+  serve                             Run the HTTP API
+  serve --cdp --port 9222           Drive the browser through DevTools
+  serve --webdriver                 Run a WebDriver-compatible server
+  mcp                               Offer browser tools over stdio
+  serve --mcp                       Offer Streamable HTTP MCP
+  agent                             Browse interactively or run one task
 
-UTILITY  doctor · check this host    version · print the version
-         reference · JSON environment and job errors    help · this guide
+UTILITY
+  doctor                            Check this host
+  version                           Print the version
+  reference                         Print environment and job errors as JSON
+  help                              Show this guide
 
 URLs default to https:// (http:// for localhost). Use --html for literal HTML.
-Next: blood-browser screenshot https://example.com -o example.png
+Next: blood-browser screenshot https://example.com -o page.png
 More: blood-browser COMMAND --help · safe first step: blood-browser doctor
-"""
+""";
+
+priv const TTY_MARK: str = """
+  \u{1b}[38;5;160m███\u{1b}[0m
+ \u{1b}[38;5;160m█████\u{1b}[0m  \u{1b}[38;5;196m██\u{1b}[0m   \u{1b}[1mBLOOD BROWSER\u{1b}[0m
+  \u{1b}[38;5;160m███\u{1b}[0m   \u{1b}[38;5;203m█\u{1b}[0m   Capture, inspect, and automate web pages.
+""";
+
+priv fn root_help() -> str needs { std.sys.Stdio, std.sys.Env } {
+    if !std.sys.Stdio.is_tty(1) || std.sys.Env.var("NO_COLOR").is_some() || std.sys.Env.var("TERM") == .Some("dumb") {
+        return INTRO.clone()
+    }
+    "$TTY_MARK\n$INTRO"
+}
 
 priv const EXIT_HELP: str = """
 Multiple URLs: stdout is ordered JSON Lines, or put {n} in the output path (1-based).
@@ -52,7 +74,7 @@ priv fn flag(mut s: cli.Spec, name: str, help: str) {
 }
 
 priv fn page_spec() -> cli.Spec {
-    let s = cli.root("blood-browser", INTRO.clone())
+    let s = cli.root("blood-browser", root_help())
     let _ = cli.arg(mut s, cli.ROOT_CMD, "url", .Many, cli.Attrs { role: .Positional { value_name: "URL" } })
     option(mut s, "output", "o", "File, or - for stdout (default)")
     flag(mut s, "sync", "Flush output files and parent directories for power-loss durability")
