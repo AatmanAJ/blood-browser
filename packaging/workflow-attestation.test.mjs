@@ -54,7 +54,7 @@ test('resume and Docker promotion verify before consuming or publishing', () => 
   const docker = fs.readFileSync(path.join(root, '.github/workflows/docker.yml'), 'utf8');
   const resumeVerify = release.indexOf('gh attestation verify');
   const resumeChecksum = release.indexOf('sha256sum -c SHA256SUMS');
-  const staging = docker.indexOf('staging-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT');
+  const staging = docker.indexOf('type=oci,dest=$RUNNER_TEMP/image,tar=false');
   const imageVerify = docker.indexOf('Verify image provenance');
   const promote = docker.indexOf('Promote verified immutable image');
   const downloadVerify = docker.indexOf('for file in SHA256SUMS blood-browser-linux-*.gz');
@@ -63,6 +63,8 @@ test('resume and Docker promotion verify before consuming or publishing', () => 
   assert.ok(resumeVerify < resumeChecksum);
   assert.match(release, /for file in release\/\*/);
   assert.ok(yaml.includes("id: attest-release\n        if: needs.plan.outputs.resume != 'true'"));
+  assert.equal(docker.includes("--push"), false);
+  assert.equal(docker.includes("staging-$GITHUB_RUN_ID"), false);
   assert.ok(staging < imageVerify);
   assert.ok(imageVerify < promote);
   assert.ok(downloadVerify < downloadChecksum);

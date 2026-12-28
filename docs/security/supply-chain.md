@@ -9,8 +9,8 @@ selected only after the repository-side collaborator check.
 
 Once this branch is merged, the protected `release` environment gates the
 release job. The job keylessly attests and verifies each release asset and npm
-tarball before publishing. Docker verifies release inputs, pushes only a unique staging tag, then attests
-and verifies the immutable image digest before public-tag promotion. GitHub protects `v*` tags from
+tarball before publishing. Docker verifies release inputs, builds a private local OCI layout, then attests and verifies the immutable
+digest before publishing public tags. GitHub protects `v*` tags from
 updates and deletion.
 
 The active GitHub settings and resulting attestations were not verified live
