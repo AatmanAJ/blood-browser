@@ -2,6 +2,7 @@ namespace app
 
 priv const INTRO: str = """
 blood-browser COMMAND [OPTIONS] URL ...
+BLOOD BROWSER
 
 START HERE
   screenshot URL -o page.png        Capture a page you can inspect
@@ -39,19 +40,21 @@ UTILITY
 URLs default to https:// (http:// for localhost). Use --html for literal HTML.
 Next: blood-browser screenshot https://example.com -o page.png
 More: blood-browser COMMAND --help · safe first step: blood-browser doctor
-""";
+"""
 
 priv const TTY_MARK: str = """
   \u{1b}[38;5;160m███\u{1b}[0m
  \u{1b}[38;5;160m█████\u{1b}[0m  \u{1b}[38;5;196m██\u{1b}[0m   \u{1b}[1mBLOOD BROWSER\u{1b}[0m
   \u{1b}[38;5;160m███\u{1b}[0m   \u{1b}[38;5;203m█\u{1b}[0m   Capture, inspect, and automate web pages.
-""";
+"""
 
-priv fn root_help() -> str needs { std.sys.Stdio, std.sys.Env } {
-    if !std.sys.Stdio.is_tty(1) || std.sys.Env.var("NO_COLOR").is_some() || std.sys.Env.var("TERM") == .Some("dumb") {
-        return INTRO.clone()
-    }
+priv fn root_help(tty: bool, color: bool) -> str {
+    if !tty || !color { return INTRO.clone() }
     "$TTY_MARK\n$INTRO"
+}
+
+priv fn color_help() -> str needs { std.sys.Stdio, std.sys.Env } {
+    root_help(std.sys.Stdio.is_tty(1), !std.sys.Env.var("NO_COLOR").is_some() && std.sys.Env.var("TERM") != .Some("dumb"))
 }
 
 priv const EXIT_HELP: str = """
@@ -74,7 +77,7 @@ priv fn flag(mut s: cli.Spec, name: str, help: str) {
 }
 
 priv fn page_spec() -> cli.Spec {
-    let s = cli.root("blood-browser", root_help())
+    let s = cli.root("blood-browser", INTRO.clone())
     let _ = cli.arg(mut s, cli.ROOT_CMD, "url", .Many, cli.Attrs { role: .Positional { value_name: "URL" } })
     option(mut s, "output", "o", "File, or - for stdout (default)")
     flag(mut s, "sync", "Flush output files and parent directories for power-loss durability")
@@ -373,7 +376,7 @@ priv fn command(args: Vec<str>, entered: u64) -> u8 needs { std.sys.Host, std.ta
         }
         "reference" => { std.sys.Stdio.write_out(reference_json())?; return 0 }
         "doctor" => return doctor()?
-        "help" | "--help" | "-h" => { let _ = cli.matches(page_spec(), ["--help"])?; return 0 }
+        "help" | "--help" | "-h" => { let s = cli.root("blood-browser", color_help()); let _ = cli.matches(s, ["--help"])?; return 0 }
         _ => ()
     }
     let what = what_of(cmd) ?? fail bad("unknown command: $cmd")

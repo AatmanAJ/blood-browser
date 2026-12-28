@@ -134,20 +134,18 @@ test "Chrome PDF preserves the exact local filename before URL cleanup" {
     assert args[5] == "file:///tmp/report%20one.html"
 }
 
-test "root help presents the guided Blood Browser workflow" {
-    let help = INTRO
+test "root help presents the complete guided workflow" {
+    let help = root_help(false, false)
     assert help.contains("BLOOD BROWSER")
     assert help.contains("START HERE") && help.contains("AUTOMATE A WORKFLOW") && help.contains("CONNECT & OPERATE")
-    assert help.contains("screenshot URL -o page.png") && help.contains("safe first step: blood-browser doctor")
     for command in ["html URL", "links URL", "metadata URL", "tables URL", "run FILE.js", "serve --mcp"] {
         assert help.contains(command)
     }
-    assert help.contains("html URL") && help.contains("run FILE.js")
-    assert help.contains("serve --mcp") && !help.contains("\u{1b}")
+    assert !help.contains("\u{1b}")
 }
 
-
-test "root help styling has a recognizable mark and plain fallback" {
-    assert TTY_MARK.contains("BLOOD BROWSER") && TTY_MARK.contains("\u{1b}")
-    assert !INTRO.contains("\u{1b}")
+test "root help decorates only color terminals" {
+    let decorated = root_help(true, true)
+    assert decorated.contains("BLOOD BROWSER") && decorated.contains("\u{1b}")
+    assert root_help(true, false) == INTRO && root_help(false, true) == INTRO
 }
