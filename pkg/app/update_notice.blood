@@ -81,13 +81,13 @@ priv fn maybe_offer_update(args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.
     if answer != "" && answer != "y" && answer != "yes" { return }
     let shell = std.sys.command("/bin/sh")
     std.sys.arg(mut shell, "-c")
-    std.sys.arg(mut shell, "set -eu; d=$$(mktemp -d); trap 'rm -rf \"$$d\"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 30 -o \"$$d/install.sh\" \"https://raw.githubusercontent.com/context-dot-dev/blood-browser/$$1/install.sh\"; /bin/sh \"$$d/install.sh\" install --version \"$$1\" --prefix \"$$2\"; test \"$(\"$$2/bin/blood-browser\" version)\" = \"blood-browser $$1\"")
+    std.sys.arg(mut shell, "set -eu; d=$$(mktemp -d); trap 'rm -rf \"$$d\"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 30 -o \"$$d/install.sh\" \"https://raw.githubusercontent.com/context-dot-dev/blood-browser/$$1/install.sh\"; /bin/sh \"$$d/install.sh\" install --version \"$$1\" --prefix \"$$2\"; test \"$(\"$$2/bin/blood-browser\" version)\" = \"blood-browser $${1#v}\"")
     std.sys.arg(mut shell, "update")
     std.sys.arg(mut shell, tag)
     std.sys.arg(mut shell, prefix)
     let result = std.sys.Process.run_status(shell) ?? return
     if result.status is .Code { code: 0 } { std.sys.Stdio.eprintln("Updated to $tag") }
-    else { std.sys.Stdio.eprintln("Update failed; nothing was changed.") }
+    else { std.sys.Stdio.eprintln("Update failed; inspect installer output.") }
 }
 
 priv fn parse_version_part(s: str) -> Option<u64> {
