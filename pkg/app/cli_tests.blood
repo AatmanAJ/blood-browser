@@ -142,5 +142,12 @@ test "root help presents the guided Blood Browser workflow" {
     for command in ["html URL", "links URL", "metadata URL", "tables URL", "run FILE.js", "serve --mcp"] {
         assert help.contains(command)
     }
-    assert help.contains("██░██") && !help.contains("\u{1b}")
+    assert help.contains("html URL") && help.contains("run FILE.js")
+    assert help.contains("serve --mcp") && !help.contains("\u{1b}")
+}
+
+
+test "root help styling has a recognizable mark and plain fallback" {
+    assert TTY_MARK.contains("BLOOD BROWSER") && TTY_MARK.contains("\u{1b}")
+    assert !INTRO.contains("\u{1b}")
 }
