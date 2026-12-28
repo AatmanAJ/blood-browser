@@ -186,7 +186,7 @@ jobs:
         with:
           name: npm
           path: npm
-      - name: Fail closed: verify exactly the tarballs being published
+      - name: "Fail closed: verify exactly the tarballs being published"
         env:
           BUNDLE: ${{ needs.attest.outputs.npm_bundle }}
         run: gh attestation verify --bundle "$BUNDLE" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_WORKFLOW_REF" --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners npm/*.tgz
