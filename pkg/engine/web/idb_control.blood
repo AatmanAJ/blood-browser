@@ -59,7 +59,8 @@ priv enum SavedPath { Text(str), Parts(Vec<str>) }
 priv enum SavedCell {
     Undef, Null, Bool(bool), Number(u64), Text(str), Date(u64), Buffer(str)
     Big { neg: bool, limbs: Vec<u64> }
-    View { buffer: u32, off: u64, size: u64, kind: u32, data: bool }
+    Resizable { bytes: str, max: u64 }
+    View { buffer: u32, off: u64, size: u64, kind: u32, data: bool, tracking: bool }
     Blob { data: str, mime: str, name: str, modified: i64, file: bool }
     Object { size: Option<u32>, names: Vec<str>, values: Vec<u32> }
     Collection { map: bool, keys: Vec<u32>, values: Vec<u32> }
@@ -138,13 +139,16 @@ priv fn pack_value(mut rt: js.Runtime, mut b: Pack, v: js.Value, depth: u32) -> 
         js.CLASS_ARRAY_BUFFER => {
             let span = js.platform_span(rt, v) ?? fail NotFound {}
             spend(mut b, span.2 * 2)?
-            .Buffer(std.enc.base64_str(rt.buffers[span.0].view_of()[span.1..span.1+span.2], .Standard))
+            let bytes = std.enc.base64_str(rt.buffers[span.0].view_of()[span.1..span.1+span.2], .Standard)
+            let limit = rt.hidden(v, 1)
+            if limit.is_undefined() { .Buffer(move bytes) }
+            else { .Resizable { bytes: move bytes, max: limit.as_num().to_u64() } }
         }
         js.CLASS_TYPED_ARRAY | js.CLASS_DATA_VIEW => {
             let source = rt.hidden(v, 0)
             let span = js.platform_span(rt, v) ?? fail NotFound {}
             let buffer = pack_cell(mut rt, mut b, source, depth)?
-            .View { buffer, off: span.1, size: span.2, kind: rt.hidden(v, 3).ix(), data: c == js.CLASS_DATA_VIEW }
+            .View { buffer, off: span.1, size: span.2, kind: rt.hidden(v, 3).ix(), data: c == js.CLASS_DATA_VIEW, tracking: rt.hidden(v, 2).is_undefined() }
         }
         js.CLASS_HOST | js.CLASS_HOST_EXOTIC => {
             let r = unwrap(rt, v)
@@ -239,6 +243,13 @@ priv fn live_cells(mut rt: js.Runtime, cells: Vec<SavedCell>) -> Vec<js.Value> f
                 let bytes = std.enc.base64_decode_vec(s, .Standard) ?? fail NotFound {}
                 rt.bytes_object(move bytes, false)?
             }
+            .Resizable { bytes, max } => {
+                let raw = std.enc.base64_decode_vec(bytes, .Standard) ?? fail NotFound {}
+                if max < raw.len() || max > 0x7fffffff { fail NotFound {} }
+                let buf = rt.bytes_object(move raw, false)?
+                rt.set_hidden(buf, 1, js.Value.uint(max))
+                buf
+            }
             .Blob { data, mime, name, modified, file } => {
                 let data = std.enc.base64_decode_vec(data, .Standard) ?? fail NotFound {}
                 let h = restore_idb_blob(mut rt, move data, mime.clone(), name.clone(), modified, file)
@@ -255,9 +266,9 @@ priv fn live_cells(mut rt: js.Runtime, cells: Vec<SavedCell>) -> Vec<js.Value> f
     }
     // First allocate all identities, then attach edges, including cycles.
     for i in 0..cells.len() {
-        if cells[i] is .View { buffer, off, size, kind, data } {
+        if cells[i] is .View { buffer, off, size, kind, data, tracking } {
             let buf = out.get(buffer.to_u64())?
-            out[i] = js.restore_idb_view(mut rt, buf, off, size, kind, data)?
+            out[i] = js.restore_idb_view(mut rt, buf, off, size, kind, data, tracking)?
         }
     }
     for i in 0..cells.len() {
@@ -323,18 +334,21 @@ priv fn same_store_path(a: Option<TextOrTextList>, b: Option<TextOrTextList>) ->
 }
 
 priv fn same_idb_schema(a: IDBDatabase, b: IDBDatabase) -> bool {
-    if a.version != b.version || a.stores.len() != b.stores.len() { return false }
-    for i in 0..a.stores.len() {
-        let x: view IdbStore = a.stores[i]
+    if a.version != b.version { return false }
+    let i: u64 = 0
+    for x in a.stores {
+        if x.deleted { continue }
+        if i >= b.stores.len() { return false }
         let y: view IdbStore = b.stores[i]
-        if x.deleted || x.name != y.name || !same_store_path(x.path, y.path) || x.auto != y.auto || x.indexes.len() != y.indexes.len() { return false }
+        i += 1
+        if x.name != y.name || !same_store_path(x.path, y.path) || x.auto != y.auto || x.indexes.len() != y.indexes.len() { return false }
         for j in 0..x.indexes.len() {
             let l: view IdbIndexDef = x.indexes[j]
             let r: view IdbIndexDef = y.indexes[j]
             if l.name != r.name || !same_idb_path(l.path, r.path) || l.unique != r.unique || l.multi != r.multi { return false }
         }
     }
-    true
+    i == b.stores.len()
 }
 
 /// Page and worker have separate JS heaps but share the local image list.
@@ -354,7 +368,15 @@ priv fn refresh_database(mut rt: js.Runtime, db: u32) {
         let body = img.body.clone()
         let next = decode_database(mut rt, name, body) ?? return
         if !same_idb_schema(rt.host.slots.idb_database.at[db], next) { return }
-        rt.host.slots.idb_database.at[db].stores = std.mem.take(mut next.stores)
+        // pack_db skips deleted stores. Keep their slots so that existing
+        // object store wrappers still refer to the same indices.
+        let i: u64 = 0
+        for store in mut rt.host.slots.idb_database.at[db].stores {
+            if store.deleted { continue }
+            store.next = next.stores[i].next
+            store.rows = std.mem.take(mut next.stores[i].rows)
+            i += 1
+        }
         rt.host.slots.idb_database.at[db].image_revision = revision
         return
     }
@@ -403,11 +425,14 @@ priv fn publish_database(mut rt: js.Runtime, db: u32, deleted: bool) {
 
 namespace js
 
-pub fn restore_idb_view(mut rt: Runtime, buf: Value, off: u64, size: u64, kind: u32, data: bool) -> Value fails { Throw } {
+pub fn restore_idb_view(mut rt: Runtime, buf: Value, off: u64, size: u64, kind: u32, data: bool, tracking: bool) -> Value fails { Throw } {
     if rt.class_of(buf) != CLASS_ARRAY_BUFFER || kind >= WIDTHS.len() { fail rt.type_error("Invalid stored view") }
     if !data && (off % WIDTHS[kind] != 0 || size % WIDTHS[kind] != 0) { fail rt.type_error("Invalid stored view size") }
     let proto = rt.proto(if data { P_DATA_VIEW } else { P_INT8_ARRAY + kind })
-    new_view(mut rt, proto, buf, off, Value.uint(size), kind, data)?
+    // A length-tracking view follows future resizes, even when a fixed
+    // view of the same buffer had exactly the same length at commit.
+    let bytes = if tracking { UNDEFINED } else { Value.uint(size) }
+    new_view(mut rt, proto, buf, off, bytes, kind, data)?
 }
 
 namespace web
