@@ -51,9 +51,7 @@ Protect `main` (or create a ruleset covering it):
    avoid long-lived `NPM_TOKEN` secrets.
 3. Restrict GitHub Packages publishing to the release workflow identity. Keep
    its token scoped to `packages: write` only for the Docker job.
-4. Configure provenance/attestations and signing for the exact release
-   artifacts. Require verification in a clean, offline-capable consumer test;
-   fail publication when signing or verification fails. Do not put signing
+4. The workflow keylessly attests and verifies the exact release artifacts and npm tarballs before publication. Continue to verify provenance in a clean consumer test; publication fails when verification fails. Do not put signing
    keys in repository or organization-wide PR-accessible secrets.
 5. Protect tags matching `v*` from non-release maintainers and prevent mutable
    release assets. Document an emergency revoke/rollback procedure.
@@ -77,7 +75,4 @@ machine before permitting production releases.
 * GitHub branch protection/rulesets, environment reviewers, runner
   administration, npm trusted-publisher settings, tag protection, and signing
   identity are remote controls and need administrator action.
-* Existing release artifacts have SHA-256 checksums, but no repository-side
-  cryptographic release signing or artifact-attestation verification was found.
-  The release workflow therefore now gates release creation on the protected
-  environment but cannot itself make an unsigned artifact signed.
+* Release and npm artifacts are keylessly attested and verified fail-closed in the publish workflow before publication. The active main ruleset requires Code Owners and independent fresh approval; the active release environment is main-only, prevents self-review, has no admin bypass, and requires either administrator. Tag updates and deletion for `v*` are protected.
