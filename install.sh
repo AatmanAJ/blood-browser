@@ -31,7 +31,9 @@ dest=$prefix/bin/blood-browser
 receipt=$prefix/bin/.blood-browser-installer
 work=
 stage=
-trap 'test -z "$work" || rm -rf "$work"; test -z "$stage" || rm -f "$stage"' EXIT
+receipt_stage=
+receipt_digest=
+trap 'test -z "$work" || rm -rf "$work"; test -z "$stage" || rm -f "$stage"; test -z "$receipt_stage" || rm -f "$receipt_stage"' EXIT
 
 place() { # FILE: into the prefix, in one step
     mkdir -p "$prefix/bin"
@@ -40,14 +42,15 @@ place() { # FILE: into the prefix, in one step
     cat "$1" >"$stage"
     chmod 755 "$stage"
     "$stage" version >/dev/null || { echo "The program doesn't start on this machine." >&2; exit 1; }
-    if test -n "${receipt_digest:-}"; then
+    mv -f "$stage" "$dest"
+    if test -n "$receipt_digest"; then
         receipt_stage=$(mktemp "$prefix/bin/.blood-browser-installer.XXXXXXXX")
         printf '%s\n' "$receipt_digest" >"$receipt_stage"
         chmod 644 "$receipt_stage"
         mv -f "$receipt_stage" "$receipt"
+        receipt_stage=
         receipt_digest=
     fi
-    mv -f "$stage" "$dest"
     stage=
     echo "Installed $("$dest" version): $dest"
 }
@@ -97,11 +100,9 @@ finished() {
     (cd "$work" && grep " $asset\$" SHA256SUMS >sum && $sum -c sum >/dev/null 2>&1) ||
         { echo "$asset doesn't match its SHA-256. Nothing was installed." >&2; exit 1; }
     gunzip -c "$work/$asset" >"$work/blood-browser"
-    place "$work/blood-browser"
-    # A receipt binds update eligibility to the installed binary.  Create it
-    # atomically beside the binary after a finished release install only.
+    # Hash staged verified bytes; place publishes the receipt only after moving the binary.
     if command -v sha256sum >/dev/null; then receipt_digest=$(sha256sum "$work/blood-browser" | awk '{print $1}'); else receipt_digest=$(shasum -a 256 "$work/blood-browser" | awk '{print $1}'); fi
-    # place consumes receipt_digest and publishes the receipt atomically.
+    place "$work/blood-browser"
     on_path
     if test "$(uname -s)" = Linux && test -z "$(find /usr/share/fonts /usr/local/share/fonts "${HOME:-/nonexistent}/.fonts" "${HOME:-/nonexistent}/.local/share/fonts" \
         -type f \( -iname '*.ttf' -o -iname '*.otf' -o -iname '*.ttc' \) -print 2>/dev/null | head -1)"; then
