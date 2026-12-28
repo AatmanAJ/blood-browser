@@ -258,6 +258,17 @@ t('pdf text structure keeps an ellipsized heading', async ({ page, context, eq }
   const pdf = Buffer.from(data, 'base64').toString('latin1');
   eq((pdf.match(/\/S\s*\/H1\b/g) || []).length, 1);
 });
+t('pdf text structure counts only emitted rows in a row span', async ({ page, context, eq }) => {
+  const session = await context.newCDPSession(page);
+  for (const span of [2, 3]) {
+    await page.setContent(`<table><tr><th rowspan="${span}">Group</th><td>A</td></tr>
+      <tr><td style="height:24px"></td></tr><tr><td>B</td><td>C</td></tr></table>`);
+    const { data } = await session.send('Page.printToPDF', { generateTaggedPDF: true });
+    const pdf = Buffer.from(data, 'base64').toString('latin1');
+    eq((pdf.match(/\/S\s*\/TR\b/g) || []).length, 2);
+    eq((pdf.match(/\/RowSpan\s+\d+/g) || []), span === 2 ? [] : ['/RowSpan 2']);
+  }
+});
 
 // Network
 t('request and response events', async ({ page, base, ok }) => { const q = [], r = []; page.on('request', x => q.push(x.resourceType())); page.on('response', x => r.push(x.status())); await page.goto(base + '/assets'); for (const k of ['document', 'stylesheet', 'script', 'image']) ok(q.includes(k), q.join()); ok(r.every(s => s === 200), r.join()); });

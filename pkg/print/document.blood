@@ -94,7 +94,7 @@ pub fn pdf(mut t: layout.Tree, d: dom.Document, mut st: css.Styles, mut db: font
     for sub in p.fonts { embed(mut p.w,sub) }
     define(mut p.w,parent,"<< /Type /Pages /Count $count /Kids [$kids] >>")
     let lang = catalog_language(d)
-    let structure = finish_tags(mut p)
+    let structure = finish_tags(mut p,t)
     let catalog = obj(mut p.w,"<< /Type /Catalog /Pages $parent 0 R$lang $marks$structure >>")
     finish(move p.w,catalog,o.title)
 }
