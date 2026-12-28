@@ -1,5 +1,5 @@
 # Ordinary PRs: every path is owned by all verified human maintainers.
-* @rocketman-w @YahiaBakour @contextualbeer @rocketman-w
+* @YahiaBakour @contextualbeer @rocketman-w
 
 # Last matching sensitive paths are owned by the same three verified maintainers.
 # GitHub still requires an independent reviewer; an author cannot self-approve.
