@@ -1,0 +1,104 @@
+namespace print
+
+// Text runs from one DOM element, including inline descendants, share a
+// structure element. A split element can reference several selected pages.
+priv struct TextElement { id: u64, parent: u64, role: str, kids: str = "" }
+priv struct Tags {
+    by_node: Map<u32,u64> = Map.new()
+    elements: Vec<TextElement> = []
+    top: str = ""
+    page: u64 = 0
+    key: u64 = 0
+    mcid: u64 = 0
+    parents: str = ""
+    nums: str = ""
+}
+
+priv fn text_role(tag: base.Atom) -> str {
+    if tag == base.atom.P { return "P" }
+    if tag == base.atom.H1 { return "H1" }
+    if tag == base.atom.H2 { return "H2" }
+    if tag == base.atom.H3 { return "H3" }
+    if tag == base.atom.H4 { return "H4" }
+    if tag == base.atom.H5 { return "H5" }
+    if tag == base.atom.H6 { return "H6" }
+    if tag == base.atom.TABLE { return "Table" }
+    if tag == base.atom.TR { return "TR" }
+    if tag == base.atom.TH { return "TH" }
+    if tag == base.atom.TD { return "TD" }
+    if tag == base.atom.CAPTION { return "Caption" }
+    ""
+}
+
+// Add ancestors before children, on first use. Unpainted and unselected
+// content therefore cannot leave empty structure elements in the PDF.
+priv fn text_parent(mut p: Pdf, d: dom.Document, node: base.NodeId) -> u64 {
+    let path: Vec<u32> = []
+    let n = node
+    let depth: u32 = 0
+    let parent = std.u64.MAX
+    while n.is_some() && n.ix < d.nodes.len() && depth < 64 {
+        parent = p.tags.by_node.get(n.ix) ?? std.u64.MAX
+        if parent != std.u64.MAX { break }
+        if d.at(n).kind is .Element && !text_role(d.at(n).name).is_empty() { path.push(n.ix) }
+        n = d.at(n).parent
+        depth += 1
+    }
+    // A generic text run still belongs in the reading order.
+    if path.is_empty() && parent == std.u64.MAX { path.push(node.ix) }
+    while !path.is_empty() {
+        let ix = path.pop() ?? break
+        let name = text_role(d.nodes[ix].name)
+        let role = if name.is_empty() { "Span" } else { name }
+        let id = reserve(mut p.w)
+        let up: u64 = 0
+        if parent == std.u64.MAX {
+            p.tags.top.push("$id 0 R ")
+        } else {
+            up = p.tags.elements[parent].id
+            p.tags.elements[parent].kids.push("$id 0 R ")
+        }
+        parent = p.tags.elements.len()
+        p.tags.by_node.insert(ix,parent)
+        p.tags.elements.push(TextElement { id,parent:up,role:role.clone() })
+    }
+    parent
+}
+
+priv fn mark_text(mut p: Pdf, mut s: str, d: dom.Document, node: base.NodeId) -> bool {
+    if node.ix >= d.nodes.len() { return false }
+    let at = text_parent(mut p,d,node)
+    let mcid = p.tags.mcid
+    let page = p.tags.page
+    let id = p.tags.elements[at].id
+    p.tags.elements[at].kids.push("<< /Type /MCR /Pg $page 0 R /MCID $mcid >> ")
+    p.tags.parents.push("$id 0 R ")
+    p.tags.mcid += 1
+    s.push("/${p.tags.elements[at].role} << /MCID $mcid >> BDC\n")
+    true
+}
+
+priv fn close_tag_page(mut tags: Tags) -> str {
+    tags.page = 0
+    if tags.mcid == 0 { return "" }
+    let key = tags.key
+    tags.nums.push("$key [${tags.parents}] ")
+    tags.key += 1
+    tags.mcid = 0
+    tags.parents = ""
+    " /StructParents $key"
+}
+
+priv fn finish_tags(mut p: Pdf) -> str {
+    if p.tags.elements.is_empty() { return "" }
+    let root = reserve(mut p.w)
+    let doc = reserve(mut p.w)
+    for e in p.tags.elements {
+        let parent = if e.parent == 0 { doc } else { e.parent }
+        define(mut p.w,e.id,"<< /Type /StructElem /S /${e.role} /P $parent 0 R /K [${e.kids}] >>")
+    }
+    define(mut p.w,doc,"<< /Type /StructElem /S /Document /P $root 0 R /K [${p.tags.top}] >>")
+    let parents = obj(mut p.w,"<< /Nums [${p.tags.nums}] >>")
+    define(mut p.w,root,"<< /Type /StructTreeRoot /K [$doc 0 R] /ParentTree $parents 0 R /ParentTreeNextKey ${p.tags.key} >>")
+    " /MarkInfo << /Marked true >> /StructTreeRoot $root 0 R"
+}
