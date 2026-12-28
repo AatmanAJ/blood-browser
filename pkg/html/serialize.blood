@@ -18,15 +18,21 @@ pub fn serialize_utf8(doc: dom.Document, n: base.NodeId, outer: bool) -> str {
 /// The first `<meta>` with an encoding's label is the one that browsers use. `NO_NODE` when it says
 /// UTF-8 already or there is none.
 priv fn meta_to_change(doc: dom.Document) -> base.NodeId {
-    let at = doc.find(doc.root, base.atom.META)
-    while at.is_some() {
+    // The byte prescan sees template contents too. Visit them in markup order.
+    let stack: Vec<base.NodeId> = [doc.root]
+    while stack.len() > 0 {
+        let at = stack.pop() ?? base.NO_NODE
+        let n: view dom.Node = doc.at(at)
         if doc.is_element(at, base.atom.META) {
             let label: str = ""
             if doc.attr(at, base.atom.CHARSET) is .Some(s) { label = base.own(s) }
             else if attr_lower(doc, at, base.atom.HTTP_EQUIV) == "content-type" { label = charset_in(doc.attr(at, base.atom.CONTENT) ?? "") }
             if find_encoding(label) is .Some(e) { return if e == E_UTF8 { base.NO_NODE } else { at } }
         }
-        at = doc.next_in(at, doc.root)
+        if n.next.is_some() { stack.push(n.next) }
+        if n.kind is .Element && serial_void(n) { continue }
+        let first = serial_first(doc, n)
+        if first.is_some() { stack.push(first) }
     }
     base.NO_NODE
 }

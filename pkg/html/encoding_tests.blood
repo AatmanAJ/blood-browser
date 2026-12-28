@@ -93,3 +93,11 @@ test "one element's markup for a UTF-8 file changes only with the meta in it" {
     assert serialize_utf8(doc, doc.find(doc.root, base.atom.P), true) == "<p>é</p>"
     assert serialize_utf8(doc, doc.find(doc.root, base.atom.HEAD), true) == "<head><meta charset=\"utf-8\"></head>"
 }
+
+test "a template charset comes first when reopening UTF-8 markup" {
+    let doc = parse_text("<template><meta charset=windows-1251></template><meta charset=koi8-r><p>Ж</p>", Options {})
+    let saved = serialize_utf8(doc, doc.root, false)
+    let reopened = parse(saved, Options {})
+    assert reopened.text_content(reopened.root) == "Ж"
+    assert saved.contains("<template><meta charset=\"utf-8\"></template><meta charset=\"koi8-r\">")
+}
