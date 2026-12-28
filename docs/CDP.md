@@ -11,6 +11,33 @@ await chromium.launch({ executablePath: '/path/to/blood-browser' })
 
 It connects by the bare `ws://` address, by HTTP discovery, by the full browser address, and by launch over a port or a pipe (`node tests/cdp/connect.mjs PATH` checks each). It listens on 127.0.0.1 unless `--host` says otherwise, and then it wants `--token` or `BLOOD_BROWSER_TOKEN`. It refuses browsers (`Origin`) and rebound host names. With `--remote-debugging-pipe` it opens no port, except when `--remote-debugging-port` is given too. Chrome's flags are accepted; the ones that mean something here are `--remote-debugging-port`, `--remote-debugging-pipe`, `--window-size`, `--user-agent`, `--lang`, `--proxy-server`, `--proxy-bypass-list`, `--ignore-certificate-errors`, `--user-data-dir` (`DevToolsActivePort`, and the default context's persistent cookies and `localStorage`) and `--no-startup-window`.
 
+## PDF headers and footers
+
+`Page.printToPDF` ignores the HTML in `headerTemplate` and `footerTemplate`. With `displayHeaderFooter: true`, Blood Browser uses the document title and page numbers instead, if the margins are large enough.
+
+For custom text and page counters, set `displayHeaderFooter` to `false` and use CSS margin boxes. This Puppeteer example leaves the header blank and prints `Page 1 of 1` at the bottom right:
+
+```js
+await page.setContent(`<!doctype html>
+  <title>Doc Title</title>
+  <style>
+    @page {
+      size: Letter;
+      margin: .5in .5in .6in;
+      @bottom-right {
+        content: "Page " counter(page) " of " counter(pages);
+        font-size: 9px;
+      }
+    }
+  </style>
+  <h1>Hello</h1>`);
+const pdf = await page.pdf({
+  format: 'Letter',
+  displayHeaderFooter: false,
+  preferCSSPageSize: true,
+});
+```
+
 ## How it works
 
 ```
