@@ -328,9 +328,14 @@ priv fn apply(mut rt: Runtime, f: Value, this: Value, args: [Value], target: Val
         rt.depth -= 1
         if !open { rt.no_gc -= 1 }
     }
-    let _ = rt.push(f)
-    let _ = rt.push(this)
-    for x in args { let _ = rt.push(x) }
+    // Reserve the whole checked argument window once. Publish all its
+    // roots before realm handling or a callback safepoint can run.
+    let end = top + 2 + args.len().to_u32()
+    rt.reserve_stack(end)
+    rt.stack[top] = f
+    rt.stack[top + 1] = this
+    for i in 0..args.len() { rt.stack[top.to_u64() + 2 + i] = args[i] }
+    rt.top = end
     if rt.worlds {
         let realm = target_realm(mut rt, f)?
         if realm != rt.realm && web.crosses(rt, realm) { return web.world_call(mut rt, f, this, args, target, realm)? }
