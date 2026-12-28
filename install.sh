@@ -41,8 +41,6 @@ place() { # FILE: into the prefix, in one step
     chmod 755 "$stage"
     "$stage" version >/dev/null || { echo "The program doesn't start on this machine." >&2; exit 1; }
     mv -f "$stage" "$dest"
-    # Receipt proves this exact prefix was installed by this verified installer.
-    printf 'blood-browser installer receipt\n' >"$receipt"
     stage=
     echo "Installed $("$dest" version): $dest"
 }
@@ -93,6 +91,12 @@ finished() {
         { echo "$asset doesn't match its SHA-256. Nothing was installed." >&2; exit 1; }
     gunzip -c "$work/$asset" >"$work/blood-browser"
     place "$work/blood-browser"
+    # A receipt binds update eligibility to the installed binary.  Create it
+    # atomically beside the binary after a finished release install only.
+    if command -v sha256sum >/dev/null; then digest=$(sha256sum "$dest" | awk '{print $1}'); else digest=$(shasum -a 256 "$dest" | awk '{print $1}'); fi
+    receipt_stage=$(mktemp "$prefix/bin/.blood-browser-installer.XXXXXXXX")
+    printf '%s\n' "$digest" >"$receipt_stage"
+    mv -f "$receipt_stage" "$receipt"
     on_path
     if test "$(uname -s)" = Linux && test -z "$(find /usr/share/fonts /usr/local/share/fonts "${HOME:-/nonexistent}/.fonts" "${HOME:-/nonexistent}/.local/share/fonts" \
         -type f \( -iname '*.ttf' -o -iname '*.otf' -o -iname '*.ttc' \) -print 2>/dev/null | head -1)"; then
@@ -231,5 +235,6 @@ if test "$os" = Linux && test -r /proc/meminfo && test -z "${BUILD_ANYWAY:-}"; t
     fi
 fi
 bounded 1800 blood build app.main -o "$work/blood-browser"
+rm -f "$receipt"
 place "$work/blood-browser"
 on_path

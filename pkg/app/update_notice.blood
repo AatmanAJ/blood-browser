@@ -48,11 +48,23 @@ priv fn claim_update_check() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Cl
     true
 }
 
+
+priv fn managed_install(prefix: str, path: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let receipt = std.sys.Fs.read_text("$prefix/.blood-browser-installer") ?? return false
+    let sh = std.sys.command("/bin/sh")
+    std.sys.arg(mut sh, "-c")
+    std.sys.arg(mut sh, "sha256sum \"$$1\" 2>/dev/null | awk '{print $$1}'")
+    std.sys.arg(mut sh, "hash")
+    std.sys.arg(mut sh, path)
+    let out = std.sys.Process.run_status(sh) ?? return false
+    out.status is .Code { code: 0 } && receipt.trim() == out.stdout.trim() && receipt.trim() != ""
+}
+
 priv fn maybe_offer_update(args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     if update_skip(args) { return }
     let self_path = std.sys.Process.self_path() ?? return
     let prefix = installer_prefix(self_path) ?? return
-    if !(std.sys.Fs.exists("$prefix/.blood-browser-installer") ?? false) { return }
+    if !managed_install(prefix, self_path) { return }
     if !claim_update_check() { return }
     // curl is a fixed, conventional installer dependency. Its timeout keeps
     // this optional check below the reference CLI's half-second budget.
@@ -79,6 +91,7 @@ priv fn maybe_offer_update(args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.
     if !answer.ends_with("\n") { return }
     let answer = answer.trim().ascii_lower_str()
     if answer != "" && answer != "y" && answer != "yes" { return }
+    if !managed_install(prefix, self_path) { return }
     let shell = std.sys.command("/bin/sh")
     std.sys.arg(mut shell, "-c")
     std.sys.arg(mut shell, "set -eu; d=$$(mktemp -d); trap 'rm -rf \"$$d\"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 30 -o \"$$d/install.sh\" \"https://raw.githubusercontent.com/context-dot-dev/blood-browser/$$1/install.sh\"; /bin/sh \"$$d/install.sh\" install --version \"$$1\" --prefix \"$$2\"; test \"$(\"$$2/bin/blood-browser\" version)\" = \"blood-browser $${1#v}\"")
