@@ -28,6 +28,7 @@ test -n "$prefix" || usage
 case "$prefix" in /*) ;; *) prefix=$PWD/$prefix ;; esac
 case "$from" in ''|/*) ;; *) from=$PWD/$from ;; esac
 dest=$prefix/bin/blood-browser
+receipt=$prefix/.blood-browser-installer
 work=
 stage=
 trap 'test -z "$work" || rm -rf "$work"; test -z "$stage" || rm -f "$stage"' EXIT
@@ -40,6 +41,8 @@ place() { # FILE: into the prefix, in one step
     chmod 755 "$stage"
     "$stage" version >/dev/null || { echo "The program doesn't start on this machine." >&2; exit 1; }
     mv -f "$stage" "$dest"
+    # Receipt proves this exact prefix was installed by this verified installer.
+    printf 'blood-browser installer receipt\n' >"$receipt"
     stage=
     echo "Installed $("$dest" version): $dest"
 }
@@ -99,7 +102,7 @@ finished() {
 
 case $action in
     uninstall)
-        rm -f "$dest"
+        rm -f "$dest" "$receipt"
         echo "Removed $dest; Blood and user data were not touched."
         exit ;;
     install) finished; exit ;;

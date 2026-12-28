@@ -7,7 +7,7 @@ priv const UPDATE_STATE: str = "update-check"
 priv const UPDATE_DAY_NS: u64 = 86_400_000_000_000
 
 priv fn update_skip(args: Vec<str>) -> bool needs { std.sys.Env, std.sys.Stdio } {
-    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { return true }
+    if std.os.target() is .Windows || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) || !std.sys.Stdio.is_tty(2) { return true }
     if std.sys.Env.var("CI") != .None || std.sys.Env.var("BLOOD_BROWSER_NO_UPDATE_NOTIFIER") != .None { return true }
     let cmd = args.get(0) ?? "help"
     if cmd is "version" | "--version" | "-V" | "help" | "--help" | "-h" | "doctor" | "reference" | "mcp" | "serve" { return true }
@@ -36,6 +36,9 @@ priv fn claim_update_check() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Cl
 
 priv fn maybe_offer_update(args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     if update_skip(args) || !claim_update_check() { return }
+    let self_path = std.sys.Process.self_path() ?? return
+    let prefix = installer_prefix(self_path) ?? return
+    if !(std.sys.Fs.exists("$prefix/.blood-browser-installer") ?? false) { return }
     // curl is a fixed, conventional installer dependency. Its timeout keeps
     // this optional check below the reference CLI's half-second budget.
     let curl = std.sys.which("curl", .BinaryOnly) ?? return
@@ -54,15 +57,21 @@ priv fn maybe_offer_update(args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.
     std.sys.Stdio.eprintln("\nUpdate available: v$VERSION → $tag. Update now? [Y/n]")
     let input = std.bytes.Bytes.new()
     while (std.sys.Stdio.read_in(mut input) ?? 0) > 0 {
-        if (input.to_str() ?? "").contains("\n") { break }
+        if (input.to_str() ?? "").ends_with("\n") { break }
     }
     let answer = input.to_str() ?? return
-    if !input.contains("\n") { return }
+    if !answer.ends_with("\n") { return }
     let answer = answer.trim().ascii_lower_str()
     if answer != "" && answer != "y" && answer != "yes" { return }
-    let self_path = std.sys.Process.self_path() ?? return
-    let prefix = installer_prefix(self_path) ?? { std.sys.Stdio.eprintln("Update available: install it with the official installer."); return }
-    std.sys.Stdio.eprintln("To update this installer-managed copy, run: curl -fsSL https://raw.githubusercontent.com/context-dot-dev/blood-browser/$tag/install.sh | sh -s -- install --version $tag --prefix $prefix")
+    let shell = std.sys.command("/bin/sh")
+    std.sys.arg(mut shell, "-c")
+    std.sys.arg(mut shell, "set -eu; d=$$(mktemp -d); trap 'rm -rf \"$$d\"' EXIT; curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 30 -o \"$$d/install.sh\" \"https://raw.githubusercontent.com/context-dot-dev/blood-browser/$$1/install.sh\"; /bin/sh \"$$d/install.sh\" install --version \"$$1\" --prefix \"$$2\"; test \"$(\"$$2/bin/blood-browser\" version)\" = \"blood-browser $$1\"")
+    std.sys.arg(mut shell, "update")
+    std.sys.arg(mut shell, tag)
+    std.sys.arg(mut shell, prefix)
+    let result = std.sys.Process.run_status(shell) ?? return
+    if result.status is .Code { code: 0 } { std.sys.Stdio.eprintln("Updated to $tag") }
+    else { std.sys.Stdio.eprintln("Update failed; nothing was changed.") }
 }
 
 priv fn parse_version_part(s: str) -> Option<u64> {
