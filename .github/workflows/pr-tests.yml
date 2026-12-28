@@ -28,7 +28,9 @@ jobs:
   integration:
     needs: jog-access
     if: ${{ !cancelled() }}
-    runs-on: ${{ (github.event_name == 'merge_group' || needs.jog-access.outputs.eligible == 'true') && 'jog-max-8vcpu' || 'ubuntu-24.04' }}
+    # Once the unit suite is sharded, the optimized portable build is the
+    # critical path. Use more cores on the existing trusted Jog route only.
+    runs-on: ${{ (github.event_name == 'merge_group' || needs.jog-access.outputs.eligible == 'true') && 'jog-max-16vcpu' || 'ubuntu-24.04' }}
     name: Build and integration tests
     timeout-minutes: 120
     steps:
@@ -56,10 +58,6 @@ jobs:
 
       - name: Build browser
         shell: bash
-        env:
-          # Use LLVM in process rather than spawning clang for every object.
-          # The glibc sysroot and clang linker wrapper below are still used.
-          BLOOD_DEV_CC: libllvm
         run: |
           set -euo pipefail
           export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
@@ -105,7 +103,7 @@ jobs:
       fail-fast: false
       matrix:
         # Keep test shard numbers consecutive, starting at 1.
-        lane: [check, inventory, '1', '2', '3', '4', '5', '6', '7', '8']
+        lane: [check, inventory, '1', '2', '3', '4', '5', '6', '7', '8', '9', '10']
     steps:
       - uses: actions/checkout@v7
         with:
@@ -134,8 +132,15 @@ jobs:
           shards=$((MATRIX_JOBS - 2)) # workspace check and inventory aren't shards
           case "$LANE" in
             check) blood check ;;
-            inventory) python3 packaging/ci/blood_test_shard.py --count "$shards" --inventory ;;
-            *) python3 packaging/ci/blood_test_shard.py --count "$shards" --shard "$LANE" ;;
+            inventory)
+              python3 -B packaging/ci/test/blood_test_shard_test.py
+              python3 packaging/ci/blood_test_shard.py --count "$shards" --inventory
+              ;;
+            *)
+              # Disposable stores avoid widening native batches to compile
+              # unselected siblings on runners that only execute one shard.
+              BLOOD_QUERY_V2_COLD=1 python3 packaging/ci/blood_test_shard.py --count "$shards" --shard "$LANE"
+              ;;
           esac
 
   required:
