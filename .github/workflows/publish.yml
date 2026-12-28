@@ -127,7 +127,7 @@ jobs:
         with:
           subject-path: |
             npm/*.tgz
-      - name: Fail closed: verify the keyless attestations
+      - name: "Fail closed: verify the keyless attestations"
         env:
           RELEASE_BUNDLE: ${{ steps.release_attestation.outputs.bundle-path }}
           NPM_BUNDLE: ${{ steps.npm_attestation.outputs.bundle-path }}
