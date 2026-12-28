@@ -6,7 +6,7 @@ namespace app
 priv const UPDATE_STATE: str = "update-check"
 priv const UPDATE_DAY_NS: u64 = 86_400_000_000_000
 
-priv fn update_skip(args: Vec<str>) -> bool needs { std.sys.Env } {
+priv fn update_skip(args: Vec<str>) -> bool needs { std.sys.Env, std.sys.Stdio } {
     if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { return true }
     if std.sys.Env.var("CI") != .None || std.sys.Env.var("BLOOD_BROWSER_NO_UPDATE_NOTIFIER") != .None { return true }
     let cmd = args.get(0) ?? "help"
@@ -26,15 +26,15 @@ priv fn claim_update_check() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Cl
     if home == "" { return false }
     let root = if std.os.target() is .Windows { "${home}/blood-browser" } else if std.sys.Env.var("XDG_CACHE_HOME") != .None { "${home}/blood-browser" } else { "${home}/.cache/blood-browser" }
     let path = std.path.join(root, UPDATE_STATE)
-    let now = std.sys.Clock.wall().ns
-    let old = std.num.parse_u64((std.sys.Fs.read_text(path) ?? "").trim()) ?? 0
+    let now = std.sys.Clock.wall().ns.to_u64()
+    let old = try { std.num.parse_u64((std.sys.Fs.read_text(path) ?? "").trim())? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
     if old > 0 && old <= now && now - old < UPDATE_DAY_NS { return false }
     let _ = try std.sys.Fs.make_dir_all(root)
     let _ = try std.sys.Fs.write_atomic(path, "$now\n")
     true
 }
 
-priv fn maybe_offer_update(args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
+priv fn maybe_offer_update(args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     if update_skip(args) || !claim_update_check() { return }
     // curl is a fixed, conventional installer dependency. Its timeout keeps
     // this optional check below the reference CLI's half-second budget.
@@ -48,38 +48,56 @@ priv fn maybe_offer_update(args: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.
     let out = std.sys.Process.run_status(cmd) ?? return
     if !(out.status is .Code { code: 0 }) || out.timed_out || out.stdout.len() > 1_000_000 { return }
     let release: std.json.Value = std.json.decode(out.stdout) ?? return
-    let tag = release.get("tag_name")?.as_str() ?? return
+    let tag = release.get_view("tag_name") ?? return
+    let tag = tag.as_str() ?? return
     if !stable_release(tag) || !newer_release(tag, VERSION) { return }
-    std.sys.Stdio.eprintln("\nUpdate available: v$VERSION → $tag. Update now? [Y/n] ") ?? return
+    std.sys.Stdio.eprintln("\nUpdate available: v$VERSION → $tag. Update now? [Y/n]")
     let input = std.bytes.Bytes.new()
     while (std.sys.Stdio.read_in(mut input) ?? 0) > 0 {
-        if input.contains("\n") { break }
+        if (input.to_str() ?? "").contains("\n") { break }
     }
-    let answer = (input.to_str() ?? "").trim().ascii_lower_str()
+    let answer = input.to_str() ?? return
+    if !input.contains("\n") { return }
+    let answer = answer.trim().ascii_lower_str()
     if answer != "" && answer != "y" && answer != "yes" { return }
-    let script = std.sys.command("/bin/sh")
-    std.sys.arg(mut script, "-c")
-    std.sys.arg(mut script, "curl -fsSL https://raw.githubusercontent.com/context-dot-dev/blood-browser/main/install.sh | sh")
-    let result = std.sys.Process.run_status(script) ?? return
-    if result.status is .Code { code: 0 } { std.sys.Stdio.eprintln("Updated to $tag") ?? () }
-    else { std.sys.Stdio.eprintln("Update failed. Run the installer again: curl -fsSL https://raw.githubusercontent.com/context-dot-dev/blood-browser/main/install.sh | sh") ?? () }
+    let self_path = std.sys.Process.self_path() ?? return
+    let prefix = installer_prefix(self_path) ?? { std.sys.Stdio.eprintln("Update available: install it with the official installer."); return }
+    std.sys.Stdio.eprintln("To update this installer-managed copy, run: curl -fsSL https://raw.githubusercontent.com/context-dot-dev/blood-browser/$tag/install.sh | sh -s -- install --version $tag --prefix $prefix")
+}
+
+priv fn parse_version_part(s: str) -> Option<u64> {
+    try { .Some(std.num.parse_u64(s)?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
 }
 
 priv fn stable_release(tag: str) -> bool {
-    let v = if tag.starts_with("v") { tag[1..] } else { tag }
-    let parts = v.split(".")
-    parts.len() == 3 && !v.contains("-") && !v.contains("+")
-        && std.num.parse_u64(parts[0]).is_some() && std.num.parse_u64(parts[1]).is_some() && std.num.parse_u64(parts[2]).is_some()
+    let text = if tag.starts_with("v") { tag[1..].clone() } else { tag.clone() }
+    let parts = text.split(".")
+    if parts.len() != 3 || text.contains("-") || text.contains("+") { return false }
+    parse_version_part(parts[0]).is_some() && parse_version_part(parts[1]).is_some() && parse_version_part(parts[2]).is_some()
 }
 
 priv fn newer_release(tag: str, current: str) -> bool {
-    let a = (if tag.starts_with("v") { tag[1..] } else { tag }).split(".")
-    let b = current.split(".")
+    let tag_text = if tag.starts_with("v") { tag[1..].clone() } else { tag.clone() }
+    let current_text = current.clone()
+    let a = tag_text.split(".")
+    let b = current_text.split(".")
     if a.len() != 3 || b.len() != 3 { return false }
     for i in 0..3 {
-        let x = std.num.parse_u64(a[i]) ?? return false
-        let y = std.num.parse_u64(b[i]) ?? return false
+        let x = parse_version_part(a[i]) ?? return false
+        let y = parse_version_part(b[i]) ?? return false
         if x != y { return x > y }
     }
     false
+}
+
+priv fn installer_prefix(path: str) -> Option<str> {
+    if !path.ends_with("/bin/blood-browser") { return .None }
+    let prefix = path[..path.len() - "/bin/blood-browser".len()].clone()
+    if prefix == "" { .None } else { .Some(prefix) }
+}
+
+test "0.x releases compare numerically" {
+    assert(stable_release("v0.1.2"))
+    assert(newer_release("v0.1.2", "0.1.1"))
+    assert(!stable_release("v0.x.2"))
 }
