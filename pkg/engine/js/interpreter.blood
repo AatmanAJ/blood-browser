@@ -42,9 +42,21 @@ priv fn immediate_primitive(mut rt: Runtime, tree: js.ast.Program) -> Value fail
         .Str => rt.str_wtf8(tree.str(item.a))
         _ => EMPTY
     }
-    // Parsing and materializing the result can cost time and heap.
+    // Match link_unit's syntax charge while parsing is still owned here.
+    // The parsed tree is about to be dropped, so count it for this poll
+    // without retaining it in metadata on either success or failure.
+    let syntax = syntax_bytes(tree)
+    rt.live_bytes += syntax
+    defer { rt.live_bytes -= std.num.min(rt.live_bytes, syntax) }
     rt.poll(true)?
     value
+}
+
+priv fn syntax_bytes(tree: view js.ast.Program) -> u64 {
+    384 + tree.nodes.len() * 24 + tree.source.len() + tree.extra.len()
+        + tree.lists.len() * 4 + tree.refs.len() * 20 + tree.nums.len() * 8
+        + tree.strs.len() * (if tree.is_module { 16u64 } else { 8u64 }) + tree.funcs.len() * 116 + tree.bindings.len() * 20
+        + tree.scopes.len() * 24 + tree.classes.len() * 44 + tree.members.len() * 16 + tree.spans.len() * 60
 }
 
 pub fn Runtime.eval_program(mut rt: Runtime, move tree: js.ast.Program, name: str, reusable: bool = false) -> Value fails { Throw } {
@@ -100,10 +112,7 @@ priv fn link_unit(mut rt: Runtime, move tree: js.ast.Program, name0: str) -> u32
             kind: f.kind, generator: f.is_generator, async_fn: f.is_async
         })
     }
-    charge_syntax(mut rt, 384 + tree.nodes.len() * 24 + tree.source.len() + tree.extra.len()
-        + tree.lists.len() * 4 + tree.refs.len() * 20 + tree.nums.len() * 8
-        + tree.strs.len() * (if tree.is_module { 16u64 } else { 8u64 }) + tree.funcs.len() * 116 + tree.bindings.len() * 20
-        + tree.scopes.len() * 24 + tree.classes.len() * 44 + tree.members.len() * 16 + tree.spans.len() * 60)
+    charge_syntax(mut rt, syntax_bytes(tree))
     let row = rt.origin_row
     let column = rt.origin_column
     rt.origin_row = 0

@@ -400,3 +400,19 @@ test "direct eval of immediate primitives keeps observable scripts" {
     assert rt.eval_script("function local(x){'use strict';return eval('()=>x')}local(7)()", "capture")? == Value.int(7)
     assert rt.eval_script("1/eval('-0')===-Infinity", "negative-zero")? == TRUE
 }
+
+test "direct eval counts the parsed source even for a small primitive result" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let env = rt.realms[rt.realm].lexical
+    let receiver = rt.global()
+    let padding = std.text.repeat(" ", 262144)
+    let source = "1$padding"
+    assert source.len() == 262145
+    // Supply the bytes to the direct eval parser, not to an enclosing script
+    // whose own compilation could exhaust the budget before reaching eval.
+    rt.set_heap_limit(rt.live_bytes + rt.debt + 65536)
+    assert evaluate_string(mut rt, "1", env, receiver, js.parse.Options { direct:true })? == Value.int(1)
+    let result = try evaluate_string(mut rt, source, env, receiver, js.parse.Options { direct:true })
+    assert result.is_err() && rt.terminated
+}
