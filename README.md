@@ -108,7 +108,12 @@ batch is ready, or keep the default.
 | Save a PDF | `blood-browser pdf example.com -o page.pdf` |
 | Start a server for your scripts | `blood-browser serve` |
 
-`blood-browser --help` lists everything.
+`blood-browser --help` lists the command-line options.
+
+For trusted local workloads on Linux x86-64, try the [experimental JS
+JIT](docs/JS-JIT.md) with `BLOOD_JS_JIT=1` on a single-page CLI run or the
+CDP browser process. It is off by default. Use `BLOOD_JS_JIT=trace` on the
+CLI to see whether generated code actually ran.
 
 ## Use it with your tools
 
