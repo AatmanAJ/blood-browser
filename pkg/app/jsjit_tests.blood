@@ -38,6 +38,19 @@ test "loop tier reloads captures across collection and respects stop and deadlin
                 page.set_deadline(std.perf.now_ns() + 10000000)
                 assert (try page.eval_script("a(2147483647)", "timeout")).is_err()
                 assert page.terminated
+                page.set_deadline(0)
+                let _ = page.eval_script("""
+                    function offset(x){
+                        let t=0; for(let j=0;j<21;j++)t+=j+x; return t
+                    }
+                    function repeated(n) {
+                        let s=0; for(let i=0;i<n;i++)s^=offset(i&127);return s
+                    }
+                    repeated(1024)
+                    """, "warm-nested")?
+                page.set_deadline(std.perf.now_ns() + 10000000)
+                assert (try page.eval_script("repeated(2147483647)", "nested-timeout")).is_err()
+                assert page.terminated
             }
         }
     }

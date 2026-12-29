@@ -98,7 +98,18 @@ or general improvements to built-ins.
   packet can publish partial writes. The stack and environment stay rooted;
   the new tiers stay out of GC stress execution. After promotion, exact
   integer/fixed-point sums can reduce a range or dense list locally, avoiding
-  a round trip. Non-exact arithmetic isn't reassociated.
+  a round trip. Non-exact arithmetic isn't reassociated. Fixed, unshared
+  integer typed-array reads recheck detachment and bounds.
+* In a hot loop calling a unary numeric function, the compiler can also
+  move invariant work out of repeated calls. It validates the complete
+  initializer, an exact additive reduction with a parameter-independent
+  trip count, and the return. For that restricted expression tree it
+  derives a constant and a linear coefficient. They are used only within
+  one synchronous request. The worker runs the **outer** loop, while
+  `folded` includes the eliminated inner turns. There is no result cache
+  between calls or across mutations. Workloads which store every return
+  or run arbitrary callbacks do not benefit from this outer optimization.
+  A batch cost divided by its count isn't the latency of an isolated call.
 
 A small emitter instead of a general compiler such as Cranelift keeps the
 build within the existing toolchain and the input language narrow. The
@@ -111,6 +122,7 @@ are still faster in Chromium.
 ```sh
 tests/jsjit/check.sh
 node tests/jsjit/execution.mjs "$BROWSER" --require-native
+node tests/jsjit/affine.mjs "$BROWSER" --require-native
 python3 -B tests/jsjit/assignments.py "$BROWSER" --require-native
 npm ci --prefix tests/cdp
 node tests/jsjit/checkpoint.mjs "$BROWSER"
@@ -119,7 +131,7 @@ node tests/jsjit/pages.mjs "$BROWSER" --require-native
 taskset -c 0-3 node bench/js/jit.mjs "$BEFORE" "$BROWSER" "$FULL_CHROME" 8
 ```
 
-The first three commands also run in Linux integration CI. Use
+The first four commands also run in Linux integration CI. Use
 `--expect-fallback` instead of `--require-native` on unsupported Linux
 hosts, and omit the native checkpoint test there. The benchmark requires
 a supported host and runs with the setting absent for the automatic arm. The benchmark checks the result
