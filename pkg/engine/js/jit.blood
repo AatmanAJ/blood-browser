@@ -36,6 +36,8 @@ priv struct Kernel {
     inputs: [u32; 8] = [0; 8]
     count: u32 = 0
     array: u32 = NIL
+    destination: u32 = NIL
+    shift: u32 = NIL
     field: u32 = NIL
     child: u32 = NIL
     dynamic: u32 = NIL
@@ -259,6 +261,13 @@ priv fn plan_loop(mut b: Builder, u: Unit, step: u32, start: u32, end: u32, scra
         limit = CAPTURE | (((w >> 16) & 255) << 16) | (w >> 24)
     } else if limit < 5 || limit >= RHS_CONST || (limit < 128 && limit >= scratch) { return }
     let last = b.code[b.code.len()-1]
+    if !dec && rel == 16 && length_site == NIL && limit != r && (last&255 is SETINDEX | PUT) {
+        let transfer = Kernel { counter:r, limit }
+        if lower_transfer(b.code[(end+2).to_u64()..], mut transfer, scratch, b.site_base) {
+            enter_body(mut b, end+2, transfer)
+        }
+        return
+    }
     let acc = (last >> 8) & 255
     if acc < 5 || acc >= scratch || acc == r || acc == limit || r == limit { return }
     let k = Kernel { counter:r, acc, limit, length_site, descending:dec, inclusive:rel == 17 || rel == 19 }
@@ -274,10 +283,13 @@ priv fn plan_loop(mut b: Builder, u: Unit, step: u32, start: u32, end: u32, scra
         k.xor_input = k.ops[0] >> 16
         k.sum = true
     }
+    enter_body(mut b, end+2, k)
+}
+
+priv fn enter_body(mut b: Builder, at: u32, k: Kernel) {
     // No internal branches, handlers, labels or suspension points in
     // this straight-line region. All jumps target the condition or
     // body entry. Keep the original calls' source positions on exits.
-    let at = end+2
     let body = b.code[at.to_u64()..].to_vec()
     b.code.truncate(at.to_u64())
     let j = b.call_positions.len()
@@ -287,7 +299,7 @@ priv fn plan_loop(mut b: Builder, u: Unit, step: u32, start: u32, end: u32, scra
         if p.0 <= b.origin+at { break }
         b.call_positions[j] = (p.0+4, p.1)
     }
-    b.emit(NATIVE_LOOP, r, b.kernel_base - 1 + b.kernels.len().to_u32(), body.len().to_u32())
+    b.emit(NATIVE_LOOP, k.counter, b.kernel_base - 1 + b.kernels.len().to_u32(), body.len().to_u32())
     b.code.append_move(move body)
     b.kernels.push(k)
 }
@@ -414,6 +426,7 @@ priv fn snapshot(mut rt: Runtime, array: Value, first: u32, n: u32, k: Kernel) -
 priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) -> bool fails { Throw } {
     if rt.fuel <= 0 || rt.terminated || rt.full_due || rt.gc_due || rt.gc_stress || rt.out_of_memory || rt.host.jit.is_none() { return false }
     let k = rt.kernels[id]
+    if k.destination != NIL { return transfer_chunk(mut rt, frame, k) }
     if k.dynamic != NIL && !resolve_key(rt, frame, mut k) { rt.kernels[id].heat = 128; return false }
     if k.calls != 0 && !k.factor && !k.closure {
         let f = kernel_input(rt, frame, k.inputs[k.callee-3])
@@ -1046,4 +1059,106 @@ priv fn advance_values(mut rt: Runtime, frame: Frame, id: u32, iterator: u32, tm
     rt.stack[frame.base+k.counter] = last
     rt.stack[frame.base+k.acc] = result
     rt.host.jit_stats.folded += n.to_u64()
+}
+
+/// Checked, existing-slot stores only. Symbolic values: 1 = induction
+/// variable, 3..10 = guarded inputs, 35..42 = their indexed elements,
+/// 64 = the unique transformed value. No unrelated reads, assignments
+/// to live registers, hidden calls or branches in the accepted body.
+priv fn lower_transfer(code:[u32], mut k: Kernel, scratch:u32, sites:u32) -> bool {
+    let regs:[u32;128] = [NIL;128]
+    regs[k.counter] = 1
+    let loads = 0u32
+    for i in 0..code.len() {
+        let w = code[i]
+        let op = w&255
+        let a = (w>>8)&255
+        let b = (w>>16)&255
+        let c = w>>24
+        if a >= 128 || a < scratch { return false }
+        if op == SCOPED {
+            regs[a] = k.input(CAPTURE | (b<<16) | c)
+            if regs[a] == NIL { return false }
+            continue
+        }
+        if b >= 128 { return false }
+        if regs[b] == NIL && b >= 5 && b < scratch { regs[b] = k.input(b) }
+        let x = regs[b]
+        if x == NIL { return false }
+        if op == MOV { regs[a] = x; continue }
+        if op == INDEX {
+            if x < 3 || x > 10 || c >= 128 || regs[c] != 1 { return false }
+            loads += 1
+            regs[a] = x+32
+        } else if op == BIN {
+            if k.array != NIL || x < 35 || x > 42 { return false }
+            if c >= 5 && c < scratch && regs[c] == NIL { regs[c] = k.input(c) }
+            let y = if c >= 128 { c } else { regs[c] }
+            if y == NIL || y < 3 || y > 10 && y < 128 { return false }
+            k.array = x-32
+            k.shift = y
+            regs[a] = 64
+        } else if i+1 == code.len() && regs[a] == 64 {
+            if op == SETINDEX && x >= 3 && x <= 10 && loads == 1 && c < 128 && regs[c] == 1 {
+                k.destination = x
+            } else if op == PUT && x >= 35 && x <= 42 && loads == 2 {
+                k.destination = x-32
+                k.field = sites+c
+            } else { return false }
+        } else { return false }
+    }
+    k.destination != NIL && k.array != k.destination && k.shift != k.destination && k.shift != k.array
+}
+
+/// Speculate no farther than the next original latch poll. Check every
+/// read, int32 result and destination *before* writing the first value.
+@inline(never)
+priv fn transfer_chunk(mut rt: Runtime, frame: Frame, k: Kernel) -> bool {
+    let start = rt.stack[frame.base+k.counter]
+    let end = kernel_input(rt,frame,k.limit)
+    if !start.is_int() || start.as_int() < 0 || !end.is_int() || end.as_int() <= start.as_int() { return false }
+    let first = start.ix()
+    let n = std.num.min(256u32,std.num.min(end.ix()-first,rt.fuel.to_u32()))
+    if n < 4 { return false }
+    let source = UNDEFINED
+    let dest = UNDEFINED
+    let shift = if k.shift >= 128 { (k.shift-128).to_i32() } else { 0i32 }
+    for i in 0u32..k.count {
+        let x = kernel_input(rt,frame,k.inputs[i])
+        if i+3 == k.array { source = x }
+        else if i+3 == k.destination { dest = x }
+        else if !x.is_int() { return false }
+        else if i+3 == k.shift { shift = x.as_int() }
+    }
+    if rt.class_of(source) != CLASS_ARRAY || rt.class_of(dest) != CLASS_ARRAY { return false }
+    let from = rt.elems(source.ix())
+    let to = rt.elems(dest.ix())
+    if first+n > rt.list_cap(from) || first+n > rt.list_cap(to) ||
+        first+n > rt.array_len(source.ix()) || first+n > rt.array_len(dest.ix()) { return false }
+    let offset = from.to_u64()+first.to_u64()+1
+    let target = to.to_u64()+first.to_u64()+1
+    let data:[u64;256] = [0;256]
+    if !shift_elements(rt.heap[offset..offset+n.to_u64()], mut data[..], shift) { return false }
+    if k.field == NIL {
+        if rt.heap[dest.ix()] & HF_FROZEN_ELEMS != 0 ||
+            sum_words(rt.heap[target..target+n.to_u64()]) == std.i64.MAX { return false }
+        std.buf.copy_from_slice<u64>(mut rt.heap.items, target, data, 0, n.to_u64())
+    } else {
+        // Only the primary writable data-property hit of PUT.
+        let slots:[u32;256] = [0;256]
+        let off = rt.sites[k.field].inline_offset
+        if off == 0 { return false }
+        for i in 0u32..n {
+            let item = rt.list_get(to, first+i)
+            if rt.class_of(item) != CLASS_OBJECT || rt.heap[item.ix()] & (HF_LAZY|HF_WATCHED) != 0 ||
+                rt.shape_of(item.ix()) != rt.sites[k.field].shapes[0] { return false }
+            slots[i] = item.ix()+off
+            if !rt.val(slots[i]).is_int() { return false }
+        }
+        for i in 0u32..n { rt.heap[slots[i]] = data[i] }
+    }
+    rt.stack[frame.base+k.counter] = Value.int((first+n-1).to_i32())
+    rt.fuel -= (n-1).to_i32()
+    rt.host.jit_stats.folded += n.to_u64()
+    true
 }
