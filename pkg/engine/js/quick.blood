@@ -30,6 +30,9 @@ priv const Q_SET_HAS: u8 = 22
 priv const Q_MAP_SET: u8 = 23
 priv const Q_MAP_GET: u8 = 24
 priv const Q_MAP_HAS: u8 = 25
+priv const Q_PROJECT: u8 = 26
+priv const Q_FILTER: u8 = 27
+priv const Q_ARRAY_SPECIES: u8 = 28
 
 /// `rt.quick` has a place for the first 128 functions of the first 32 modules.
 priv const QUICK_SIZE: u64 = 4096
@@ -64,6 +67,13 @@ priv fn find_quick(mut rt: Runtime) {
         note_quick(mut rt, f, item.2)
     }
     note_quick(mut rt, rt.proto(F_FUNCTION_CALL), Q_CALL)
+    let project = rt.get(rt.proto(P_ARRAY), rt.key("map")) ?? UNDEFINED
+    let filter = rt.get(rt.proto(P_ARRAY), rt.key("filter")) ?? UNDEFINED
+    note_quick(mut rt, project, Q_PROJECT)
+    note_quick(mut rt, filter, Q_FILTER)
+    if (try rt.get_own(rt.proto(F_ARRAY).ix(), js.sym.AT_SPECIES)) is .Ok(.Some(d)) {
+        note_quick(mut rt, d.get, Q_ARRAY_SPECIES)
+    }
     let test_instance = rt.get(rt.proto(P_FUNCTION), js.sym.AT_HAS_INSTANCE) ?? UNDEFINED
     note_quick(mut rt, test_instance, Q_HAS_INSTANCE)
     let bytes = rt.get(rt.global(), rt.key("Uint8Array")) ?? UNDEFINED

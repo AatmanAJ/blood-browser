@@ -945,7 +945,22 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                 } else if kind == CLASS_NATIVE {
                     if op != NEW {
                         let q = quick_number(rt, f)
-                        if q != 0 {
+                        if op == CALL && c == 1 && (q == Q_PROJECT || q == Q_FILTER) &&
+                            rt.funcs[frame.func].reduction != 0 {
+                            let sum = projected_total(rt, frame, pc, dst, base+b, q == Q_FILTER)
+                            if sum.target != 0 {
+                                let src = rt.stack[base+b+1]
+                                let size = rt.array_len(src.ix())
+                                pay_projection(mut rt, src, size)?
+                                if sum.items != 0 { pay_backedges(mut rt, sum.items)? }
+                                rt.host.jit_stats.elided += 1
+                                rt.host.jit_stats.folded += size.to_u64()+sum.items.to_u64()
+                                rt.stack[sum.dst] = Value.num(sum.value.to_f64())
+                                rt.ret = UNDEFINED
+                                pc = sum.target
+                                continue
+                            }
+                        } else if q != 0 {
                             let v = if q >= Q_LOWER && q <= Q_STARTS { quick_string(mut rt, q, base + b, c)? }
                                 else if q >= Q_SET_ADD && q <= Q_MAP_HAS { quick_table(mut rt, q, base + b, c)? }
                                 else { quick_native(mut rt, q, base + b, c) }
