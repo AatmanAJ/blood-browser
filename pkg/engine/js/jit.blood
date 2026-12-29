@@ -59,7 +59,10 @@ priv fn Kernel.input(mut k: Kernel, source: u32) -> u32 {
 /// here. Only the final instruction writes a live register.
 priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) -> bool {
     let regs: [u32; 128] = [NIL; 128]
-    if k.callback == 0 {
+    if k.callback == 4 {
+        regs[k.acc] = 0
+        regs[k.counter] = RAW_ELEMENT
+    } else if k.callback == 0 {
         regs[k.acc] = 0
         regs[k.counter] = 1
     } else {
@@ -979,4 +982,68 @@ priv fn map_integers(k: Kernel, items: [u64], mut packet: [u64]) -> bool {
         packet[jsjit.LANES.to_u64()+i] = Value.int(v[k.length+10]).bits
     }
     true
+}
+
+/// Match NEXT and its normal close guard, a single local binding and
+/// an exact sum. At this point no iterator-close handler is live.
+priv fn plan_iteration(mut b: Builder, start: u32, end: u32, close: u32, it: u32, tmp: u32) {
+    if b.kernel_base+b.kernels.len().to_u32() > 1024 || tmp >= 128 || it >= 128 ||
+        end == NIL || close == NIL || end != start-b.origin+3 || close != end+4 ||
+        b.code[end-3] != (NEXT | (tmp<<8) | (it<<16)) ||
+        b.code[end-2] != (JEMPTY | 128) || b.code[end-1] != tmp || b.code[close-2] != (FINALLY | 128) { return }
+    let last = b.code.len()-1
+    if b.code[last] != END_TRY || last <= close+3 || last-close.to_u64() > 48 { return }
+    let binding = b.code[close+2]
+    let r = (binding>>8)&255
+    let acc = (b.code[last-1]>>8)&255
+    if binding != (MOV | (r<<8) | (tmp<<16)) || r < 5 || r >= tmp || acc < 5 || acc >= tmp || acc == r { return }
+    let k = Kernel { callback:4, counter:r, acc }
+    if !lower_loop(b.code[(close+3).to_u64()..last], mut k, tmp, b.site_base) || !additive(k) { return }
+    b.emit(NATIVE_ITER, it, b.kernel_base-1+b.kernels.len().to_u32(), tmp)
+    b.kernels.push(k)
+}
+
+/// Use only the same intrinsic next and values iterator as NEXT. Never
+/// cross a poll: leave the original latch, exhaustion and every failed
+/// lookup or conversion to the interpreter. An escaped iterator and a
+/// user-visible var binding both see the last processed element.
+@inline(never)
+priv fn advance_values(mut rt: Runtime, frame: Frame, id: u32, iterator: u32, tmp: u32) {
+    if rt.fuel < 8 || rt.gc_due || rt.full_due || rt.gc_stress || rt.terminated ||
+        rt.out_of_memory || rt.host.jit.is_none() { return }
+    let state = rt.stack[frame.base+iterator]
+    if !state.is_object() || rt.hidden(state,3) != FALSE || rt.hidden(state,2) != rt.proto(F_ARRAY_ITERATOR_NEXT) {
+        rt.kernels[id].heat = 128
+        return
+    }
+    let it = rt.hidden(state,1)
+    if !rt.is_state(it, STATE_ARRAY_ITERATOR) || rt.hidden(it,3).bits != 3 { return }
+    let array = rt.hidden(it,1)
+    let index = rt.hidden(it,2)
+    if rt.class_of(array) != CLASS_ARRAY || !index.is_int() { rt.kernels[id].heat = 128; return }
+    let i = index.ix()
+    let list = rt.elems(array.ix())
+    let limit = std.num.min(rt.list_cap(list),rt.array_len(array.ix()))
+    if i >= limit || limit-i < 6 { return }
+    let n = std.num.min(limit-i,rt.fuel.to_u32()-1)
+    let at = list.to_u64()+1+i.to_u64()
+    let k = rt.kernels[id]
+    let acc = rt.stack[frame.base+k.acc]
+    if !acc.is_int() { rt.kernels[id].heat = 128; return }
+    let sums:[i64;11] = [0;11]
+    for j in 0u32..k.count {
+        let v = kernel_input(rt,frame,k.inputs[j])
+        if !v.is_int() { rt.kernels[id].heat = 128; return }
+        sums[3+j] = v.as_int().to_i64()*n.to_i64()
+    }
+    sums[2] = sum_words(rt.heap[at..at+n.to_u64()])
+    if sums[2] == std.i64.MAX { rt.kernels[id].heat = 128; return }
+    let result = total_sum(k,sums,n.to_i64(),acc.as_int().to_i64())
+    let last = rt.list_get(list,i+n-1)
+    rt.fuel -= n.to_i32()
+    rt.set_hidden(it,2,Value.uint((i+n).to_u64()))
+    rt.stack[frame.base+tmp] = last
+    rt.stack[frame.base+k.counter] = last
+    rt.stack[frame.base+k.acc] = result
+    rt.host.jit_stats.folded += n.to_u64()
 }

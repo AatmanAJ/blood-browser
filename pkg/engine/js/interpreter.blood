@@ -538,6 +538,11 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                 if rt.stack[dst].is_nullish() { rt.frames[fi].pc = pc; fail rt.type_error("Cannot destructure null or undefined") }
             }
             RARE => {
+                if (ins >> 8) & 255 == NATIVE_ITER {
+                    if rt.kernels[b].heat == 0 { advance_values(mut rt, frame, b, a, c) }
+                    else { rt.kernels[b].heat -= 1 }
+                    continue
+                }
                 if (ins >> 8) & 255 == NATIVE_LOOP {
                     let heat = rt.kernels[b].heat
                     if heat == 0 {
