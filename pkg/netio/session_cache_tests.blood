@@ -11,9 +11,11 @@ test "session transfer preserves binary content and variants but is bounded" {
         assert !saved.is_empty() && saved.len() <= SESSION_LIMIT
         let restored = Cache.new(4_000_000, "")
         restore_http(mut restored, std.text.from_utf8(saved)?)
-        assert restored.entries.len() == 1 && restored.entries[0].bytes == [0, 127, 255]
-        assert !matches_vary(restored.entries[0].meta, [])
-        assert restored.entries[0].meta.until == 12345
+        assert restored.count == 1 && restored.head != NONE
+        let .Some(entry) = restored.slots[restored.head.to_u64()].keep else { assert false; return }
+        assert entry.bytes == [0, 127, 255]
+        assert !matches_vary(entry.meta, [])
+        assert entry.meta.until == 12345
     }
 }
 
@@ -32,4 +34,29 @@ test "debugger fulfillment retains only exposed script headers" {
     h.headers.push(Header { name: "access-control-allow-credentials", value: "true" })
     assert inspector_filter(r, mut h)
     assert h.headers.len() == 1 && h.headers[0].name == "content-type"
+}
+
+test "HTTP cache URL index evicts oldest entries and keeps NVS slots consistent" {
+    provide { std.sys.Host } {
+        let c = Cache.new(1000, "")
+        let base = Metadata { url: "https://example.test/1?a=1", reason: "OK", headers: [Header { name: "no-vary-search", value: "params" }], vary: [], until: 99999, disk: false }
+        restore_entry(mut c, CacheKeep { meta: base.clone(), bytes: Vec.filled(100, 1u8) })
+        assert c.count == 1 && c.nvs_slots.len() == 1 && c.by_url.len() == 1
+        let second = Metadata { url: "https://example.test/2", headers: [], ..base.clone() }
+        restore_entry(mut c, CacheKeep { meta: second.clone(), bytes: Vec.filled(100, 2u8) })
+        assert c.count == 2 && c.nvs_slots.len() == 1 && c.by_url.len() == 2
+        // Saving a third entry forces eviction of the oldest (/1) and cleans up its NVS + URL index entries.
+        let third = Metadata { url: "https://example.test/3", headers: [], ..base }
+        restore_entry(mut c, CacheKeep { meta: third, bytes: Vec.filled(100, 3u8) })
+        assert c.count == 2 && c.nvs_slots.is_empty() && c.by_url.len() == 2
+        assert c.by_url.get_view("https://example.test/1?a=1").is_none()
+        assert c.by_url.get_view("https://example.test/2").is_some()
+        assert c.by_url.get_view("https://example.test/3").is_some()
+        // Updating /2 replaces it and moves it to the tail so /3 becomes oldest.
+        restore_entry(mut c, CacheKeep { meta: second, bytes: Vec.filled(100, 4u8) })
+        assert c.count == 2 && c.head != NONE && c.tail != NONE
+        let .Some(oldest) = c.slots[c.head.to_u64()].keep else { assert false; return }
+        let .Some(newest) = c.slots[c.tail.to_u64()].keep else { assert false; return }
+        assert oldest.meta.url == "https://example.test/3" && newest.meta.url == "https://example.test/2"
+    }
 }
