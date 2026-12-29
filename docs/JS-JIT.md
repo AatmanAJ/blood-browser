@@ -114,6 +114,7 @@ node tests/jsjit/execution.mjs "$BROWSER" --require-native
 python3 -B tests/jsjit/assignments.py "$BROWSER" --require-native
 npm ci --prefix tests/cdp
 node tests/jsjit/checkpoint.mjs "$BROWSER"
+node tests/jsjit/history.mjs "$BROWSER"
 node tests/jsjit/pages.mjs "$BROWSER" --require-native
 taskset -c 0-3 node bench/js/jit.mjs "$BEFORE" "$BROWSER" "$FULL_CHROME" 8
 ```
