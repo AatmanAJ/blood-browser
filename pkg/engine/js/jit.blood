@@ -1,7 +1,7 @@
 /// Small numeric loop tier. Matching the *whole* condition and body is
 /// important: no calls, stores, hidden controls or unchecked skipped reads.
 /// The normal step and condition always follow NATIVE_LOOP. It can skip
-/// pairs of (step, successful test, body) only within the current fuel.
+/// pairs of (step, successful test, body) after accounting for all fuel.
 namespace js
 
 priv const CAPTURE: u32 = 0x8000_0000
@@ -171,7 +171,7 @@ priv fn snapshot(mut rt: Runtime, array: Value, first: u32, n: u32, k: Kernel) -
 
 @inline(never)
 priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) fails { Throw } {
-    if rt.fuel <= 16 || rt.terminated || rt.gc_due || rt.gc_stress || rt.out_of_memory || rt.host.jit.is_none() { return }
+    if rt.fuel <= 0 || rt.terminated || rt.full_due || rt.gc_due || rt.gc_stress || rt.out_of_memory || rt.host.jit.is_none() { return }
     let k = rt.kernels[id]
     let index = rt.stack[frame.base+k.counter]
     let bound = kernel_input(rt, frame, k.limit)
@@ -180,10 +180,10 @@ priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) fails { Throw } {
     let left = index.as_int().to_i64()
     let right = bound.as_int().to_i64()
     let distance = (if k.descending { left-right } else { right-left }) - (if k.inclusive { 0 } else { 1 })
-    if distance < 16 { rt.kernels[id].heat = 16; return }
-    let n = std.num.min(distance, rt.fuel.to_i64()-1).to_u32()
+    if distance < 64 { rt.kernels[id].heat = 64; return }
+    let n = std.num.min(distance, jsjit.BATCH.to_i64()).to_u32()
     let step: i32 = if k.descending { -1 } else { 1 }
-    if rt.live_bytes + rt.debt + 8192 > rt.heap_limit { return }
+    if rt.live_bytes + rt.debt + jsjit.WORDS.to_u64()*8 + 4096 > rt.heap_limit { return }
     if rt.packet.is_empty() {
         rt.packet = Vec.filled(jsjit.WORDS.to_u64(), 0)
         charge_metadata(mut rt, jsjit.WORDS.to_u64()*8)
@@ -201,16 +201,32 @@ priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) fails { Throw } {
     }
     let .Some(port) = rt.host.jit else { return }
     let fresh = !k.ticket.ready(port)
-    let ok = jsjit.execute(port, mut k.ticket, k.ops[..k.length.to_u64()], if k.descending { 1 } else { 0 }, mut rt.packet, n)
+    let started = if fresh { std.perf.now_ns() } else { 0 }
+    let ok = jsjit.execute(port, mut k.ticket, k.ops[..k.length.to_u64()], if k.descending { 1 } else { 0 }, mut rt.packet, n, rt.deadline_ns)
     rt.kernels[id].ticket = k.ticket
     if fresh {
-        if !k.ticket.ready(port) { rt.kernels[id].heat = NIL; return }
+        if !k.ticket.ready(port) { rt.host.jit_stats.refused += 1; rt.kernels[id].heat = NIL; return }
+        rt.host.jit_stats.pages += 1
+        rt.host.jit_stats.build_ns += std.perf.now_ns() - started
         charge_metadata(mut rt, 4096)
         rt.poll(true)?
-        if rt.fuel <= n.to_i32() { return }
+        if rt.fuel <= 0 { return }
     }
-    if !ok { rt.kernels[id].heat = 128; return }
+    rt.host.jit_stats.batches += 1
+    if !ok { rt.host.jit_stats.exits += 1; rt.kernels[id].heat = 128; return }
+    // Commit barrier. Charge every skipped backedge, including all
+    // normal safepoints and polls. The speculative data are integers,
+    // never roots; live input arrays stay in their frame/environment.
+    let rest = n.to_i32()
+    while rest >= rt.fuel {
+        rest -= rt.fuel
+        rt.fuel = 0
+        rt.safepoint()
+        rt.poll()?
+        rt.refuel()
+    }
+    rt.fuel -= rest
+    rt.host.jit_stats.iterations += n.to_u64()
     rt.stack[frame.base+k.acc] = Value.int(rt.packet[0].to_i32())
     rt.stack[frame.base+k.counter] = Value.int(index.as_int() + step*n.to_i32())
-    rt.fuel -= n.to_i32()
 }

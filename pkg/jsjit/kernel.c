@@ -10,7 +10,7 @@
 #include <string.h>
 #include <unistd.h>
 
-enum { PAGE = 4096, MAX_OPS = 20, FIRST = 11, LANES = 256, HEADER = 32 };
+enum { PAGE = 4096, MAX_OPS = 20, FIRST = 11, LANES = 4096, HEADER = 32 };
 typedef struct {
     uint8_t bytes[PAGE];
     size_t len;
@@ -95,13 +95,11 @@ void *bb_kernel_build(const uint32_t *ops, size_t count, uint32_t mode) {
         }
     }
     Assembler a = {0};
-    // SysV AMD64: rdi packet, esi trip count. Only caller-saved
+    // SysV AMD64: rdi packet, rsi lane base, edx trip count. Only caller-saved
     // registers. edx is a private countdown, not a JS register.
     byte(&a, 0xf3); byte(&a, 0x0f); byte(&a, 0x1e); byte(&a, 0xfa); // endbr64
-    byte(&a, 0x89); byte(&a, 0xf2); // mov edx, esi
     byte(&a, 0x44); byte(&a, 0x8b); byte(&a, 0x07); // mov r8d,[rdi]
     byte(&a, 0x8b); byte(&a, 0x4f); byte(&a, 8); // mov ecx,[rdi+8]
-    byte(&a, 0x48); byte(&a, 0x8d); byte(&a, 0xb7); word(&a, HEADER * 8); // lea rsi, lanes
     size_t body = a.len;
     if (lane) {
         byte(&a, 0x81); byte(&a, 0x7e); byte(&a, 4); word(&a, 0xfff90000u);
@@ -143,15 +141,15 @@ void *bb_kernel_build(const uint32_t *ops, size_t count, uint32_t mode) {
     return p;
 }
 
-int32_t bb_kernel_run(void *p, uint64_t *data, size_t size, uint32_t n) {
-    if (!p || !data || size != HEADER + LANES || !n || n > LANES) return 0;
-    return ((int32_t (*)(uint64_t *, uint32_t))p)(data, n);
+int32_t bb_kernel_run(void *p, uint64_t *data, size_t size, uint32_t n, uint32_t offset) {
+    if (!p || !data || size != HEADER + LANES || !n || n > 256 || offset > LANES - n) return 0;
+    return ((int32_t (*)(uint64_t *, uint64_t *, uint32_t))p)(data, data + HEADER + offset, n);
 }
 
 void bb_kernel_free(void *p) { if (p) munmap(p, PAGE); }
 #else
 int32_t bb_kernel_supported(void) { return 0; }
 void *bb_kernel_build(const uint32_t *ops, size_t count, uint32_t mode) { return NULL; }
-int32_t bb_kernel_run(void *p, uint64_t *data, size_t size, uint32_t n) { return 0; }
+int32_t bb_kernel_run(void *p, uint64_t *data, size_t size, uint32_t n, uint32_t offset) { return 0; }
 void bb_kernel_free(void *p) { }
 #endif

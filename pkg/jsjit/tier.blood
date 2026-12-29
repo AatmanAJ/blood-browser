@@ -6,13 +6,14 @@ namespace jsjit
 pub shareable extern service Native {
     fn supported() -> i32 = "bb_kernel_supported";
     fn build(ops: [u32], mode: u32) -> std.ffi.Ptr<u8> = "bb_kernel_build";
-    fn run(code: std.ffi.Ptr<u8>, mut data: [u64], n: u32) -> i32 = "bb_kernel_run";
+    fn run(code: std.ffi.Ptr<u8>, mut data: [u64], n: u32, offset: u32) -> i32 = "bb_kernel_run";
     fn release(code: std.ffi.Ptr<u8>) = "bb_kernel_free";
 }
 
 pub const MAX_PAGES: u32 = 64
 pub const LANES: u32 = 32
-pub const WORDS: u32 = 288
+pub const BATCH: u32 = 4096
+pub const WORDS: u32 = LANES + BATCH
 
 @derive(Copy)
 pub struct Stats {
@@ -24,9 +25,9 @@ pub struct Stats {
     pub build_ns: u64 = 0
 }
 
-priv struct Packet {
-    ops: Vec<u32>, mode: u32, slot: u32
-    data: Vec<u64>, n: u32, ok: bool = false
+pub struct Packet {
+    priv ops: Vec<u32>, priv mode: u32, priv slot: u32
+    priv data: Vec<u64>, priv n: u32, priv deadline: u64, priv ok: bool = false
 }
 
 pub linear struct Port {
@@ -45,20 +46,25 @@ pub fn enabled() -> bool needs { Native, std.tasks.Tasks } {
     Native.supported() == 1 && std.tasks.Tasks.width() >= 2
 }
 
-/// Scoped like the WebGL pool. No native state survives the join.
-pub fn with_worker<R>(body: (move Port) -> R) -> (R, Stats) needs { Native, std.tasks.Tasks } {
+/// Keep the two worker endpoints separate for Blood's fork captures.
+pub fn open() -> (std.sync.Channel<Packet>, std.sync.Sink<Packet>, Port) {
     let jobs: std.sync.Channel<Packet> = std.sync.Channel.new(1)
     let replies: std.sync.Channel<Packet> = std.sync.Channel.new(1)
+    let send = jobs.sink()
     let back = replies.sink()
-    let result = scope {
+    (move jobs, move back, Port { send: move send, replies: move replies, id: std.sync.next_unique_id() })
+}
+
+pub fn with_worker<R>(body: (move Port) -> R) -> (R, Stats) needs { Native, std.tasks.Tasks } {
+    let (jobs, back, p) = open()
+    defer jobs.release()
+    defer back.release()
+    scope {
         let task = fork { serve(jobs, back) }
-        let r = body(Port { send: jobs.sink(), replies: move replies, id: std.sync.next_unique_id() })
+        let r = body(move p)
         jobs.close()
         (move r, std.tasks.Task.join_ok(move task))
     }
-    back.release()
-    jobs.release()
-    move result
 }
 
 // Short bursts between adjacent loop chunks. Park rather than burning
@@ -73,7 +79,7 @@ priv fn receive(ch: std.sync.Channel<Packet>) -> Packet fails { std.sync.Channel
     ch.recv()?
 }
 
-priv fn serve(jobs: std.sync.Channel<Packet>, back: std.sync.Sink<Packet>) -> Stats needs { Native } {
+pub fn serve(jobs: std.sync.Channel<Packet>, back: std.sync.Sink<Packet>) -> Stats needs { Native } {
     let stats = Stats {}
     let pages: Vec<std.ffi.Ptr<u8>> = []
     defer { for p in pages { Native.release(p) } }
@@ -92,7 +98,18 @@ priv fn serve(jobs: std.sync.Channel<Packet>, back: std.sync.Sink<Packet>) -> St
         }
         if packet.slot != 0 && packet.slot <= pages.len() {
             stats.batches += 1
-            packet.ok = Native.run(pages[packet.slot - 1], mut packet.data[..], packet.n) == 1
+            // Speculate in bounded tiles, checking the same absolute deadline.
+            // Only private integers are written. No partial result is sent to JS.
+            let at: u32 = 0
+            let start = packet.data[1].to_u32()
+            while at < packet.n {
+                if packet.deadline != 0 && std.perf.now_ns() >= packet.deadline { break }
+                let n = std.num.min(packet.n-at, 256)
+                packet.data[1] = (if packet.mode == 1 { start.wrapping_sub(at) } else { start.wrapping_add(at) }).to_u64()
+                if Native.run(pages[packet.slot - 1], mut packet.data[..], n, at) != 1 { break }
+                at += n
+            }
+            packet.ok = at == packet.n
             if packet.ok { stats.iterations += packet.n.to_u64() } else { stats.exits += 1 }
         } else { stats.refused += 1 }
         if move back.send(move packet) is .Err(_) { break }
@@ -109,10 +126,10 @@ pub fn Ticket.new() -> Ticket { Ticket {} }
 
 pub fn Ticket.ready(t: Ticket, p: Port) -> bool { t.slot != 0 && t.owner == p.id }
 
-pub fn execute(p: Port, mut ticket: Ticket, ops: [u32], mode: u32, mut data: Vec<u64>, n: u32) -> bool {
-    if n == 0 || n > 256 || data.len() != WORDS || ops.is_empty() || ops.len() > 20 { return false }
+pub fn execute(p: Port, mut ticket: Ticket, ops: [u32], mode: u32, mut data: Vec<u64>, n: u32, deadline: u64 = 0) -> bool {
+    if n == 0 || n > BATCH || data.len() != WORDS || ops.is_empty() || ops.len() > 20 { return false }
     let slot = if ticket.ready(p) { ticket.slot } else { 0 }
-    let request = Packet { ops: if slot == 0 { ops.to_vec() } else { [] }, mode, slot, data: std.mem.take(mut data), n }
+    let request = Packet { ops: if slot == 0 { ops.to_vec() } else { [] }, mode, slot, data: std.mem.take(mut data), n, deadline }
     if move p.send.try_send(move request) is .Err(_) { return false }
     let packet = receive(p.replies) catch { std.sync.ChannelClosed {} => return false }
     ticket = Ticket { owner: p.id, slot: packet.slot }

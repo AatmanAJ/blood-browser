@@ -10,7 +10,7 @@ static uint32_t op(unsigned k, unsigned x, unsigned y) {
 }
 
 int main(void) {
-    uint64_t data[288] = {0};
+    uint64_t data[4128] = {0};
     uint32_t ops[21] = {op(0, 0, 1)};
     void *p = bb_kernel_build(ops, 1, 0);
 #ifdef BB_NO_JIT
@@ -22,12 +22,13 @@ int main(void) {
     for (unsigned i = 1; i <= 256; ++i) {
         data[0] = 0;
         data[1] = 1;
-        assert(bb_kernel_run(p, data, 288, i));
+        assert(bb_kernel_run(p, data, 4128, i, 0));
         assert(data[0] == i * (i+1) / 2);
     }
-    assert(!bb_kernel_run(p, data, 287, 1));
-    assert(!bb_kernel_run(p, data, 288, 0));
-    assert(!bb_kernel_run(p, data, 288, 257));
+    assert(!bb_kernel_run(p, data, 4127, 1, 0));
+    assert(!bb_kernel_run(p, data, 4128, 0, 0));
+    assert(!bb_kernel_run(p, data, 4128, 257, 0));
+    assert(!bb_kernel_run(p, data, 4128, 256, UINT32_MAX));
     bb_kernel_free(p);
     assert(!bb_kernel_build(ops, 0, 0));
     assert(!bb_kernel_build(ops, 21, 0));
@@ -47,12 +48,12 @@ int main(void) {
     data[3] = 7;
     data[32] = 0xfff9000000000005ull;
     data[33] = 0xfffa000000000004ull;
-    assert(!bb_kernel_run(p, data, 288, 2));
+    assert(!bb_kernel_run(p, data, 4128, 2, 0));
     assert((uint32_t)data[32] == 24);
     for (int i = 0; i < 3; i++) {
         const int32_t misses[] = {-7, INT32_MAX, INT32_MAX / 2};
         data[32] = 0xfff9000000000000ull | (uint32_t)misses[i];
-        assert(!bb_kernel_run(p, data, 288, 1));
+        assert(!bb_kernel_run(p, data, 4128, 1, 0));
     }
     bb_kernel_free(p);
     puts("native integer kernels passed");

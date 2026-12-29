@@ -12,3 +12,8 @@ pub fn Host.close(move h: Host) {
     if move gl_pool is .Some(pool) { pool.close() }
     tools.close()
 }
+
+pub fn Host.attach_jit(mut h: Host, move port: Option<jsjit.Port>) {
+    let old = std.mem.replace(mut h.jit, move port)
+    if move old is .Some(prior) { prior.close() }
+}
