@@ -264,6 +264,17 @@ priv fn element_slot(rt: Runtime, x: Value, site: u32) -> u32 {
 /// No borrows into the heap cross the channel. Both the array and the
 /// monomorphic field cache are rechecked every time, including after GC.
 priv fn snapshot(mut rt: Runtime, array: Value, first: u32, n: u32, k: Kernel) -> bool {
+    if rt.class_of(array) == CLASS_TYPED_ARRAY {
+        if first > 0x7FFF_FFFF || k.field != NIL || !fixed_integer_view(rt, array) { return false }
+        if k.descending && first < n-1 { return false }
+        for i in 0u32..n {
+            let at = if k.descending { first-i } else { first+i }
+            let v = typed_get_quick(rt, array.ix(), at)
+            if !v.is_int() { return false }
+            rt.packet[jsjit.LANES+i] = v.bits
+        }
+        return true
+    }
     if rt.class_of(array) != CLASS_ARRAY { return false }
     let list = rt.elems(array.ix())
     if first >= rt.list_cap(list) { return false }
@@ -480,11 +491,48 @@ priv fn sum_words(words: [u64], mask: u32 = 0) -> i64 {
     (total - words.len()*(INT_BITS | 0x8000_0000)).to_i64()
 }
 
+/// Accept only integer views of fixed, unshared buffers. No address
+/// is kept across a call, detach, or safepoint. The byte span and
+/// actual length are rechecked every time, independently of the bound.
+priv fn fixed_integer_view(rt: Runtime, array: Value) -> bool {
+    let buffer = rt.hidden(array, 0)
+    rt.hidden(array, 3).ix() <= 6 && rt.hidden(buffer, 2) == FALSE &&
+        rt.hidden(buffer, 1).is_undefined() && rt.hidden(array, 2).is_int()
+}
+
+priv fn typed_sum(rt: Runtime, array: Value, first: u32, n: u32, mask: u32) -> i64 {
+    if !fixed_integer_view(rt, array) { return std.i64.MAX }
+    let .Some(span) = view_span(rt, array) else { return std.i64.MAX }
+    let kind = rt.hidden(array, 3).ix()
+    let width = WIDTHS[kind]
+    if first.to_u64()+n.to_u64() > span.bytes/width { return std.i64.MAX }
+    let at = span.off + first.to_u64()*width
+    let xs = rt.buffers[span.index][at..at+n.to_u64()*width]
+    let total = 0i64
+    let high = 0u32
+    for i in 0..n.to_u64() {
+        let v = match kind {
+            0 => xs[i].to_i8().to_i32().to_u32()
+            1 | 2 => xs[i].to_u32()
+            3 => std.bytes.load_u16_le(xs, 2*i).to_i16().to_i32().to_u32()
+            4 => std.bytes.load_u16_le(xs, 2*i).to_u32()
+            _ => std.bytes.load_u32_le(xs, 4*i)
+        }
+        high |= v
+        total += (v^mask).to_i32().to_i64()
+    }
+    if kind == 6 && high >= 0x8000_0000 { return std.i64.MAX }
+    total
+}
+
 priv fn sum_items(rt: Runtime, k: Kernel, array: Value, first: u32, n: u32, mask: u32) -> i64 {
-    if rt.class_of(array) != CLASS_ARRAY { return std.i64.MAX }
-    let list = rt.elems(array.ix())
     if k.descending && first < n-1 { return std.i64.MAX }
     let at = if k.descending { first-(n-1) } else { first }
+    if k.field == NIL && rt.class_of(array) == CLASS_TYPED_ARRAY {
+        return typed_sum(rt, array, at, n, mask)
+    }
+    if rt.class_of(array) != CLASS_ARRAY { return std.i64.MAX }
+    let list = rt.elems(array.ix())
     if at >= rt.list_cap(list) || n > rt.list_cap(list)-at { return std.i64.MAX }
     let begin = list.to_u64()+1+at.to_u64()
     let items = rt.heap[begin..begin+n.to_u64()]

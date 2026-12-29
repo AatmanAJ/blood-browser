@@ -67,6 +67,24 @@ function check() {
     return v;
   }
   values.push(bounds(2147482800,2147483647),reverse(-2147482800,-2147483648));
+  function typed(v,n,mask) {
+    let a=0, b=0;
+    for(let i=0;i<n;++i)a+=v[i]+mask;
+    for(let i=n-1;i>=0;--i)b+=v[i]^mask;
+    return a+':'+b;
+  }
+  for(const T of [Int8Array,Uint8Array,Uint8ClampedArray,Int16Array,Uint16Array,Int32Array,Uint32Array,Float64Array]) {
+    const view=new T(1028).subarray(3);
+    for(let i=0;i<view.length;i++)view[i]=i-30;
+    values.push(typed(view,1025,0),typed(view,1025,7));
+    view[578]=4294967295;
+    values.push(typed(view,1025,-17),typed(view,1026,5));
+  }
+  const short=new Uint32Array(400);
+  const buffer=short.buffer;
+  values.push(typed(short,400,1));
+  const detached=typeof buffer.transfer==='function'?(buffer.transfer(),short):new Uint32Array(0);
+  values.push(typed(detached,400,2));
   return values.join('|');
 }
 
