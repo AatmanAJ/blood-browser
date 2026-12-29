@@ -20,7 +20,7 @@ pub fn Host.attach_jit(mut h: Host, move port: Option<jsjit.Port>) {
 
 /// Code belongs to a document generation. The mailbox and cumulative
 /// diagnostics stay with the live assignment, not a frozen Host.
-priv fn Host.renew_jit(mut h: Host) {
+priv fn renew_jit(mut h: Host) {
     let old = std.mem.replace(mut h.jit, .None)
     if move old is .Some(port) {
         h.jit = .Some(jsjit.Port.renew(move port))
