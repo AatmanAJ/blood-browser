@@ -3,7 +3,36 @@
 #include <assert.h>
 #include <stdio.h>
 #include <limits.h>
+#if defined(TEST_DENY) && defined(__linux__)
+#include <sys/mman.h>
+static void *denied;
+static int deny(void *addr, size_t n, int flags) {
+    assert(n == 4096 && flags == (PROT_READ | PROT_EXEC));
+    denied = addr;
+    return -1;
+}
+#define mprotect deny
+#endif
 #include "../../pkg/jsjit/kernel.c"
+
+#if defined(__linux__) && defined(__x86_64__) && !defined(BB_NO_JIT)
+static int permissions(const void *p) {
+    FILE *f = fopen("/proc/self/maps", "r");
+    assert(f);
+    unsigned long first, end;
+    char line[512], perm[5];
+    int flags = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (sscanf(line,"%lx-%lx %4s",&first,&end,perm) == 3 &&
+            first <= (uintptr_t)p && (uintptr_t)p < end) {
+            flags = (perm[0]=='r') | ((perm[1]=='w') << 1) | ((perm[2]=='x') << 2);
+            break;
+        }
+    }
+    fclose(f);
+    return flags;
+}
+#endif
 
 static uint32_t op(unsigned k, unsigned x, unsigned y) {
     return k | (x << 8) | (y << 16);
@@ -18,6 +47,13 @@ int main(void) {
     return 0;
 #else
     if (!bb_kernel_supported()) return 0;
+#if defined(__linux__) && defined(__x86_64__)
+#ifdef TEST_DENY
+    assert(!p && denied && !permissions(denied));
+    return 0;
+#endif
+    assert(p && permissions(p) == 5);
+#endif
     assert(p);
     for (unsigned i = 1; i <= 256; ++i) {
         data[0] = 0;
