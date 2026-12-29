@@ -1,0 +1,160 @@
+namespace js
+
+/// One forward predicate guarding a reduction. No values or addresses
+/// survive the chunk. Use the same own-data and method-identity guards
+/// as ordinary numeric reductions and predicate callbacks.
+@derive(Copy)
+priv struct ScanGuard {
+    source: u32 = NIL
+    field: u32 = NIL
+    method: u32 = NIL
+    fold: u32 = NIL
+    argument: u32 = NIL
+}
+
+priv fn plan_mask(b: Builder, start: u32, mut k: Kernel, scratch: u32) -> bool {
+    let code = b.code[start.to_u64()..]
+    if code.len() < 9 { return false }
+    let from = code[0]
+    let r = (from>>8)&255
+    let index = (code[1]>>8)&255
+    let x = (code[2]>>8)&255
+    if r < scratch || r >= 128 || index < scratch || index >= 128 || x < scratch || x >= 128 ||
+        r == index || (from&255) != SCOPED ||
+        code[1] != (MOV | (index<<8) | (k.counter<<16)) ||
+        code[2] != (INDEX | (x<<8) | (r<<16) | (index<<24)) { return false }
+    let plan = ScanGuard { source:CAPTURE | (((from>>16)&255)<<16) | (from>>24) }
+    let i = 3u64
+    if (code[i]&255) == INVOKE {
+        let w = code[i]
+        if ((w>>16)&255) != x { return false }
+        let site = w>>24
+        if b.sites[site].parameter != 0 { return false }
+        plan.fold = b.site_base+site
+        x = (w>>8)&255
+        if x < scratch || x >= 128 { return false }
+        i += 1
+    }
+    let get = code[i]
+    if (get&0xFF00FF) != (GET | (x<<16)) { return false }
+    let relation = (get>>8)&255
+    if relation < scratch || relation >= 128 { return false }
+    i += 1
+    if (code[i]&255) == LOAD || (code[i]&255) == SCOPED {
+        if i+6 >= code.len() || relation+1 != x || ((code[i]>>8)&255) != x+1 { return false }
+        let arg = code[i]
+        plan.argument = if arg&255 == SCOPED { CAPTURE | (((arg>>16)&255)<<16) | (arg>>24) }
+            else { RHS_CONST | (arg>>16) }
+        plan.method = b.site_base+(get>>24)
+        let call = code[i+1]
+        if (call&0xFFFF_00FF) != (CALL | (relation<<16) | (1<<24)) { return false }
+        relation = (call>>8)&255
+        if relation < scratch || relation >= 128 { return false }
+        i += 2
+    } else {
+        if plan.fold != NIL { return false }
+        plan.field = b.site_base+(get>>24)
+    }
+    if i+4 >= code.len() || code[i] != (JF | 128) || code[i+1] != relation ||
+        code[i+2] != b.origin+b.code.len().to_u32() { return false }
+    if !lower_loop(code[i+4..], mut k, scratch, b.site_base) || k.calls != 0 ||
+        k.constant || k.dynamic != NIL || !additive(k) { return false }
+    if k.array != NIL && k.inputs[k.array-3] != plan.source { return false }
+    k.predicate = plan
+    true
+}
+
+priv fn prefix_match(mut rt: Runtime, x: Value, needle: Value, fold: u8) -> Value {
+    if !x.is_string() || rt.heap[x.ix()] & (HF_WIDE|HF_ROPE) != 0 { return EMPTY }
+    let c = rt.chars(x)
+    if c.len > 128 { return EMPTY }
+    let pattern = rt.chars(needle)
+    let s = rt.narrow(c)
+    if fold != 0 && !is_ascii(s) { return EMPTY }
+    let p = rt.narrow(pattern)
+    if p.len() > s.len() { return FALSE }
+    if fold == 0 { return Value.bool(s[..p.len()].eq(p)) }
+    let first:u8 = if fold == Q_LOWER { 'A' } else { 'a' }
+    for i in 0..p.len() {
+        let b = s[i]
+        if b >= first && b <= first+25 { b ^= 32 }
+        if b != p[i] { return FALSE }
+    }
+    TRUE
+}
+
+@inline(never)
+priv fn advance_mask(mut rt: Runtime, frame: Frame, id: u32) {
+    if rt.fuel < 6 || rt.gc_due || rt.full_due || rt.gc_stress || rt.terminated ||
+        rt.out_of_memory || rt.host.jit.is_none() || rt.host.tools.recording_coverage ||
+        rt.live_bytes+rt.debt > rt.heap_limit { return }
+    let k = rt.kernels[id]
+    let plan = k.predicate
+    let index = rt.stack[frame.base+k.counter]
+    let acc = rt.stack[frame.base+k.acc]
+    let array = kernel_input(rt,frame,plan.source)
+    if !acc.is_int() || !index.is_int() || index.as_int() < 0 || rt.class_of(array) != CLASS_ARRAY {
+        rt.kernels[id].heat = 128
+        return
+    }
+    let limit = kernel_input(rt,frame,k.limit)
+    if k.length_site != NIL {
+        if limit != array || rt.sites[k.length_site].key != js.sym.LENGTH { return }
+        limit = Value.uint(rt.array_len(array.ix()).to_u64())
+    }
+    let first = index.ix()+1
+    if !limit.is_int() || limit.as_int() < 0 || first >= limit.ix() { return }
+    let cost = 1u32
+    let needle = EMPTY
+    let fold = 0u8
+    if plan.method != NIL {
+        if rt.depth >= rt.max_depth || (rt.recursion_guard && rt.depth >= rt.native_limit) ||
+            string_intrinsic(rt,plan.method) != Q_STARTS { rt.kernels[id].heat = 128; return }
+        needle = kernel_input(rt,frame,plan.argument)
+        if !needle.is_string() || rt.heap[needle.ix()] & (HF_WIDE|HF_ROPE) != 0 { return }
+        cost += 5
+        if plan.fold != NIL {
+            fold = string_intrinsic(rt,plan.fold)
+            if !(fold is Q_LOWER | Q_UPPER) { return }
+            cost += 5
+        }
+    }
+    let n = std.num.min(limit.ix()-first,(rt.fuel.to_u32()-1)/cost)
+    if n < 3 { return }
+    let list = rt.elems(array.ix())
+    if first+n > rt.list_cap(list) { rt.kernels[id].heat = 128; return }
+    let sums:[i64;11] = [0;11]
+    let count = 0i64
+    for i in first..first+n {
+        let x = rt.list_get(list,i)
+        let keep = if plan.field == NIL { prefix_match(mut rt,x,needle,fold) } else {
+            let p = element_slot(rt,x,plan.field)
+            if p == 0 { return }
+            rt.val(p)
+        }
+        if !keep.is_bool() { rt.kernels[id].heat = 128; return }
+        if keep != TRUE { continue }
+        count += 1
+        sums[1] += i.to_i64()
+        if k.array != NIL {
+            if k.field != NIL {
+                let p = projected_slot(rt,x,k)
+                if p == 0 { return }
+                x = rt.val(p)
+            }
+            if !x.is_int() { return }
+            sums[2] += x.as_int().to_i64()
+        }
+    }
+    for i in 0u32..k.count {
+        if i+3 == k.array { continue }
+        let v = kernel_input(rt,frame,k.inputs[i])
+        if !v.is_int() { return }
+        sums[i+3] = v.as_int().to_i64()*count
+    }
+    rt.stack[frame.base+k.acc] = total_sum(k,sums,count,acc.as_int().to_i64())
+    rt.stack[frame.base+k.counter] = Value.int((index.ix()+n).to_i32())
+    rt.fuel -= (n*cost).to_i32()
+    rt.host.jit_stats.folded += n.to_u64()
+    if plan.method != NIL { rt.host.jit_stats.fused += n.to_u64() }
+}

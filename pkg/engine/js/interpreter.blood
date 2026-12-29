@@ -543,6 +543,11 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                     else { rt.kernels[b].heat -= 1 }
                     continue
                 }
+                if (ins >> 8) & 255 == NATIVE_MASK {
+                    if rt.kernels[b].heat == 0 { advance_mask(mut rt, frame, b) }
+                    else { rt.kernels[b].heat -= 1 }
+                    continue
+                }
                 if (ins >> 8) & 255 == NATIVE_LOOP {
                     let heat = rt.kernels[b].heat
                     if heat == 0 {

@@ -392,6 +392,7 @@ priv const SWITCH: u32 = 133
 priv const LOOP_GT: u32 = 134
 priv const LOOP_ENV: u32 = 135
 priv const NATIVE_LOOP: u32 = 136
+priv const NATIVE_MASK: u32 = 139
 priv const NATIVE_ITER: u32 = 137
 priv const SUPER_GET: u32 = 86
 priv const SUPER_SET: u32 = 87

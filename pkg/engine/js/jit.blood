@@ -30,6 +30,7 @@ priv struct Kernel {
     acc: u32 = 0
     limit: u32 = 0
     length_site: u32 = NIL
+    predicate: ScanGuard = ScanGuard {}
     descending: bool = false
     inclusive: bool = false
     // Input descriptors: register, immediate, or environment depth and slot.
@@ -232,7 +233,7 @@ priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) ->
 priv fn plan_loop(mut b: Builder, u: Unit, step: u32, start: u32, end: u32, scratch: u32) {
     if b.kernel_base + b.kernels.len().to_u32() > 1024 || scratch >= 128 { return }
     let i = start - b.origin
-    if end == NIL || end < i+2 || end > i+4 || end+2 >= b.code.len() || b.code.len() - (end+2).to_u64() > 48 { return }
+    if end == NIL || end < i+2 || end > i+5 || end+2 >= b.code.len() || b.code.len() - (end+2).to_u64() > 48 { return }
     let n = u.tree.nodes[step]
     if !(n.op is .Update) { return }
     let r = mutable_local(b, u, u.tree.nodes[n.a])
@@ -243,16 +244,20 @@ priv fn plan_loop(mut b: Builder, u: Unit, step: u32, start: u32, end: u32, scra
     if r < 5 || r >= scratch { return }
     let limit = b.code[end+1]
     let length_site = NIL
-    if end == i+4 {
+    if end == i+4 || end == i+5 {
         // MOV tmp, i; GET len, local, site; JFCMP tmp, exit, len.
         // The property read is pure only for the genuine array length.
         let copy = b.code[i]
-        let get = b.code[i+1]
+        let get = b.code[end-3]
         let lhs = b.code[end-1]
         if lhs < scratch || lhs >= 128 || limit < scratch || limit >= 128 || lhs == limit ||
             copy != (MOV | (lhs << 8) | (r << 16)) || get & 65535 != (GET | (limit << 8)) { return }
         limit = (get >> 16) & 255
-        if limit < 5 || limit >= scratch { return }
+        if end == i+5 {
+            let w = b.code[i+1]
+            if limit < scratch || limit == lhs || limit >= 128 || w&65535 != (SCOPED | (limit<<8)) { return }
+            limit = CAPTURE | (((w>>16)&255)<<16) | (w>>24)
+        } else if limit < 5 || limit >= scratch { return }
         length_site = b.site_base + (get >> 24)
     } else if r != b.code[end-1] { return }
     else if end == i+3 {
@@ -271,7 +276,16 @@ priv fn plan_loop(mut b: Builder, u: Unit, step: u32, start: u32, end: u32, scra
     let acc = (last >> 8) & 255
     if acc < 5 || acc >= scratch || acc == r || acc == limit || r == limit { return }
     let k = Kernel { counter:r, acc, limit, length_site, descending:dec, inclusive:rel == 17 || rel == 19 }
-    if !lower_loop(b.code[(end+2).to_u64()..], mut k, scratch, b.site_base) { return }
+    if !lower_loop(b.code[(end+2).to_u64()..], mut k, scratch, b.site_base) {
+        if rel == 16 {
+            let scan = Kernel { counter:r, acc, limit, length_site }
+            if plan_mask(b, end+2, mut scan, scratch) {
+                b.emit(NATIVE_MASK, r, b.kernel_base-1+b.kernels.len().to_u32(), 0)
+                b.kernels.push(scan)
+            }
+        }
+        return
+    }
     k.test_pc = start
     k.exit_slot = b.origin+end
     k.sum = additive(k)
