@@ -57,8 +57,8 @@ the first round trip of **each** published kernel, including handoff
 and execution, not just compilation. These counters stay with the
 assignment across document swaps and checkpoint restoration. CLI trace reports worker counters including
 `build_ns` (compilation and publication). CDP also counts `folded` turns in
-local exact reductions / dense transforms and `fused` short string predicates.
-Neither is reported as native execution. A fast program may have no native
+local reductions / dense transforms, `elided` private arrays and `fused`
+short string predicates. These are not reported as native execution. A fast program may have no native
 hits. Changing the mode does not disable pre-existing bytecode specializations
 or general improvements to built-ins.
 
@@ -70,7 +70,16 @@ or general improvements to built-ins.
   proxies, holes, accessors and failed guards take the original instructions.
   Pure map, filter and reduce callbacks can run as a batch, never one native
   worker request per element. A separate local path for short string
-  predicates checks the actual methods and live property sites.
+  predicates checks the actual methods and live property sites. A
+  projection or filter whose sole consumer is a validated dense sum
+  returning the total can omit its private output. This requires the
+  original methods and default species, numeric inputs, a pure callback,
+  a strict frame and no observable use of the array.
+* A guarded `forEach` update may only write one initialized captured
+  numeric binding. Completed prefixes are visible at the original tick
+  boundaries. Values iterators must have the original next method;
+  indexed writes require existing writable entries. These local chunks
+  leave the normal poll, deoptimization and iterator-close paths intact.
 * A scoped worker owns the native service. Like the WebGL pool, it receives
   jobs through a bounded channel. Only a fixed-size private numeric packet
   and a small list of arithmetic operations go across. The engine has no OS
@@ -98,7 +107,8 @@ or general improvements to built-ins.
   packet can publish partial writes. The stack and environment stay rooted;
   the new tiers stay out of GC stress execution. After promotion, exact
   integer/fixed-point sums can reduce a range or dense list locally, avoiding
-  a round trip. Non-exact arithmetic isn't reassociated. Fixed, unshared
+  a round trip. Simple exact sums below 2,048 elements prefer that path
+  even on the first hot visit. Non-exact arithmetic isn't reassociated. Fixed, unshared
   integer typed-array reads recheck detachment and bounds.
 * In a hot loop calling a unary numeric function, the compiler can also
   move invariant work out of repeated calls. It validates the complete
