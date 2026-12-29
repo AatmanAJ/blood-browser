@@ -921,7 +921,8 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                     if op != NEW {
                         let q = quick_number(rt, f)
                         if q != 0 {
-                            let v = quick_native(mut rt, q, base + b, c)
+                            let v = if q >= Q_LOWER && q <= Q_STARTS { quick_string(mut rt, q, base + b, c)? }
+                                else { quick_native(mut rt, q, base + b, c) }
                             if !v.is_empty() { rt.stack[dst] = v; continue }
                         }
                     }
