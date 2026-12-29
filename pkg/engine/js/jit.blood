@@ -14,10 +14,13 @@ priv struct Kernel {
     callback: u32 = 0
     callee: u32 = NIL
     calls: u32 = 0
+    call_op: u32 = 0
+    constant: bool = false
     ticket: jsjit.Ticket = jsjit.Ticket.new()
     counter: u32 = 0
     acc: u32 = 0
     limit: u32 = 0
+    length_site: u32 = NIL
     descending: bool = false
     inclusive: bool = false
     // Input descriptors: register, immediate, or environment depth and slot.
@@ -96,6 +99,7 @@ priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) ->
         if k.callback == 0 && op == BARE_CALL {
             if k.callee != NIL || x < 3 || x >= 11 || b < scratch || b+3 >= 128 || a < scratch { return false }
             k.callee = x
+            k.call_op = k.length
             x = regs[b+2]
             if x == NIL { return false }
             regs[b+1] = NIL
@@ -119,7 +123,11 @@ priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) ->
             op = BIN // guarded additive leaf, checked on every entry
         }
         if !(op is BIN || op == BIN+1 || op == BIN+2 || op == BIN+6 || op == BIN+7 || (op >= BIN+9 && op <= BIN+11)) { return false }
-        if c >= RHS_CONST || k.length >= 20 { return false }
+        if c >= CAPTURE || k.length >= 20 { return false }
+        if c >= RHS_CONST {
+            if k.callback != 0 { return false }
+            k.constant = true
+        }
         let y = if c >= 256 { k.input(c) } else if c >= 128 { c } else {
             if regs[c] == NIL && c >= 5 && c < scratch { regs[c] = k.input(c) }
             regs[c]
@@ -153,7 +161,7 @@ priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) ->
 priv fn plan_loop(mut b: Builder, u: Unit, step: u32, start: u32, end: u32, scratch: u32) {
     if b.kernel_base + b.kernels.len().to_u32() > 1024 || scratch >= 128 { return }
     let i = start - b.origin
-    if end == NIL || (end != i+2 && end != i+3) || end+2 >= b.code.len() || b.code.len() - (end+2).to_u64() > 48 { return }
+    if end == NIL || end < i+2 || end > i+4 || end+2 >= b.code.len() || b.code.len() - (end+2).to_u64() > 48 { return }
     let n = u.tree.nodes[step]
     if !(n.op is .Update) { return }
     let r = mutable_local(b, u, u.tree.nodes[n.a])
@@ -161,9 +169,22 @@ priv fn plan_loop(mut b: Builder, u: Unit, step: u32, start: u32, end: u32, scra
     let rel = compare >> 24
     let dec = n.flags & js.ast.F_DEC != 0
     if (compare & 0xFF_FFFF) != (JFCMP | 128) || (if dec { rel != 18 && rel != 19 } else { rel != 16 && rel != 17 }) { return }
-    if r < 5 || r >= scratch || r != b.code[end-1] { return }
+    if r < 5 || r >= scratch { return }
     let limit = b.code[end+1]
-    if end == i+3 {
+    let length_site = NIL
+    if end == i+4 {
+        // MOV tmp, i; GET len, local, site; JFCMP tmp, exit, len.
+        // The property read is pure only for the genuine array length.
+        let copy = b.code[i]
+        let get = b.code[i+1]
+        let lhs = b.code[end-1]
+        if lhs < scratch || lhs >= 128 || limit < scratch || limit >= 128 || lhs == limit ||
+            copy != (MOV | (lhs << 8) | (r << 16)) || get & 65535 != (GET | (limit << 8)) { return }
+        limit = (get >> 16) & 255
+        if limit < 5 || limit >= scratch { return }
+        length_site = b.site_base + (get >> 24)
+    } else if r != b.code[end-1] { return }
+    else if end == i+3 {
         let w = b.code[i]
         if w & 255 != SCOPED || limit < scratch || limit >= 128 || ((w >> 8) & 255) != limit { return }
         limit = CAPTURE | (((w >> 16) & 255) << 16) | (w >> 24)
@@ -171,9 +192,10 @@ priv fn plan_loop(mut b: Builder, u: Unit, step: u32, start: u32, end: u32, scra
     let last = b.code[b.code.len()-1]
     let acc = (last >> 8) & 255
     if acc < 5 || acc >= scratch || acc == r || acc == limit || r == limit { return }
-    let k = Kernel { counter:r, acc, limit, descending:dec, inclusive:rel == 17 || rel == 19 }
+    let k = Kernel { counter:r, acc, limit, length_site, descending:dec, inclusive:rel == 17 || rel == 19 }
     if !lower_loop(b.code[(end+2).to_u64()..], mut k, scratch, b.site_base) { return }
     k.sum = additive(k)
+    if k.constant && (!k.sum || k.calls != 0 || k.array != NIL) { return }
     b.emit(NATIVE_LOOP, r, b.kernel_base - 1 + b.kernels.len().to_u32(), 0)
     b.kernels.push(k)
 }
@@ -181,7 +203,8 @@ priv fn plan_loop(mut b: Builder, u: Unit, step: u32, start: u32, end: u32, scra
 @inline
 priv fn kernel_input(rt: Runtime, frame: Frame, source: u32) -> Value {
     if source < 128 { return rt.stack[frame.base + source] }
-    if source < CAPTURE { return Value.int((source - 128).to_i32()) }
+    if source < RHS_CONST { return Value.int((source - 128).to_i32()) }
+    if source < CAPTURE { return rt.consts[source & ~RHS_CONST] }
     let env = scope_out(rt, rt.stack[frame.base + 1], (source >> 16) & 255)
     rt.val(env_slot(rt, env, source & 65535))
 }
@@ -231,25 +254,42 @@ priv fn snapshot(mut rt: Runtime, array: Value, first: u32, n: u32, k: Kernel) -
 priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) fails { Throw } {
     if rt.fuel <= 0 || rt.terminated || rt.full_due || rt.gc_due || rt.gc_stress || rt.out_of_memory || rt.host.jit.is_none() { return }
     let k = rt.kernels[id]
-    if k.calls != 0 && !inline_add(rt, kernel_input(rt, frame, k.inputs[k.callee-3]), k.calls) {
-        rt.kernels[id].heat = 128
-        return
+    if k.calls != 0 {
+        let f = kernel_input(rt, frame, k.inputs[k.callee-3])
+        if !inline_add(rt, f, k.calls) {
+            // A stable subtraction leaf can also be folded locally, never
+            // under the native ticket for addition.
+            if k.calls != 1 || !k.sum || !inline_add(rt, f, k.calls, true) {
+                rt.kernels[id].heat = 128
+                return
+            }
+            k.ops[k.call_op] |= 1
+            if !additive(k) { rt.kernels[id].heat = 128; return }
+            k.constant = true
+        }
     }
     let index = rt.stack[frame.base+k.counter]
     let bound = kernel_input(rt, frame, k.limit)
+    if k.length_site != NIL {
+        if rt.sites[k.length_site].key != js.sym.LENGTH || rt.class_of(bound) != CLASS_ARRAY {
+            rt.kernels[id].heat = 128
+            return
+        }
+        bound = Value.uint(rt.array_len(bound.ix()).to_u64())
+    }
     let acc = rt.stack[frame.base+k.acc]
     if !index.is_int() || !bound.is_int() || (!k.sum && !acc.is_int()) { rt.kernels[id].heat = 128; return }
     let left = index.as_int().to_i64()
     let right = bound.as_int().to_i64()
     let distance = (if k.descending { left-right } else { right-left }) - (if k.inclusive { 0 } else { 1 })
-    if distance < 64 { rt.kernels[id].heat = 64; return }
+    if distance < (if k.sum { 6 } else { 96 }) { rt.kernels[id].heat = 32; return }
     let n = std.num.min(distance, jsjit.BATCH.to_i64()).to_u32()
     let step: i32 = if k.descending { -1 } else { 1 }
     if rt.live_bytes + rt.debt + jsjit.WORDS.to_u64()*8 + 4096 > rt.heap_limit { return }
     let .Some(port) = rt.host.jit else { return }
     // A native hit establishes heat. Avoid the worker round trip on
     // subsequent exact reductions, including totals crossing int32.
-    if k.sum && (k.ticket.ready(port) || !acc.is_int()) {
+    if k.sum && (k.constant || k.ticket.ready(port) || !acc.is_int() || n < 128) {
         let v = fold_add(rt, frame, k, index.as_int()+step, step, n, acc)
         if v.is_empty() { rt.kernels[id].heat = 128; return }
         pay_backedges(mut rt, n*(k.calls+1))?
@@ -328,9 +368,11 @@ priv fn additive(k: Kernel) -> bool {
     let uses = 0u32
     for i in 0u32..k.length {
         let w = k.ops[i]
-        if w & 255 != 0 { return false }
+        if w & 255 > 1 { return false }
         let x = (w >> 8) & 255
         let y = w >> 16
+        // Never negate an intermediate sum or the accumulator.
+        if w & 1 != 0 && (y == 0 || (y >= 11 && y < 128)) { return false }
         if i > 0 {
             if x == 10+i { x = y }
             else if y != 10+i { return false }
@@ -380,37 +422,46 @@ priv fn fold_add(rt: Runtime, frame: Frame, k: Kernel, first: i32, step: i32, n:
     // At most 21 signed-32 terms per turn and 4096 turns. Even
     // including the initial value, every partial sum must be exact.
     if !acc.is_number() { return EMPTY }
-    let number = acc.as_num()
-    if !number.is_finite() || number < -4503599627370496.0 || number > 4503599627370496.0 { return EMPTY }
+    let scale: i64 = if k.constant { 16 } else { 1 }
+    let number = acc.as_num()*scale.to_f64()
+    if number.to_bits() == 0x8000_0000_0000_0000 || !number.is_finite() || number < -4503599627370496.0 || number > 4503599627370496.0 { return EMPTY }
     let total = number.to_i64()
     if total.to_f64() != number { return EMPTY }
     let count = n.to_i64()
     let sums: [i64; 11] = [0; 11]
-    sums[1] = count*first.to_i64() + step.to_i64()*(count*(count-1)/2)
+    sums[1] = (count*first.to_i64() + step.to_i64()*(count*(count-1)/2))*scale
     for i in 0u32..k.count {
         let v = kernel_input(rt, frame, k.inputs[i])
         if i+3 == k.callee { continue }
         if i+3 == k.array {
             sums[2] = sum_items(rt, k, v, first.to_u32(), n)
             if sums[2] == std.i64.MAX { return EMPTY }
+            sums[2] *= scale
+        } else if v.is_int() {
+            sums[i+3] = v.as_int().to_i64()*count*scale
         } else {
-            if !v.is_int() { return EMPTY }
-            sums[i+3] = v.as_int().to_i64()*count
+            if !v.is_number() { return EMPTY }
+            let x = v.as_num()
+            if !x.is_finite() || x.abs() > 2147483648.0 || x.to_bits() == 0x8000_0000_0000_0000 { return EMPTY }
+            let scaled = x * scale.to_f64()
+            if scaled.to_i64().to_f64() != scaled { return EMPTY }
+            sums[i+3] = scaled.to_i64()*count
         }
     }
-    total_sum(k, sums, count, total)
+    total_sum(k, sums, count, total, scale)
 }
 
-priv fn total_sum(k: Kernel, sums: [i64; 11], count: i64, initial: i64) -> Value {
+priv fn total_sum(k: Kernel, sums: [i64; 11], count: i64, initial: i64, scale: i64 = 1) -> Value {
     let total = initial
     for i in 0u32..k.length {
         let op = k.ops[i]
         let x = (op >> 8) & 255
         let y = op >> 16
-        if x < 11 { total += sums[x] } else if x >= 128 { total += (x-128).to_i64()*count }
-        if y < 11 { total += sums[y] } else if y >= 128 { total += (y-128).to_i64()*count }
+        if x < 11 { total += sums[x] } else if x >= 128 { total += (x-128).to_i64()*count*scale }
+        let add = if y < 11 { sums[y] } else if y >= 128 { (y-128).to_i64()*count*scale } else { 0i64 }
+        total += if op & 1 == 0 { add } else { -add }
     }
-    Value.num(total.to_f64())
+    Value.num(total.to_f64()/scale.to_f64())
 }
 
 /// Only synchronous simple functions that already passed the scratch
@@ -534,13 +585,13 @@ priv fn batch_callback(mut rt: Runtime, f: Value, array: Value, result: Value, o
 /// exactly the initialized parameter in slot zero, and the returned
 /// arrow reads only that parameter plus its own argument. Requiring
 /// numbers in the kernel excludes any observable conversion.
-priv fn inline_add(rt: Runtime, f: Value, calls: u32) -> bool {
+priv fn inline_add(rt: Runtime, f: Value, calls: u32, subtract: bool = false) -> bool {
     if rt.class_of(f) != CLASS_FUNCTION || rt.host.tools.recording_coverage ||
         rt.frames.len() >= 15999 || rt.recursion_guard && rt.depth >= rt.native_limit { return false }
     let n = rt.hidden(f, 0).ix()
     let outer = rt.funcs[n]
     if rt.units[outer.unit].realm != rt.realm || rt.top.to_u64()+outer.regs.to_u64() > rt.max_stack { return false }
-    if calls == 1 { return outer.leaf == (BIN | (1 << 16)) }
+    if calls == 1 { return outer.leaf == ((if subtract { BIN+1 } else { BIN }) | (1 << 16)) }
     if outer.start == NIL || outer.async_fn || outer.generator || !(outer.kind is .Normal | .Arrow) { return false }
     let i = outer.start
     if outer.end-i < 8 || rt.code[i] != (ENV | 128) || rt.code[i+1] != 1 || rt.code[i+3] != 1 ||
