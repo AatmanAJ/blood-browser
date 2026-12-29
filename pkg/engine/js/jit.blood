@@ -264,7 +264,7 @@ priv fn plan_loop(mut b: Builder, u: Unit, step: u32, start: u32, end: u32, scra
     k.test_pc = start
     k.exit_slot = b.origin+end
     k.sum = additive(k)
-    if k.constant && (!k.sum || k.calls != 0 || k.array != NIL) { return }
+    if k.constant && !k.sum { return }
     // A bitwise transform of one input is independent of the total.
     if k.length == 2 && k.array != NIL && k.field == NIL && k.calls == 0 &&
         (k.ops[0] & 65535) == (11 | (2 << 8)) && k.ops[0] >> 16 >= 3 &&
@@ -566,28 +566,29 @@ priv fn pay_backedges(mut rt: Runtime, n: u32) fails { Throw } {
     rt.fuel -= rest
 }
 
-/// For a linear chain of additions with exactly one use of the prior
-/// total, the next tier can fold all invariant terms and the induction
-/// variable once per packet. Do not reassociate general JS arithmetic.
+/// A tree of signed additions with each temporary consumed exactly
+/// once. The total and intermediate sums may never be negated. Only
+/// the fixed-point-exact path can distribute the induction variable.
 priv fn additive(k: Kernel) -> bool {
     let uses = 0u32
+    let used = 0u32
     for i in 0u32..k.length {
         let w = k.ops[i]
         if w & 255 > 1 { return false }
         let x = (w >> 8) & 255
         let y = w >> 16
-        // Never negate an intermediate sum or the accumulator.
         if w & 1 != 0 && (y == 0 || (y >= 11 && y < 128)) { return false }
-        if i > 0 {
-            if x == 10+i { x = y }
-            else if y != 10+i { return false }
-            y = 128
+        for r in [x, y] {
+            if r == 0 { uses += 1 }
+            if r >= 11 && r < 128 {
+                if r >= 11+i { return false }
+                let bit = 1u32 << (r-11)
+                if used & bit != 0 { return false }
+                used |= bit
+            }
         }
-        if (x >= 11 && x < 128) || (y >= 11 && y < 128) { return false }
-        if x == 0 { uses += 1 }
-        if y == 0 { uses += 1 }
     }
-    uses == 1
+    uses == 1 && k.length != 0 && used == (1u32 << (k.length-1))-1
 }
 
 /// Guard and reduce together. An accessor, deleted element, prototype
