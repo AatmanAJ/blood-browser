@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
 const {chromium}=createRequire(new URL('../cdp/package.json',import.meta.url))('playwright-core');
+const env={...process.env};
+delete env.BLOOD_JS_JIT;
 const b=await chromium.launch({executablePath:resolve(process.argv[2]),
-  env:{...process.env,BLOOD_JS_JIT:'1'},chromiumSandbox:true});
+  env,chromiumSandbox:true});
 try {
   const page=await b.newPage();
   const c=await page.context().newCDPSession(page);

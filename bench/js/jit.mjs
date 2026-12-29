@@ -8,6 +8,7 @@ import {resolve} from 'node:path';
 const {chromium}=createRequire(new URL('../../tests/cdp/package.json',import.meta.url))('playwright-core');
 const [before,after,chrome,rounds='8']=process.argv.slice(2);
 assert(chrome && Number.isSafeInteger(+rounds) && +rounds>0);
+// 'on' is automatic: do not inherit or pass any JIT environment switch.
 const names=['previous','off','on','chrome'];
 const paths=[before,after,after,chrome].map(p=>resolve(p));
 const cases={
@@ -40,7 +41,7 @@ for(let round=0;round<+rounds;round++){
     const engine=names[id];
     const browser=await chromium.launch({executablePath:paths[id],headless:true,chromiumSandbox:true,
       args:['--disable-background-networking','--no-proxy-server'],
-      env:{HOME:process.env.HOME,PATH:'/usr/bin:/bin',TMPDIR:process.env.TMPDIR||'/tmp',TZ:'UTC',BLOOD_JS_JIT:engine==='on'?'1':'0'}});
+      env:{HOME:process.env.HOME,PATH:'/usr/bin:/bin',TMPDIR:process.env.TMPDIR||'/tmp',TZ:'UTC',...(engine==='off'?{BLOOD_JS_JIT:'0'}:{})}});
     try{
       for(const [name,body] of Object.entries(cases)){
         const page=await browser.newPage();

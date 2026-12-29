@@ -69,18 +69,26 @@ function check() {
   values.push(bounds(2147482800,2147483647),reverse(-2147482800,-2147483648));
   return values.join('|');
 }
-for (const mode of ['0','trace']) {
-  const p = spawnSync(exe, ['eval','--html','<!doctype html>','--json','--script','('+check+')()'], {
-    env:{...process.env,BLOOD_JS_JIT:mode},encoding:'utf8',timeout:20000
+
+const required = process.argv.includes('--require-native');
+const unsupported = process.argv.includes('--expect-fallback');
+for (const [mode, width] of [[undefined],['0'],['1'],['trace'],[undefined,1],['1',2]]) {
+  const env = {...process.env};
+  delete env.BLOOD_JS_JIT;
+  if (mode !== undefined) env.BLOOD_JS_JIT = mode;
+  if (width) env.BLOOD_THREADS = String(width);
+  const p = spawnSync(exe, ['eval','--html','<!doctype html>','--timings','--script','('+check+')()'], {
+    env,encoding:'utf8',timeout:20000
   });
-  assert.equal(p.status,0,p.stderr || p.stdout);
+  assert.equal(p.status,0,p.stderr || p.stdout || String(p.error));
   const out=JSON.parse(p.stdout);
   assert.deepEqual(out.notes,[]);
   assert.equal(out.data,check());
-  if (mode==='0') assert(!p.stderr.includes('jsjit '));
-  else if (process.argv.includes('--require-native')) {
-    const runs=Number(p.stderr.match(/iterations=(\d+)/)?.[1]);
-    assert(runs>=16000,'expected generated-code execution: '+p.stderr);
-    console.log(p.stderr.trim());
-  }
+  const runs=out.timings['js native iterations #n'] ?? 0;
+  if (mode==='0' || width || unsupported) assert.equal(runs,0);
+  else if (required) assert(runs>=16000,'expected generated-code execution: '+JSON.stringify(out.timings));
+  if (mode==='trace' && runs) {
+    assert.equal(Number(p.stderr.match(/iterations=(\d+)/)?.[1]),runs);
+  } else assert(!p.stderr.includes('jsjit '));
+  console.log(mode ?? 'automatic', width ?? 'normal width', runs, 'native iterations');
 }
