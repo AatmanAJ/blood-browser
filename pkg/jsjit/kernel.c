@@ -73,7 +73,7 @@ static int truncates(const uint32_t *ops, size_t count, size_t i) {
 
 // JS Number, not C integer arithmetic. Overflow and a possibly signed
 // zero product exit *before* any result can be committed by the caller.
-static int binary(Assembler *a, unsigned op, uint8_t rhs, int truncate) {
+static int binary(Assembler *a, unsigned op, uint8_t rhs, int truncate, int positive_factor) {
     if (op == 6 || op == 7) {
         if (rhs < 128) return 0;
         byte(a, 0xc1); byte(a, op == 6 ? 0xe0 : 0xf8); byte(a, rhs & 31);
@@ -101,7 +101,9 @@ static int binary(Assembler *a, unsigned op, uint8_t rhs, int truncate) {
     byte(a, 0xc1);
     if (truncate) return 1;
     if (op <= 2) exit_if(a, 0x80); // jo
-    if (op == 2) {
+    // If one operand is a strictly positive literal, a zero result
+    // (after the overflow guard) must be +0: tagged ints exclude -0.
+    if (op == 2 && !positive_factor) {
         byte(a, 0x85); byte(a, 0xc0); exit_if(a, 0x84); // test eax,eax; jz
     }
     return 1;
@@ -152,7 +154,7 @@ void *bb_kernel_build(const uint32_t *ops, size_t count, uint32_t mode) {
         uint8_t x = ops[i] >> 8, y = ops[i] >> 16;
         if (!i || x != FIRST + i - 1) load(&a, x, 0);
         unsigned op = ops[i] & 255;
-        if (!binary(&a, op, y, op <= 2 && truncates(ops, count, i))) return NULL;
+        if (!binary(&a, op, y, op <= 2 && truncates(ops, count, i), x > 128 || y > 128)) return NULL;
         if (used & (1u << (FIRST + i))) {
             byte(&a, 0x89); byte(&a, 0x87); word(&a, (FIRST + i) * 8);
         }

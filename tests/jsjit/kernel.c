@@ -89,11 +89,19 @@ int main(void) {
     data[33] = 0xfffa000000000004ull;
     assert(!bb_kernel_run(p, data, 4128, 2, 0));
     assert((uint32_t)data[32] == 24);
-    for (int i = 0; i < 3; i++) {
-        const int32_t misses[] = {-7, INT32_MAX, INT32_MAX / 2};
+    data[32] = 0xfff9000000000000ull | (uint32_t)-7;
+    assert(bb_kernel_run(p, data, 4128, 1, 0) && data[32] == 0xfff9000000000000ull);
+    for (int i = 0; i < 2; i++) {
+        const int32_t misses[] = {INT32_MAX, INT32_MAX / 2};
         data[32] = 0xfff9000000000000ull | (uint32_t)misses[i];
         assert(!bb_kernel_run(p, data, 4128, 1, 0));
     }
+    bb_kernel_free(p);
+    // In contrast (-7)*0 must bail out to preserve -0.
+    ops[0] = op(2, 0, 128);
+    p = bb_kernel_build(ops, 1, 0);
+    data[0] = (uint32_t)-7;
+    assert(p && !bb_kernel_run(p, data, 4128, 1, 0));
     bb_kernel_free(p);
     // A small literal product followed by explicit int32 narrowing
     // can wrap. The corresponding untruncated operation must exit.
