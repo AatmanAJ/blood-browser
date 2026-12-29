@@ -12,23 +12,64 @@ priv const SORT_MIN_GALLOP: u64 = 7
 priv const SORT_SHORT: u64 = 16
 
 priv struct Tim {
-    f: Value
+    f: SortCallback
     gallop: u64 = SORT_MIN_GALLOP
     /// Start and length of what is sorted and waits to be merged, and the depth of the border behind it.
     runs: Vec<(u64, u64, u64)> = []
 }
 
+/// Only immutable program facts. Never retain an element, field value
+/// or address between comparisons. Ties take the original callback.
+@derive(Copy)
+priv struct SortCallback {
+    function: Value
+    numbers: bool = false
+    left: u32 = NIL
+    right: u32 = NIL
+}
+
+priv fn sort_callback(rt: Runtime, f: Value) -> SortCallback {
+    let plain = SortCallback { function:f }
+    if rt.host.jit.is_none() || rt.class_of(f) != CLASS_FUNCTION || rt.host.tools.recording_coverage ||
+        rt.depth == 0 || rt.depth >= rt.max_depth || rt.frames.len() >= 16000 ||
+        rt.no_gc == 0 || rt.open || rt.gc_stress || rt.recursion_guard && rt.depth >= rt.native_limit { return plain }
+    let info = rt.funcs[rt.hidden(f,0).ix()]
+    if rt.units[info.unit].realm != rt.realm || rt.top.to_u64()+4+info.regs.to_u64() > rt.max_stack { return plain }
+    if info.leaf == ((BIN+1) | (1<<16)) { return SortCallback { function:f, numbers:true } }
+    if !info.callback || info.prefix != 2 { return plain }
+    let .Some(sites) = compare_sites(rt, info.start+2, info.end, info.first_site) else { return plain }
+    SortCallback { function:f, left:sites.0, right:sites.1 }
+}
+
 /// Below zero when `x` goes before `y`.
-priv fn sort_order(mut rt: Runtime, f: Value, x: Value, y: Value) -> f64 fails { Throw } {
-    let result = rt.call_rooted(f, UNDEFINED, [x, y])?
+priv fn sort_order(mut rt: Runtime, f: SortCallback, x: Value, y: Value) -> f64 fails { Throw } {
+    if f.numbers && x.is_int() && y.is_int() && rt.fuel > 0 && !rt.terminated && !rt.out_of_memory {
+        rt.fuel -= 1
+        return x.as_num()-y.as_num()
+    }
+    if f.left != NIL && rt.fuel > 8 && !rt.gc_due && !rt.full_due && !rt.terminated &&
+        !rt.out_of_memory && rt.live_bytes+rt.debt <= rt.heap_limit {
+        let a = field_slot(rt,x,f.left)
+        let b = field_slot(rt,y,f.right)
+        if a != 0 && b != 0 {
+            let l = rt.val(a)
+            let r = rt.val(b)
+            if l.is_int() && r.is_int() && l != r {
+                rt.fuel -= 8
+                return l.as_num()-r.as_num()
+            }
+        }
+    }
+    let result = rt.call_rooted(f.function, UNDEFINED, [x, y])?
     let v = rt.to_number(result)?
     if v.is_nan() { 0.0 } else { v }
 }
 
 /// Sort `a` in place. Its values must be held elsewhere: the comparator may run a collection.
-priv fn tim_sort(mut rt: Runtime, f: Value, mut a: Vec<Value>) fails { Throw } {
+priv fn tim_sort(mut rt: Runtime, fn_value: Value, mut a: Vec<Value>) fails { Throw } {
     let n = a.len()
     if n < 2 { return }
+    let f = sort_callback(rt,fn_value)
     let t = Tim { f }
     if n < SORT_SHORT { insert_sorted(mut rt, f, mut a, 0, 0, n)?; return }
     // The shortest run is a share of the whole; what doesn't divide evenly is spread over the runs.
@@ -81,7 +122,7 @@ priv fn border_depth(start: u64, len: u64, next: u64, n: u64) -> u64 {
 }
 
 /// How far what starts at `low` is in order already; a strictly falling stretch is turned round.
-priv fn count_run(mut rt: Runtime, f: Value, mut a: Vec<Value>, low: u64, high: u64) -> u64 fails { Throw } {
+priv fn count_run(mut rt: Runtime, f: SortCallback, mut a: Vec<Value>, low: u64, high: u64) -> u64 fails { Throw } {
     if low + 1 == high { return 1 }
     let falls = sort_order(mut rt, f, a[low + 1], a[low])? < 0.0
     let at = low + 2
@@ -100,7 +141,7 @@ priv fn count_run(mut rt: Runtime, f: Value, mut a: Vec<Value>, low: u64, high: 
     at - low
 }
 
-priv fn insert_sorted(mut rt: Runtime, f: Value, mut a: Vec<Value>, low: u64, start: u64, high: u64) fails { Throw } {
+priv fn insert_sorted(mut rt: Runtime, f: SortCallback, mut a: Vec<Value>, low: u64, start: u64, high: u64) fails { Throw } {
     for i in (if start == low { start + 1 } else { start })..high {
         let pivot = a[i]
         let l = low
@@ -119,7 +160,7 @@ priv fn next_offset(offset: u64, most: u64) -> u64 { std.num.min(offset * 2 + 1,
 
 /// Where `key` goes in the `len` sorted values from `base`, before those equal to it (`left`) or after them. The search
 /// starts at `hint` and doubles its steps.
-priv fn gallop(mut rt: Runtime, f: Value, a: Vec<Value>, key: Value, base: u64, len: u64, hint: u64, left: bool) -> u64 fails { Throw } {
+priv fn gallop(mut rt: Runtime, f: SortCallback, a: Vec<Value>, key: Value, base: u64, len: u64, hint: u64, left: bool) -> u64 fails { Throw } {
     let last: u64 = 0
     let offset: u64 = 1
     // Whether `key` lies to the right of the value at `i`.
@@ -153,7 +194,7 @@ priv fn gallop(mut rt: Runtime, f: Value, a: Vec<Value>, key: Value, base: u64, 
     offset
 }
 
-priv fn beyond(mut rt: Runtime, f: Value, x: Value, key: Value, left: bool) -> bool fails { Throw } {
+priv fn beyond(mut rt: Runtime, f: SortCallback, x: Value, key: Value, left: bool) -> bool fails { Throw } {
     if left { sort_order(mut rt, f, x, key)? < 0.0 } else { !(sort_order(mut rt, f, key, x)? < 0.0) }
 }
 
