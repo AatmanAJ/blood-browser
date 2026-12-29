@@ -2,7 +2,8 @@ namespace js
 
 /// Loop-invariant code motion across a direct numeric call. For a
 /// function returning one exact sum linear in its parameter, distribute
-/// the parameter outside the inner loop. Run the outer SSA normally on
+/// the parameter outside the inner loop. For an independent call, pass
+/// the live argument and reduce just once. Run the outer SSA normally on
 /// the worker. The two coefficients live for *one request*: never cache
 /// a JS result, pointer, property slot or array validity across a call.
 @derive(Copy)
@@ -120,4 +121,3 @@ priv fn factor_reduction(mut rt: Runtime, caller: Frame, f: Value, argument: Val
     if !narrow && (start < -2147483648.0 || start > 2147483647.0) { return Factor {} }
     Factor { base:start.to_i64().to_i32(), slope:delta.to_i32(), turns:n.to_u32(), cost:n.to_u32()*(k.calls+1) }
 }
-
