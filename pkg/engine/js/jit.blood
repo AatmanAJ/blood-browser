@@ -15,6 +15,7 @@ priv struct Kernel {
     test_pc: u32 = 0
     exit_slot: u32 = 0
     callback: u32 = 0
+    update: u32 = NIL
     filter: bool = false
     callee: u32 = NIL
     method: u32 = NIL
@@ -71,6 +72,9 @@ priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) ->
     } else if k.callback == 0 {
         regs[k.acc] = 0
         regs[k.counter] = 1
+    } else if k.update != NIL {
+        regs[5] = RAW_ELEMENT
+        regs[k.acc] = 0
     } else {
         if k.callback == 2 { regs[5] = 0 }
         regs[4+k.callback] = RAW_ELEMENT
@@ -1245,4 +1249,96 @@ priv fn guarded_leaf(rt: Runtime, f: Value, mut k: Kernel) -> bool {
     k.guard = rel | ((limit-128)<<8)
     k.constant = true
     true
+}
+
+/// A single, final write to the same captured lexical cell that was
+/// read first. SET_SCOPED on an initialized cell is a direct write;
+/// the compiler emits separate throwing instructions for const, etc.
+/// No calls, getters, heap objects, receiver, other arguments or branches.
+priv fn plan_update(mut b: Builder) -> u16 {
+    if b.kernel_base+b.kernels.len().to_u32() > 1024 || b.code.len() < 5 || b.code.len() > 32 { return 0 }
+    let end = b.code.len()-1
+    if b.code[end] != RET { return 0 }
+    if b.code[end-1] & 65535 == LOAD { end -= 1 }
+    let first = b.code[1]
+    let r = (first>>8)&255
+    let level = (first>>16)&255
+    let write = b.code[end-1]
+    if first & 255 != SCOPED || r >= 128 || (r >= 1 && r <= 5) || level >= 128 ||
+        write != (SET_SCOPED | (r<<8) | (level<<17) | (first&0xFF00_0000)) { return 0 }
+    let k = Kernel { callback:3, heat:0, acc:r, update:CAPTURE | (level<<16) | (first>>24) }
+    if !lower_loop(b.code[2..end-1], mut k, 0, b.site_base) || !additive(k) { return 0 }
+    let id = b.kernel_base + b.kernels.len().to_u32()
+    b.kernels.push(k)
+    id.to_u16()
+}
+
+/// Commit only whole, in-budget chunks. At a fuel boundary execute a
+/// real rooted callback: apply ticks before the write, execute after it.
+/// Thus interruption sees exactly the completed prefix, and a requested
+/// collection gets the normal argument roots. Misses resume at the next
+/// unprocessed element, never replay a captured write.
+@inline(never)
+priv fn update_prefix(mut rt: Runtime, f: Value, array: Value, n: u32, item: u32) -> u32 fails { Throw } {
+    let number = rt.hidden(f, 0).ix()
+    let info = rt.funcs[number]
+    let k = rt.kernels[info.batch.to_u32()-1]
+    if k.update == NIL || rt.units[info.unit].realm != rt.realm ||
+        rt.no_gc != rt.entry.level+1 || rt.depth == 0 || rt.depth >= rt.max_depth ||
+        rt.frames.len() >= 15999 || rt.recursion_guard && rt.depth >= rt.native_limit ||
+        rt.top.to_u64()+info.regs.to_u64()+5 > rt.max_stack || rt.open || rt.gc_stress ||
+        rt.gc_due || rt.full_due || rt.fuel <= 0 || rt.out_of_memory || rt.terminated ||
+        rt.live_bytes+rt.debt > rt.heap_limit || rt.host.tools.recording_coverage { return 0 }
+    let list = rt.elems(array.ix())
+    if n > rt.list_cap(list) { return 0 }
+    let env = rt.hidden(f,1)
+    let target = env_slot(rt, scope_out(rt, env, (k.update>>16)&255), k.update&65535)
+    let sums: [i64;11] = [0;11]
+    for i in 0u32..k.count {
+        let s = k.inputs[i]
+        let value = if s >= CAPTURE {
+            let at = env_slot(rt, scope_out(rt, env, (s>>16)&255), s&65535)
+            if at == target { return 0 }
+            rt.val(at)
+        } else if s >= RHS_CONST { rt.consts[s^RHS_CONST] } else { Value.int((s-128).to_i32()) }
+        if !value.is_int() { return 0 }
+        sums[3+i] = value.as_int().to_i64()
+    }
+    let delta = total_sum(k, sums, 1, 0)
+    if !delta.is_number() || !delta.as_num().is_finite() || delta.as_num().abs() > 4503599627370496.0 { return 0 }
+    let by = delta.as_num().to_i64()
+    let sign = 0i64
+    for i in 0u32..k.length {
+        let op = k.ops[i]
+        if (op>>8)&255 == 2 { sign += 1 }
+        if op>>16 == 2 { sign += if op&1 == 0 { 1 } else { -1 } }
+    }
+    let start = list.to_u64()+1
+    let done = 0u32
+    let gc = rt.gc_count
+    while done < n {
+        if rt.gc_due || rt.full_due || rt.gc_count != gc || rt.fuel <= 0 { break }
+        let acc = rt.val(target)
+        if !acc.is_int() { break }
+        let take = std.num.min((rt.fuel.to_u32()-1)/8, std.num.min(n-done, 256-(done&255)))
+        let at = start+done.to_u64()
+        let total = sum_words(rt.heap[at..at+std.num.max(take,1).to_u64()])
+        if total == std.i64.MAX { break }
+        if done&255 == 0 { rt.poll()? }
+        if take == 0 || rt.fuel <= 0 {
+            let v = rt.list_get(list,done)
+            rt.put(item,v)
+            let _ = rt.call_rooted(f, UNDEFINED, [v, Value.uint(done.to_u64()), array])?
+            done += 1
+        } else {
+            // At most 31 turns and 21 int32 terms: every partial sum
+            // is an exactly representable integer, including on overflow.
+            let value = acc.as_int().to_i64() + by*take.to_i64() + total*sign
+            rt.fuel -= (take*8).to_i32()
+            rt.heap[target] = Value.num(value.to_f64()).bits
+            rt.host.jit_stats.folded += take.to_u64()
+            done += take
+        }
+    }
+    done
 }

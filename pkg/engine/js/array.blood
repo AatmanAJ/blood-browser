@@ -278,7 +278,10 @@ priv fn array_callback(mut rt: Runtime, o: Value, n: u64, id: u32, a: Args) -> V
             rt.set_array_len(result.ix(), n.to_u32())
         }
     }
-    for j in 0..n {
+    let begin = if batch && id == 24 && receiver.is_undefined() {
+        update_prefix(mut rt, f, o, n.to_u32(), item)?.to_u64()
+    } else { 0u64 }
+    for j in begin..n {
         if j % 256 == 0 { rt.poll()? }
         let i = if id >= 28 { n - j - 1 } else { j }
         // The callback can shrink or reallocate the source, remove an

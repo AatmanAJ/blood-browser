@@ -469,6 +469,8 @@ priv fn compile(mut rt: Runtime, number: u32) fails { Throw } {
             rt.funcs[number].callback = simple_callback(b.code, prefix, b.high)
             if b.kernel_base != 0 && rt.funcs[number].callback && prefix == ast.arity {
                 rt.funcs[number].batch = plan_callback(mut b, prefix)
+            } else if b.kernel_base != 0 && prefix == 1 && ast.arity == 1 {
+                rt.funcs[number].batch = plan_update(mut b)
             }
             rt.funcs[number].expression = summarize(b.code, prefix, ast.kind is .Arrow, b.site_base)
             if prefix == ast.arity && rt.funcs[number].expression.op == 0 {
