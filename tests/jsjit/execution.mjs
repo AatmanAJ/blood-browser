@@ -85,6 +85,24 @@ function check() {
   values.push(typed(short,400,1));
   const detached=typeof buffer.transfer==='function'?(buffer.transfer(),short):new Uint32Array(0);
   values.push(typed(detached,400,2));
+  const m=new Map(), set=new Set();
+  for(let i=0;i<600;i++){
+    const k=i%97;
+    set.add(k).add(k);
+    m.set(k,{v:i});
+    if(i%7===0){ set.delete(k); m.delete(k) }
+    values.push(set.has(k),m.has(k),m.get(k)?.v);
+  }
+  set.add(-0);m.set(-0,"zero");
+  values.push(set.has(0),m.get(0),set.size,m.size);
+  set.add=function(k){hits++;return k};
+  values.push(set.add(4),hits);
+  const re=/^a([0-9]+)/;
+  for(let i=0;i<129;i++)values.push(re.test('a'+i),RegExp.$1);
+  re.lastIndex={valueOf(){hits++;return 0}};
+  values.push(re.test('a34'),hits);
+  Object.defineProperty(re,'exec',{get(){hits++;return ()=>null}});
+  values.push(re.test('a0'),hits);
   return values.join('|');
 }
 

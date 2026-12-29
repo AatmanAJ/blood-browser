@@ -334,9 +334,25 @@ priv fn rx_exec(mut rt: Runtime, o: Value, text: Value) -> Value fails { Throw }
     rx_dispatch_exec(mut rt, o, text, false)?
 }
 
+/// Only a single own lastIndex and a direct, live data property
+/// containing this realm's original exec can elide generic lookup.
+priv fn ordinary_exec(rt: Runtime, o: Value) -> bool {
+    if rt.class_of(o) != CLASS_REGEXP || rt.heap[o.ix()] & HF_LAZY != 0 { return false }
+    let shape = rt.shape_of(o.ix())
+    let p = rt.shapes[shape].proto
+    if p != rt.proto(P_REGEXP).ix() || rt.shapes[shape].count != 1 ||
+        rt.prop_at(shape, 0).key != js.sym.LAST_INDEX.bits || rt.heap[p] & HF_LAZY != 0 { return false }
+    let parent = rt.shape_of(p)
+    let i = rt.find_prop(parent, js.sym.EXEC)
+    if i == NIL { return false }
+    let prop = rt.prop_at(parent, i)
+    prop.flags & ACCESSOR == 0 && rt.val(rt.slot_at(p, parent, prop.slot)) == rt.proto(F_RX_EXEC)
+}
+
 /// Always do Get(exec), including getters. Only the original intrinsic
 /// can skip constructing a result array when the caller just needs a bit.
 priv fn rx_dispatch_exec(mut rt: Runtime, o: Value, text: Value, testing: bool) -> Value fails { Throw } {
+    if testing && ordinary_exec(rt, o) { return rx_builtin_exec(mut rt, o, text, true)? }
     let exec = rt.get(o, js.sym.EXEC)?
     if (!testing || exec != rt.proto(F_RX_EXEC)) && rt.is_callable(exec) {
         let result = rt.call(exec, o, [text])?
@@ -355,7 +371,17 @@ priv fn rx_cached_slot(rt: Runtime, o: Value) -> u64 {
 }
 
 priv fn rx_builtin_exec(mut rt: Runtime, o: Value, text: Value, testing: bool) -> Value fails { Throw } {
-    let index = rt.to_length(rt.get(o, js.sym.LAST_INDEX)?)?
+    // Genuine RegExp has a non-configurable own lastIndex. A
+    // conversion can reenter JS: keep it before consulting the cache.
+    let shape = rt.shape_of(o.ix())
+    let last = EMPTY
+    if rt.shapes[shape].count != 0 && rt.heap[o.ix()] & HF_LAZY == 0 {
+        let p = rt.prop_at(shape, 0)
+        if p.key == js.sym.LAST_INDEX.bits && p.flags & ACCESSOR == 0 {
+            last = rt.val(rt.slot_at(o.ix(), shape, p.slot))
+        }
+    }
+    let index = rt.to_length(if last.is_empty() { rt.get(o, js.sym.LAST_INDEX)? } else { last })?
     let slot = rx_cached_slot(rt, o)
     if slot == RX_KEPT {
         slot = rx_compile(mut rt, o, rt.hidden(o, 0), rt.hidden(o, 1))?
