@@ -24,7 +24,7 @@ priv fn render_worker(job: Job, mut cache: web.WorkerFonts) -> Output needs { st
     let trace_turns = job.timings && std.sys.Env.var("BLOOD_LOAD_TRACE") == .Some("1")
     config.trace_transport = trace_turns
     let ready = std.perf.now_ns()
-    let prime = !cache.has_ua() && job.what is .Screenshot | .Markdown | .Text
+    let prime = !cache.has_ua() && !(job.what is .Html | .Metadata)
     let (out, finished) = net.with_io_prepared(config, { =>
         let start = std.perf.now_ns()
         let ua = if prime { css.UaCache.parse() } else { css.UaCache.empty() }

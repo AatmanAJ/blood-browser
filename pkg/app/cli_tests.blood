@@ -215,3 +215,35 @@ test "root help decorates only color terminals" {
     assert decorated.contains("\n\u{1b}[38;5;160m    ▀███▀\u{1b}[0m\n\n\u{1b}[1mBLOOD BROWSER\u{1b}[0m\nCapture, inspect and automate web pages.\n")
     assert root_help(true, false) == INTRO && root_help(false, true) == INTRO
 }
+
+test "fast CLI parser agrees with page_spec across options, short flags, aliases and fallbacks" {
+    provide { std.sys.Host } {
+        let cases: Vec<(What, Vec<str>)> = [
+            (.Screenshot, ["screenshot", "--width", "800", "--height", "600", "--scale", "1", "-o", "shot.png", "http://127.0.0.1:8080/small"]),
+            (.Screenshot, ["screenshot", "localhost:3000", "example.com", "--no-js", "--dark", "--viewport=300x200", "--scale", "2", "-j2", "--timeout-ms", "120", "-H", "A: b", "-b", "c=d", "--block", "image,font", "--timings", "--json", "--sync"]),
+            (.Markdown, ["markdown", "example.test", "--block-hosts", "Ads.example, stats.example,", "--block", "image", "--block-hosts", "*.cdn.example", "--no-links", "--no-images", "--prefer-markdown", "--main-only", "--wait-until", "load", "--wait-selector", "#main"]),
+            (.Pdf, ["pdf", "--paper", "A4", "--margin", "10mm", "--page-ranges", "1-2", "--landscape", "--print-background", "--header-footer", "--tagged-pdf", "-o", "out.pdf", "example.com"]),
+            (.Screenshot, ["screenshot", "-oshot.jpg", "--quality", "75", "--full-page", "--transparent", "--animations", "freeze", "--text-aa=lcd", "--fixed-font", "DejaVu Sans Mono", "-A", "Custom/1", "--language", "en-US", "--insecure", "--clock-ms", "1700000000000", "--seed", "s1", "--timezone", "UTC", "example.com"]),
+            (.Render, ["render", "--html", "<button>ok</button>", "--actions", r#"[{"click":"button"}]"#, "--outputs", "markdown,html", "--delay-ms", "10", "--advance-ms", "20", "--settle-ms", "500", "--wait-function", "true", "--selector", "button"]),
+            (.Tables, ["tables", "--format", "csv", "example.com"]),
+            (.Evaluate, ["eval", "example.com", "document.title"]),
+            (.Html, ["html", "--", "example.com"])
+        ]
+        for c in cases {
+            let fast = fast_parse_batch(c.0, c.1.clone())?
+            assert fast.is_some()
+            let .Some(fb) = move fast else { continue }
+            let full = batch(c.0, cli.matches(page_spec(), c.1.slice(1, c.1.len()))?)?
+            assert fb.job.encode() == full.job.encode()
+            assert fb.urls == full.urls && fb.output == full.output && fb.synced == full.synced
+            assert fb.json == full.json && fb.width == full.width
+        }
+        // Help, unknown flags, missing values, and invalid flag=value must fall back to page_spec().
+        assert !fast_syntax_ok(["screenshot", "--help"])
+        assert !fast_syntax_ok(["screenshot", "-h"])
+        assert !fast_syntax_ok(["screenshot", "--unknown", "example.com"])
+        assert !fast_syntax_ok(["screenshot", "--width"])
+        assert !fast_syntax_ok(["screenshot", "--dark=true", "example.com"])
+        assert !fast_syntax_ok(["screenshot", "--width", "100", "--width", "200", "example.com"])
+    }
+}

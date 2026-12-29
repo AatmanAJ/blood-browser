@@ -206,6 +206,76 @@ priv struct Batch {
     width: u64
 }
 
+priv struct BatchExtras {
+    viewport: Option<str> = .None
+    actions: Option<str> = .None
+    outputs: Option<str> = .None
+    cookie_file: Option<str> = .None
+    urls_file: Option<str> = .None
+    blocks: Vec<str> = []
+    block_hosts: Vec<str> = []
+    operands: Vec<str> = []
+    output: str = "-"
+    concurrency: str = ""
+    synced: bool = false
+    has_width: bool = false
+    has_height: bool = false
+    has_format: bool = false
+}
+
+priv fn finalize_batch(what: What, move r: ApiRequest, move ex: BatchExtras, mut stdin: str) -> Batch needs { std.sys.Fs, std.sys.Stdio } fails { ApiError, std.sys.IoError } {
+    if ex.viewport is .Some(vp) {
+        if ex.has_width || ex.has_height { fail bad("choose --viewport or --width and --height") }
+        let dims = vp.ascii_lower_str().split("x")
+        if dims.len() != 2 { fail bad("write --viewport as WIDTHxHEIGHT") }
+        set_field(mut r, "width", .Str(dims[0].clone()), true)?
+        set_field(mut r, "height", .Str(dims[1].clone()), true)?
+    }
+    if ex.actions is .Some(act) {
+        let v = std.json.decode_value_bytes(option_text("actions", act, mut stdin)?, 16) ?? fail bad("invalid actions JSON")
+        set_field(mut r, "actions", v, false)?
+    }
+    if ex.outputs is .Some(outs) {
+        for name in outs.split(",") { add_output(mut r.job, name.trim_view())? }
+    }
+    if ex.cookie_file is .Some(cf) {
+        let bytes = std.sys.Fs.read(cf)?
+        cookies_from(mut r, std.text.from_utf8_slice(bytes) ?? fail bad("cookie file isn't UTF-8"))?
+    }
+    if !ex.blocks.is_empty() { set_field(mut r, "block", .Str(std.text.join(ex.blocks, ",")), true)? }
+    if !ex.block_hosts.is_empty() { set_field(mut r, "block_hosts", .Str(std.text.join(ex.block_hosts, ",")), true)? }
+    let urls: Vec<str> = []
+    if ex.operands.len() >= 2 {
+        if what is .Evaluate && r.job.source == "" { r.job.source = option_text("script", ex.operands.pop() ?? "", mut stdin)? }
+        if what is .Extract && r.job.spec == "" { r.job.spec = option_text("spec", ex.operands.pop() ?? "", mut stdin)? }
+    }
+    for url in ex.operands { urls.push(tidy_url(url)?) }
+    if ex.urls_file is .Some(uf) {
+        let bytes = read_urls_file(uf)?
+        listed_urls(mut urls, std.text.from_utf8_slice(bytes) ?? fail bad("--urls-file isn't UTF-8"))?
+    }
+    if urls.len() == 0 { urls.push("") }
+    r.job.url = urls[0].clone()
+    check_job(r.job)?
+    if !ex.has_format && (ex.output.ascii_lower_str().ends_with(".jpg") || ex.output.ascii_lower_str().ends_with(".jpeg")) {
+        r.job.format = .Jpeg
+    }
+    if urls.len() > 1 && ex.output != "-" && !ex.output.contains("{n}") { fail bad("use {n} in --output for multiple URLs") }
+    let width = if ex.concurrency == "" { 4u64 } else { want_u64("concurrency", .Str(ex.concurrency.clone()), true, 1, 64)? }
+    let json = r.json || r.job.timings || (urls.len() > 1 && ex.output == "-")
+    Batch { job: move r.job, urls, output: ex.output.clone(), synced: ex.synced, json, width }
+}
+
+priv fn attach_jar(mut b: Batch, jar: str) needs { std.sys.Fs } fails { ApiError, std.sys.IoError } {
+    if jar == "" || jar == "-" || jar == b.output.replace("{n}", "1") || b.urls.len() != 1 { fail bad("use a separate cookie jar path with one URL") }
+    b.job.session_jar = .Some([])
+    if std.sys.Fs.exists(jar)? {
+        let bytes = std.sys.Fs.read(jar)?
+        b.job.session_jar = .Some(std.json.decode_bytes<Vec<net.Cookie>>(bytes) ?? fail bad("invalid cookie jar"))
+    }
+    b.jar = jar.clone()
+}
+
 priv fn batch(what: What, m: cli.Matches) -> Batch needs { std.sys.Fs, std.sys.Stdio } fails { ApiError, std.sys.IoError } {
     let r = ApiRequest { job: Job { what, native_depth: NATIVE_DEPTH } }
     let stdin = ""
@@ -219,51 +289,23 @@ priv fn batch(what: What, m: cli.Matches) -> Batch needs { std.sys.Fs, std.sys.S
     for name in ["landscape","print-background","header-footer","tagged-pdf","dark","full-page","transparent","main-only","prefer-markdown","insecure","json","timings"] {
         if has(m, name) { set_field(mut r, name.replace("-", "_"), .Bool(true), true)? }
     }
-    if has(m, "viewport") {
-        if has(m, "width") || has(m, "height") { fail bad("choose --viewport or --width and --height") }
-        let dims = value(m, "viewport", "").ascii_lower_str().split("x")
-        if dims.len() != 2 { fail bad("write --viewport as WIDTHxHEIGHT") }
-        set_field(mut r, "width", .Str(dims[0].clone()), true)?
-        set_field(mut r, "height", .Str(dims[1].clone()), true)?
-    }
-    if has(m, "actions") {
-        let v = std.json.decode_value_bytes(option_text("actions", value(m, "actions", ""), mut stdin)?, 16) ?? fail bad("invalid actions JSON")
-        set_field(mut r, "actions", v, false)?
-    }
-    if has(m, "outputs") {
-        for name in value(m, "outputs", "").split(",") { add_output(mut r.job, name.trim_view())? }
-    }
-    if has(m, "cookie-file") {
-        let bytes = std.sys.Fs.read(value(m, "cookie-file", ""))?
-        cookies_from(mut r, std.text.from_utf8_slice(bytes) ?? fail bad("cookie file isn't UTF-8"))?
-    }
-    if has(m, "block") { set_field(mut r, "block", .Str(std.text.join(values(m, "block"), ",")), true)? }
-    if has(m, "block-hosts") { set_field(mut r, "block_hosts", .Str(std.text.join(values(m, "block-hosts"), ",")), true)? }
     r.job.links = !has(m, "no-links")
     r.job.images = !has(m, "no-images")
     r.job.scripts = !has(m, "no-javascript")
-    let urls: Vec<str> = []
-    let operands = values(m, "url")
-    if operands.len() >= 2 {
-        if what is .Evaluate && r.job.source == "" { r.job.source = option_text("script", operands.pop() ?? "", mut stdin)? }
-        if what is .Extract && r.job.spec == "" { r.job.spec = option_text("spec", operands.pop() ?? "", mut stdin)? }
+    let ex = BatchExtras {
+        viewport: if has(m, "viewport") { .Some(value(m, "viewport", "")) } else { .None }
+        actions: if has(m, "actions") { .Some(value(m, "actions", "")) } else { .None }
+        outputs: if has(m, "outputs") { .Some(value(m, "outputs", "")) } else { .None }
+        cookie_file: if has(m, "cookie-file") { .Some(value(m, "cookie-file", "")) } else { .None }
+        urls_file: if has(m, "urls-file") { .Some(value(m, "urls-file", "")) } else { .None }
+        blocks: if has(m, "block") { values(m, "block") } else { [] }
+        block_hosts: if has(m, "block-hosts") { values(m, "block-hosts") } else { [] }
+        operands: values(m, "url")
+        output: value(m, "output", "-")
+        concurrency: if has(m, "concurrency") { value(m, "concurrency", "") } else { "" }
+        synced: has(m, "sync"), has_width: has(m, "width"), has_height: has(m, "height"), has_format: has(m, "format")
     }
-    for url in operands { urls.push(tidy_url(url)?) }
-    if has(m, "urls-file") {
-        let bytes = read_urls_file(value(m, "urls-file", ""))?
-        listed_urls(mut urls, std.text.from_utf8_slice(bytes) ?? fail bad("--urls-file isn't UTF-8"))?
-    }
-    if urls.len() == 0 { urls.push("") }
-    r.job.url = urls[0].clone()
-    check_job(r.job)?
-    let output = value(m, "output", "-")
-    if !has(m, "format") && (output.ascii_lower_str().ends_with(".jpg") || output.ascii_lower_str().ends_with(".jpeg")) {
-        r.job.format = .Jpeg
-    }
-    if urls.len() > 1 && output != "-" && !output.contains("{n}") { fail bad("use {n} in --output for multiple URLs") }
-    let width = number(m, "concurrency", 4, 1, 64)?
-    let json = r.json || r.job.timings || (urls.len() > 1 && output == "-")
-    Batch { job: move r.job, urls, output, synced: has(m, "sync"), json, width }
+    finalize_batch(what, move r, move ex, mut stdin)?
 }
 
 priv fn page_exit(kind: FailKind) -> u8 {
@@ -305,6 +347,158 @@ priv fn emit(b: Batch, n: u64, move o: Output) -> u8 needs { std.sys.Host, std.o
     code
 }
 
+/// Option code for the direct CLI parser:
+/// 0 = unknown, 1..16 = flag, 20..23 = repeatable option, 30..66 = single option.
+priv fn fast_opt_code(name: str) -> u8 {
+    match name {
+        "sync" => 1, "no-links" => 2, "no-images" => 3, "no-javascript" | "no-js" => 4
+        "landscape" => 5, "print-background" => 6, "header-footer" => 7, "tagged-pdf" => 8
+        "dark" => 9, "full-page" => 10, "transparent" => 11, "main-only" => 12
+        "prefer-markdown" => 13, "insecure" => 14, "json" => 15, "timings" => 16
+        "header" => 20, "cookie" => 21, "block" => 22, "block-hosts" => 23
+        "output" => 30, "concurrency" => 31, "urls-file" => 32, "viewport" => 33
+        "script" => 34, "spec" => 35, "actions" => 36, "outputs" => 37
+        "cookie-file" => 38, "cookie-jar" => 39, "width" => 40, "height" => 41
+        "format" => 42, "timeout" | "timeout-ms" => 43, "wait-for" | "wait-selector" => 44
+        "page-ranges" => 45, "text-aa" => 46, "fixed-font" => 47, "wait-until" => 48
+        "wait-function" => 49, "delay-ms" => 50, "advance-ms" => 51, "settle-ms" => 52
+        "user-agent" => 53, "no-proxy" => 54, "clock-ms" => 55
+        "html" => 56, "scale" => 57, "paper" => 58, "margin" => 59, "selector" => 60
+        "quality" => 61, "animations" => 62, "language" => 63, "proxy" => 64
+        "seed" => 65, "timezone" => 66
+        _ => 0
+    }
+}
+
+priv fn fast_short_code(c: u8) -> u8 {
+    match c { 'o' => 30, 'j' => 31, 'H' => 20, 'b' => 21, 'A' => 53, _ => 0 }
+}
+
+/// Validate syntax of `args[1..]` without allocating `page_spec()`. Returns false to fall back to
+/// `cli.matches` for `--help`, unknown flags, missing values, or duplicate single options.
+priv fn fast_syntax_ok(args: Vec<str>) -> bool {
+    let seen: u64 = 0
+    let after_dd = false
+    let i: u64 = 1
+    while i < args.len() {
+        let a: view str = args[i]
+        i += 1
+        if after_dd || !a.starts_with("-") || a == "-" { continue }
+        if a == "--" { after_dd = true; continue }
+        let code: u8 = 0
+        let has_val = false
+        if a.starts_with("--") {
+            let eq = a.find("=") ?? a.len()
+            has_val = eq < a.len()
+            code = fast_opt_code(a[2..eq])
+            if code == 0 { return false }
+            if code < 20 { if has_val { return false }; continue }
+        } else {
+            code = fast_short_code(a.byte(1))
+            if code == 0 || (a.len() > 2 && a.byte(2) == '=') { return false }
+            has_val = a.len() > 2
+        }
+        if code >= 30 {
+            let bit = 1u64 << (code - 30).to_u64()
+            if seen & bit != 0 { return false }
+            seen |= bit
+        }
+        if !has_val {
+            if i >= args.len() || args[i] is "--help" | "-h" { return false }
+            i += 1
+        }
+    }
+    true
+}
+
+priv fn fast_field_key(code: u8) -> str {
+    match code {
+        20 => "header", 21 => "cookie", 40 => "width", 41 => "height", 42 => "format"
+        43 => "timeout_ms", 44 => "wait_for", 45 => "page_ranges", 46 => "text_aa"
+        47 => "fixed_font", 48 => "wait_until", 49 => "wait_function", 50 => "delay_ms"
+        51 => "advance_ms", 52 => "settle_ms", 53 => "user_agent", 54 => "no_proxy"
+        55 => "clock_ms", 56 => "html", 57 => "scale", 58 => "paper", 59 => "margin"
+        60 => "selector", 61 => "quality", 62 => "animations", 63 => "language"
+        64 => "proxy", 65 => "seed", _ => "timezone"
+    }
+}
+
+/// Direct single-pass parser for page commands; avoids constructing `page_spec()` and running
+/// `cli.matches` on normal CLI invocations. Returns `.None` to delegate help/usage errors.
+priv fn fast_parse_batch(what: What, args: Vec<str>) -> Option<Batch> needs { std.sys.Fs, std.sys.Stdio } fails { ApiError, std.sys.IoError } {
+    if !fast_syntax_ok(args) { return .None }
+    let r = ApiRequest { job: Job { what, native_depth: NATIVE_DEPTH } }
+    let ex = BatchExtras {}
+    let script_raw: Option<str> = .None
+    let spec_raw: Option<str> = .None
+    let jar_raw: Option<str> = .None
+    let after_dd = false
+    let i: u64 = 1
+    while i < args.len() {
+        let a: view str = args[i]
+        i += 1
+        if after_dd || !a.starts_with("-") || a == "-" {
+            ex.operands.push(base.own(a))
+            continue
+        }
+        if a == "--" { after_dd = true; continue }
+        let code: u8 = 0
+        let val: str = ""
+        if a.starts_with("--") {
+            let eq = a.find("=") ?? a.len()
+            code = fast_opt_code(a[2..eq])
+            if code >= 20 {
+                val = if eq < a.len() { base.own(a[eq + 1..]) } else { let v = args[i].clone(); i += 1; v }
+            }
+        } else {
+            code = fast_short_code(a.byte(1))
+            val = if a.len() > 2 { base.own(a[2..]) } else { let v = args[i].clone(); i += 1; v }
+        }
+        match code {
+            1 => ex.synced = true
+            2 => r.job.links = false
+            3 => r.job.images = false
+            4 => r.job.scripts = false
+            5 => r.job.landscape = true
+            6 => r.job.print_background = true
+            7 => r.job.header_footer = true
+            8 => r.job.tagged_pdf = true
+            9 => r.job.dark = true
+            10 => r.job.full_page = true
+            11 => r.job.transparent = true
+            12 => r.job.main_only = true
+            13 => r.job.prefer_markdown = true
+            14 => r.job.insecure = true
+            15 => r.json = true
+            16 => r.job.timings = true
+            22 => ex.blocks.push(move val)
+            23 => ex.block_hosts.push(move val)
+            30 => ex.output = move val
+            31 => ex.concurrency = move val
+            32 => ex.urls_file = .Some(move val)
+            33 => ex.viewport = .Some(move val)
+            34 => script_raw = .Some(move val)
+            35 => spec_raw = .Some(move val)
+            36 => ex.actions = .Some(move val)
+            37 => ex.outputs = .Some(move val)
+            38 => ex.cookie_file = .Some(move val)
+            39 => jar_raw = .Some(move val)
+            _ => {
+                if code == 40 { ex.has_width = true }
+                else if code == 41 { ex.has_height = true }
+                else if code == 42 { ex.has_format = true }
+                set_field(mut r, fast_field_key(code), .Str(val), true)?
+            }
+        }
+    }
+    let stdin = ""
+    if script_raw is .Some(v) { set_field(mut r, "script", .Str(option_text("script", v, mut stdin)?), true)? }
+    if spec_raw is .Some(v) { set_field(mut r, "spec", .Str(option_text("spec", v, mut stdin)?), true)? }
+    let b = finalize_batch(what, move r, move ex, mut stdin)?
+    if jar_raw is .Some(jar) { attach_jar(mut b, jar)? }
+    .Some(move b)
+}
+
 /// A bare URL needs neither the option grammar nor a copy of the arguments.
 /// Use the ordinary validations and job defaults, including for errors.
 priv fn parse_batch(what: What, args: Vec<str>) -> Batch needs { std.sys.Fs, std.sys.Stdio } fails { ApiError, cli.Usage, std.sys.IoError } {
@@ -314,18 +508,10 @@ priv fn parse_batch(what: What, args: Vec<str>) -> Batch needs { std.sys.Fs, std
         let urls: Vec<str> = [job.url.clone()]
         return Batch { job: move job, urls, output: "-", synced: false, json: false, width: 4 }
     }
+    if move fast_parse_batch(what, args)? is .Some(b) { return move b }
     let m = cli.matches(page_spec(), args.slice(1, args.len()))?
     let b = batch(what, m)?
-    let jar = value(m, "cookie-jar", "")
-    if has(m, "cookie-jar") {
-        if jar == "" || jar == "-" || jar == b.output.replace("{n}", "1") || b.urls.len() != 1 { fail bad("use a separate cookie jar path with one URL") }
-        b.job.session_jar = .Some([])
-        if std.sys.Fs.exists(jar)? {
-            let bytes = std.sys.Fs.read(jar)?
-            b.job.session_jar = .Some(std.json.decode_bytes<Vec<net.Cookie>>(bytes) ?? fail bad("invalid cookie jar"))
-        }
-    }
-    b.jar = move jar
+    if has(m, "cookie-jar") { attach_jar(mut b, value(m, "cookie-jar", ""))? }
     move b
 }
 
