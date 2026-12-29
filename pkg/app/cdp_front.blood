@@ -886,15 +886,12 @@ priv fn serve_profile(move cfg: CdpConfig, profile:str) -> u8 needs { std.sys.Ho
     }
     let signals = std.sys.Signals.open([.Term, .Int])?
     defer { std.sys.Signals.close(move signals) ?? () }
-    let env: Vec<str> = []
+    let env: Vec<str> = if cfg.tool_policy.enabled { tool_worker_env() } else { [] }
     for e in std.sys.inherited_env() {
         let hide = false
         for h in HIDDEN_ENV { if e.starts_with(h) { hide = true } }
         if !hide && !cfg.tool_policy.enabled { env.push(e.clone()) }
     }
-    // Tool workers deliberately inherit no host environment. Keep
-    // native code off there, including when the parent explicitly opted out.
-    if cfg.tool_policy.enabled { env.push("BLOOD_JS_JIT=0") }
     let f = Front {
         cfg: move cfg, poller: std.sys.Poll.open()?, port, browser_id: uuid(), by_sid: Map.new(), env
         scratch: std.bytes.Bytes.zeroed(262_144)
@@ -969,3 +966,7 @@ priv fn serve_profile(move cfg: CdpConfig, profile:str) -> u8 needs { std.sys.Ho
     if end is .Err(e) { fail e }
     0
 }
+
+/// No inherited host strings for MCP, run or agent pages. The explicit
+/// local opt-out prevents an empty environment from selecting native code.
+priv fn tool_worker_env() -> Vec<str> { ["BLOOD_JS_JIT=0"] }
