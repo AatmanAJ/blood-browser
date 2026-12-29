@@ -23,7 +23,7 @@ pub fn Host.attach_jit(mut h: Host, move port: Option<jsjit.Port>) {
 priv fn renew_jit(mut h: Host) {
     let old = std.mem.replace(mut h.jit, .None)
     if move old is .Some(port) {
-        h.jit = .Some(jsjit.Port.renew(move port))
+        h.attach_jit(.Some(jsjit.Port.renew(move port)))
         h.jit_stats.pages = 0
     }
 }
