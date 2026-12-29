@@ -146,7 +146,7 @@ priv struct JsonWriter {
     out: std.bytes.Bytes, gap: Vec<u8>, path: Vec<Value>
     replacer: Value, filter: bool, names: Vec<Key>
     // One shape per serialization, no JS values kept between rows.
-    record: u32 = 0, collection: u64 = 0
+    record: u32 = 0, collection: u64 = 0, parent_shape: u32 = 0
     headers: std.bytes.Bytes = std.bytes.Bytes.new()
     offsets: [u32; 9] = [0; 9]
 }
@@ -290,6 +290,15 @@ priv fn compact_row(mut rt: Runtime, mut w: JsonWriter, obj: Value) -> bool fail
         }
         w.record = shape
         w.collection = rt.gc_count
+        // Certify an absent toJSON on an ordinary one-hop prototype.
+        // Dictionaries can change in place and never qualify.
+        w.parent_shape = 0
+        if s.proto == rt.proto(P_OBJECT).ix() && rt.heap[s.proto] & HF_LAZY == 0 &&
+            rt.find_prop(shape, js.sym.TO_JSON) == NIL {
+            let parent = rt.shape_of(s.proto)
+            if rt.shapes[parent].proto == 0 && rt.shapes[parent].flags & SF_DICT == 0 &&
+                rt.find_prop(parent, js.sym.TO_JSON) == NIL { w.parent_shape = parent }
+        }
     }
     let values: [Value; 8] = [UNDEFINED; 8]
     for i in 0u32..s.count {
@@ -326,6 +335,7 @@ priv fn json_container(mut rt: Runtime, mut w: JsonWriter, v: Value) fails { Thr
     w.path.push(v)
     w.out.push_byte(if array { '[' } else { '{' })
     let any = false
+    let dense = array && !w.filter && w.gap.is_empty() && w.replacer.is_undefined() && rt.class_of(v) == CLASS_ARRAY
     for i in 0..count {
         if i % 1024 == 0 { rt.poll()? }
         let slot: u32 = 0
@@ -342,6 +352,21 @@ priv fn json_container(mut rt: Runtime, mut w: JsonWriter, v: Value) fails { Thr
             json_quote(mut rt, mut w, name)
             w.out.push_byte(':')
             if !w.gap.is_empty() { w.out.push_byte(' ') }
+        }
+        // The array or its prototype could have changed on the last
+        // general-path element. Check again before every direct read.
+        if dense && w.parent_shape != 0 && w.record != 0 && w.collection == rt.gc_count && rt.nesting < MAX_DATA_NESTING {
+            let list = rt.elems(v.ix())
+            if i < rt.list_cap(list) {
+                let x = rt.list_get(list, i.to_u32())
+                if x.is_object() && rt.shape_of(x.ix()) == w.record &&
+                    rt.shape_of(rt.shapes[w.record].proto) == w.parent_shape && !w.path.contains(x) &&
+                    compact_row(mut rt, mut w, x)? {
+                    if w.out.len() > std.num.min(MAX_STRING.to_u64(), rt.heap_limit) { fail rt.range_error("JSON output too long") }
+                    any = true
+                    continue
+                }
+            }
         }
         if !json_write(mut rt, mut w, v, k, slot)? {
             if !array { w.out.truncate(checkpoint); continue }

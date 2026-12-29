@@ -23,3 +23,22 @@ test "JSON record shortcuts respect hooks, omissions and mutation" {
         first+JSON.stringify(o,function(k,v){if(k==='a')this.b++;return v})
         """, "{\"a\":1}{\"a\":3,\"b\":5}")?
 }
+
+test "the compact writer rechecks prototype hooks after intervening array getters" {
+    verify_script("""
+        let calls=0, a=[{x:1},{x:2},{x:3},{x:4}];
+        Object.defineProperty(a,1,{get(){
+            Object.defineProperty(Object.prototype,'toJSON',{configurable:true,get(){
+                calls++; return function(){return this.x+10}
+            }});
+            return {x:2}
+        }});
+        let text=JSON.stringify(a); delete Object.prototype.toJSON;
+        text+':'+calls
+        """, "[{\"x\":1},12,13,14]:3")?
+    verify_script("""
+        let a=[{x:1},{x:2},{x:3}];
+        Object.defineProperty(a,1,{get(){ delete a[2]; return 7 }});
+        JSON.stringify(a)
+        """, "[{\"x\":1},7,null]")?
+}
