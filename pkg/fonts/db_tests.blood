@@ -353,3 +353,18 @@ test "a descent of the wrong sign is taken as it is written, so the font's lines
     assert a.descent == 20.0
     assert b.descent == -20.0
 }
+
+test "into_installed and clear_web drop web fonts and fallback while keeping installed files" {
+    let db = fix_db(FIX_SIMPLE)
+    assert db.add_web(WebFace { family: "TempWeb" }, fix(FIX_WEB))
+    let _ = embedded(mut db, Query { families: ["Missing"] })
+    assert !db.web.is_empty() && db.last_resort.is_some()
+    assert db.clear_web()
+    assert db.web.is_empty() && db.last_resort.is_none() && db.has_file("/fix.ttf") && db.missing().is_empty()
+    assert db.path_of(db.select(Query { families: ["TempWeb", "Fix Sans"] }, 'A')) == "/fix.ttf"
+    assert db.add_web(WebFace { family: "TempWeb2" }, fix(FIX_WEB))
+    let _ = embedded(mut db, Query { families: ["Missing"] })
+    let .Some(clean) = FontDb.into_installed(move db) else { assert false; return }
+    assert clean.web.is_empty() && clean.last_resort.is_none() && clean.has_file("/fix.ttf")
+    assert clean.path_of(clean.select(Query { families: ["TempWeb2", "Fix Sans"] }, 'A')) == "/fix.ttf"
+}
