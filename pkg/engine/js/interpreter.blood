@@ -953,7 +953,7 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                                 let size = rt.array_len(src.ix())
                                 pay_projection(mut rt, src, size)?
                                 if sum.items != 0 { pay_backedges(mut rt, sum.items)? }
-                                rt.host.jit_stats.elided += 1
+                                if rt.host.o.timings { rt.host.clock.add("js elided arrays #n", 1) }
                                 rt.host.jit_stats.folded += size.to_u64()+sum.items.to_u64()
                                 rt.stack[sum.dst] = Value.num(sum.value.to_f64())
                                 rt.ret = UNDEFINED

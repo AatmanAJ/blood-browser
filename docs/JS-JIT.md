@@ -57,8 +57,9 @@ the first round trip of **each** published kernel, including handoff
 and execution, not just compilation. These counters stay with the
 assignment across document swaps and checkpoint restoration. CLI trace reports worker counters including
 `build_ns` (compilation and publication). CDP also counts `folded` turns in
-local reductions / dense transforms, `elided` private arrays and `fused`
-short string predicates. These are not reported as native execution. A fast program may have no native
+local reductions / dense transforms and `fused` short string predicates.
+With job timings on, `js elided arrays #n` counts private arrays replaced
+by a scalar total. These are not reported as native execution. A fast program may have no native
 hits. Changing the mode does not disable pre-existing bytecode specializations
 or general improvements to built-ins.
 
