@@ -253,6 +253,9 @@ priv fn array_callback(mut rt: Runtime, o: Value, n: u64, id: u32, a: Args) -> V
     // A custom species can expose the output, even alias the input.
     let list_out = if id == 20 && species.is_undefined() { rt.elems(result.ix()) } else { 0 }
     let output: u64 = 0
+    let predicate = if n >= 64 && id >= 21 && id <= 26 && receiver.is_undefined() && rt.host.jit.is_some() {
+        string_predicate(rt, f)
+    } else { Predicate {} }
     // For `call_rooted`. The callback, its receiver and what `acc` was are arguments.
     let _ = rt.push(o)
     let _ = rt.push(result)
@@ -282,7 +285,8 @@ priv fn array_callback(mut rt: Runtime, o: Value, n: u64, id: u32, a: Args) -> V
             continue
         }
         rt.put(item, v)
-        let x = rt.call_rooted(f, receiver, [v, Value.uint(i), o])?
+        let x = if predicate.method == NIL { EMPTY } else { predicate_value(mut rt, predicate, f, v) }
+        if x.is_empty() { x = rt.call_rooted(f, receiver, [v, Value.uint(i), o])? }
         let yes = rt.truthy(x)
         match id {
             20 => {
