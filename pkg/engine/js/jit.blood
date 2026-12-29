@@ -1273,8 +1273,8 @@ priv fn plan_update(mut b: Builder) -> u16 {
     id.to_u16()
 }
 
-/// Commit only whole, in-budget chunks. At a fuel boundary execute a
-/// real rooted callback: apply ticks before the write, execute after it.
+/// Account for both ticks. If apply could poll before a write, use an
+/// actual rooted callback. If execute polls, publish the write first.
 /// Thus interruption sees exactly the completed prefix, and a requested
 /// collection gets the normal argument roots. Misses resume at the next
 /// unprocessed element, never replay a captured write.
@@ -1320,7 +1320,7 @@ priv fn update_prefix(mut rt: Runtime, f: Value, array: Value, n: u32, item: u32
         if rt.gc_due || rt.full_due || rt.gc_count != gc || rt.fuel <= 0 { break }
         let acc = rt.val(target)
         if !acc.is_int() { break }
-        let take = std.num.min((rt.fuel.to_u32()-1)/8, std.num.min(n-done, 256-(done&255)))
+        let take = std.num.min((rt.fuel.to_u32()+3)/8, std.num.min(n-done, 256-(done&255)))
         let at = start+done.to_u64()
         let total = sum_words(rt.heap[at..at+std.num.max(take,1).to_u64()])
         if total == std.i64.MAX { break }
@@ -1331,13 +1331,18 @@ priv fn update_prefix(mut rt: Runtime, f: Value, array: Value, n: u32, item: u32
             let _ = rt.call_rooted(f, UNDEFINED, [v, Value.uint(done.to_u64()), array])?
             done += 1
         } else {
-            // At most 31 turns and 21 int32 terms: every partial sum
+            // At most 32 turns and 21 int32 terms: every partial sum
             // is an exactly representable integer, including on overflow.
             let value = acc.as_int().to_i64() + by*take.to_i64() + total*sign
-            rt.fuel -= (take*8).to_i32()
+            // All ticks except the last fit strictly before a poll.
+            // Match call_rooted's open boundary at that last tick.
+            rt.fuel -= (take*8-4).to_i32()
             rt.heap[target] = Value.num(value.to_f64()).bits
             rt.host.jit_stats.folded += take.to_u64()
             done += take
+            rt.no_gc -= 1
+            defer { rt.no_gc += 1 }
+            rt.tick()?
         }
     }
     done
