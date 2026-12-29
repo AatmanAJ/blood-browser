@@ -131,16 +131,17 @@ priv fn trial(parts: Vec<str>, mode: str) -> str needs { std.sys.Fs, std.sys.Std
         let (jobs, back, p) = jsjit.open()
         defer jobs.release()
         defer back.release()
-        let (status, stats) = scope {
+        return scope {
             let task = fork { jsjit.serve(jobs, back) }
+            defer {
+                jobs.close()
+                let stats = std.tasks.Task.join_ok(move task)
+                if mode == "trace" { std.sys.Stdio.eprintln(stats.text()) }
+            }
             let port = Option.Some(move p)
-            let result = try run_case(parts, mut port)
-            if move port is .Some(old) { old.close() }
-            jobs.close()
-            (move result, std.tasks.Task.join_ok(move task))
+            defer { if move port is .Some(old) { old.close() } }
+            run_case(parts, mut port)?
         }
-        if mode == "trace" { std.sys.Stdio.eprintln(stats.text()) }
-        return status?
     }
     let port: Option<jsjit.Port> = .None
     defer { if move port is .Some(old) { old.close() } }
