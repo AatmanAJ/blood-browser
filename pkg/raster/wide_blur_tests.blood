@@ -21,3 +21,17 @@ test "partial edge tiles keep their share of transparent samples" {
     assert at(sm,0,0) == (255,255,255,255)
     assert at(sm,1,0) == (16,16,16,16)
 }
+
+test "clipped wide blur matches unclipped inside the output window" {
+    let c = Canvas.new(513,349)
+    c.fill_rect(rect(127.0,97.0,260.0,153.0),RED)
+    let full = c.finish()
+    let sub = full.clone()
+    assert wide_blur(mut full,50.0,50.0)
+    assert wide_blur_clipped(mut sub,50.0,50.0,91,63,417,281)
+    for y in 63u32..281 {
+        for x in 91u32..417 {
+            assert at(sub,x,y) == at(full,x,y)
+        }
+    }
+}
