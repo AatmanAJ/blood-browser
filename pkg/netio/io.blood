@@ -113,6 +113,8 @@ pub linear struct Io {
     dns: Dns
     lookups: Vec<DnsWait>
     roots: Vec<tls12.Client>
+    roots_insecure: bool = false
+    roots_custom_ca: bool = false
     root_checks: Vec<RootCheck>
     jar: Jar
     cache: Cache
