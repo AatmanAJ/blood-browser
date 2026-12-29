@@ -11,6 +11,7 @@ pub struct Func {
     pub prefix: u8 = 0
     pub callback: bool = false
     pub batch: u16 = 0
+    pub reduction: u16 = 0
     pub leaf: u32 = 0
     pub expression: InlineExpr = InlineExpr {}
     pub first_site: u32 = 0

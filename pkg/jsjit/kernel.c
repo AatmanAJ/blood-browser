@@ -55,14 +55,19 @@ static void load(Assembler *a, uint8_t src, int right) {
 // general is NOT exact in binary64, even immediately before a bit op.
 static int truncates(const uint32_t *ops, size_t count, size_t i) {
     if ((ops[i] & 255) == 2 && !(ops[i] & 0x808000u)) return 0;
-    for (unsigned depth = 0; depth < 2; ++depth, ++i) {
-        if (i + 1 >= count) return 0;
+    for (unsigned depth = 0; depth < 2; ++depth) {
         unsigned reg = FIRST + i;
+        // Independent instructions may separate the definition from
+        // its only consumer. SSA temporaries have no other observers.
+        size_t use = count;
         for (size_t j = i + 1; j < count; ++j) {
-            int reads = ((ops[j] >> 8) & 255) == reg || (ops[j] >> 16) == reg;
-            if (reads != (j == i + 1)) return 0;
+            if (((ops[j] >> 8) & 255) != reg && (ops[j] >> 16) != reg) continue;
+            if (use != count) return 0;
+            use = j;
         }
-        unsigned next = ops[i + 1] & 255;
+        if (use == count) return 0;
+        i = use;
+        unsigned next = ops[i] & 255;
         if (next == 6 || next == 7 || (next >= 9 && next <= 11)) return 1;
         // Allow one further add/subtract. Even two copies of a
         // small-literal product fit within 40 significant bits.
@@ -84,7 +89,7 @@ static int binary(Assembler *a, unsigned op, uint8_t rhs, int truncate, int posi
     switch (op) {
     case 0: byte(a, 0x03); break; // add eax, r9d
     case 1: byte(a, 0x2b); break; // sub
-    case 2: byte(a, 0x0f); byte(a, 0xaf); break; // imul
+    case 2: case 3: byte(a, 0x0f); byte(a, 0xaf); break; // imul
     case 9: byte(a, 0x23); break; // and
     case 10: byte(a, 0x0b); break; // or
     case 11: byte(a, 0x33); break; // xor
@@ -100,7 +105,7 @@ static int binary(Assembler *a, unsigned op, uint8_t rhs, int truncate, int posi
     }
     byte(a, 0xc1);
     if (truncate) return 1;
-    if (op <= 2) exit_if(a, 0x80); // jo
+    if (op <= 3) exit_if(a, 0x80); // jo
     // If one operand is a strictly positive literal, a zero result
     // (after the overflow guard) must be +0: tagged ints exclude -0.
     if (op == 2 && !positive_factor) {
@@ -130,6 +135,10 @@ void *bb_kernel_build(const uint32_t *ops, size_t count, uint32_t mode) {
     unsigned used = 0;
     for (size_t i = 0; i < count; ++i) {
         if (ops[i] >> 24) return NULL;
+        // Exact integer scale in a factored sum. This is not a JS
+        // multiply: zero has no sign, but overflow still bails out.
+        if ((ops[i] & 255) == 3 &&
+            (i + 1 == count || (ops[i + 1] & 65535) != ((FIRST + i) << 8))) return NULL;
         if ((ops[i] & 255) >= 12 && (mode != 2 || i + 1 != count)) return NULL;
         for (unsigned j = 8; j <= 16; j += 8) {
             uint8_t src = ops[i] >> j;

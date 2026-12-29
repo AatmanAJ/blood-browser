@@ -123,6 +123,32 @@ int main(void) {
     p = bb_kernel_build(ops, 3, 0);
     assert(p && !bb_kernel_run(p, data, 4128, 1, 0));
     bb_kernel_free(p);
+    // A single narrowing use remains valid across independent work.
+    ops[0] = op(2, 0, 149);
+    ops[1] = op(9, 1, 135);
+    ops[2] = op(0, 11, 12);
+    ops[3] = op(10, 13, 128);
+    data[0] = INT32_MAX;
+    data[1] = 15;
+    p = bb_kernel_build(ops, 4, 0);
+    assert(p && bb_kernel_run(p, data, 4128, 1, 0));
+    assert(data[0] == (uint32_t)INT32_MAX * 21u + 7);
+    bb_kernel_free(p);
+    ops[4] = op(0, 14, 11); // another use observes the full product
+    data[0] = INT32_MAX;
+    p = bb_kernel_build(ops, 5, 0);
+    assert(p && !bb_kernel_run(p, data, 4128, 1, 0));
+    bb_kernel_free(p);
+    // A factored scale is an internal integer, never a JS result.
+    ops[0] = op(3, 0, 9);
+    assert(!bb_kernel_build(ops, 1, 0));
+    ops[1] = op(0, 11, 10);
+    p = bb_kernel_build(ops, 2, 0);
+    data[9] = 7; data[10] = 2;
+    assert(p && !bb_kernel_run(p, data, 4128, 1, 0));
+    data[0] = 0;
+    assert(bb_kernel_run(p, data, 4128, 1, 0) && data[0] == 2);
+    bb_kernel_free(p);
     puts("native integer kernels passed");
     return 0;
 #endif

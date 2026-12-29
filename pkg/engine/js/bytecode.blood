@@ -460,6 +460,9 @@ priv fn compile(mut rt: Runtime, number: u32) fails { Throw } {
         while prefix < 8 && prefix < b.code.len() &&
             b.code[prefix] == (ARG | ((prefix + 5) << 8) | (prefix << 16)) { prefix += 1 }
         rt.funcs[number].prefix = prefix.to_u8()
+        if b.kernels.len() == 1 && b.kernels[0].sum && !b.script && !b.resumable {
+            rt.funcs[number].reduction = b.kernel_base.to_u16()
+        }
         if rt.funcs[number].leaf == 0 {
             rt.funcs[number].callback = simple_callback(b.code, prefix, b.high)
             if b.kernel_base != 0 && rt.funcs[number].callback && prefix == ast.arity {

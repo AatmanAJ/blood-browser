@@ -11,6 +11,9 @@ priv const RAW_ELEMENT: u32 = 126
 priv struct Kernel {
     heat: u32 = 64
     sum: bool = false
+    factor: bool = false
+    test_pc: u32 = 0
+    exit_slot: u32 = 0
     callback: u32 = 0
     filter: bool = false
     callee: u32 = NIL
@@ -121,6 +124,19 @@ priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) ->
                 k.field = 0 // resolved at entry
                 regs[a] = 2
                 continue
+            } else if c == 1 && !(i+2 < code.len() && code[i+1] & 255 == BARE_CALL) {
+                // Invariant unary call. At entry prove the *entire*
+                // function is an affine reduction. Keep both parameters
+                // live in lanes 9 and 10; never retain a captured value.
+                if x == RAW_ELEMENT || k.length > 18 { return false }
+                k.calls = 1
+                k.factor = true
+                k.ops[k.length] = 3 | (x << 8) | (9 << 16)
+                k.length += 1
+                k.ops[k.length] = ((10+k.length) << 8) | (10 << 16)
+                regs[a] = 11 + k.length
+                k.length += 1
+                continue
             } else if c == 1 && i+2 < code.len() {
                 let arg = code[i]
                 let call = code[i+1]
@@ -161,6 +177,7 @@ priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) ->
         regs[a] = 11 + k.length
         k.length += 1
     }
+    if k.factor && (k.count > 6 || k.array != NIL) { return false }
     if k.array != NIL || k.callee != NIL {
         if k.array == k.callee { return false }
         for j in 0u32..k.length {
@@ -210,6 +227,8 @@ priv fn plan_loop(mut b: Builder, u: Unit, step: u32, start: u32, end: u32, scra
     if acc < 5 || acc >= scratch || acc == r || acc == limit || r == limit { return }
     let k = Kernel { counter:r, acc, limit, length_site, descending:dec, inclusive:rel == 17 || rel == 19 }
     if !lower_loop(b.code[(end+2).to_u64()..], mut k, scratch, b.site_base) { return }
+    k.test_pc = start
+    k.exit_slot = b.origin+end
     k.sum = additive(k)
     if k.constant && (!k.sum || k.calls != 0 || k.array != NIL) { return }
     // A bitwise transform of one input is independent of the total.
@@ -302,7 +321,7 @@ priv fn snapshot(mut rt: Runtime, array: Value, first: u32, n: u32, k: Kernel) -
 priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) -> bool fails { Throw } {
     if rt.fuel <= 0 || rt.terminated || rt.full_due || rt.gc_due || rt.gc_stress || rt.out_of_memory || rt.host.jit.is_none() { return false }
     let k = rt.kernels[id]
-    if k.calls != 0 {
+    if k.calls != 0 && !k.factor {
         let f = kernel_input(rt, frame, k.inputs[k.callee-3])
         if k.projection {
             if rt.class_of(f) != CLASS_FUNCTION || rt.host.tools.recording_coverage ||
@@ -360,6 +379,17 @@ priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) -> bool fails { Throw }
         rt.packet = Vec.filled(jsjit.WORDS.to_u64(), 0)
         charge_metadata(mut rt, jsjit.WORDS.to_u64()*8)
     }
+    let turns = 0u32
+    let charges = k.calls+1
+    if k.factor {
+        let f = kernel_input(rt, frame, k.inputs[k.callee-3])
+        let shape = factor_reduction(mut rt, frame, f)
+        if shape.turns == 0 { rt.kernels[id].heat = 256; return false }
+        turns = shape.turns
+        charges += shape.cost
+        rt.packet[9] = shape.slope.to_u32().to_u64()
+        rt.packet[10] = shape.base.to_u32().to_u64()
+    }
     rt.packet[0] = acc.ix().to_u64()
     rt.packet[1] = index.as_int().to_u32().to_u64()
     for i in 0u32..k.count {
@@ -373,7 +403,8 @@ priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) -> bool fails { Throw }
         }
     }
     if !execute_kernel(mut rt, id, n, if k.descending { 1 } else { 0 })? { return false }
-    pay_backedges(mut rt, n*(k.calls+1)-1)?
+    pay_backedges(mut rt, n*charges-1)?
+    rt.host.jit_stats.folded += n.to_u64()*turns.to_u64()
     rt.stack[frame.base+k.acc] = Value.int(rt.packet[0].to_i32())
     rt.stack[frame.base+k.counter] = Value.int(index.as_int() + step*(n.to_i32()-1))
     true
