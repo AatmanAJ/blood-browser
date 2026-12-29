@@ -1,0 +1,216 @@
+/// Small numeric loop tier. Matching the *whole* condition and body is
+/// important: no calls, stores, hidden controls or unchecked skipped reads.
+/// The normal step and condition always follow NATIVE_LOOP. It can skip
+/// pairs of (step, successful test, body) only within the current fuel.
+namespace js
+
+priv const CAPTURE: u32 = 0x8000_0000
+priv const RAW_ELEMENT: u32 = 126
+
+@derive(Copy)
+priv struct Kernel {
+    heat: u32 = 64
+    ticket: jsjit.Ticket = jsjit.Ticket.new()
+    counter: u32 = 0
+    acc: u32 = 0
+    limit: u32 = 0
+    descending: bool = false
+    inclusive: bool = false
+    // Input descriptors: register, immediate, or environment depth and slot.
+    inputs: [u32; 8] = [0; 8]
+    count: u32 = 0
+    array: u32 = NIL
+    field: u32 = NIL
+    ops: [u32; 20] = [0; 20]
+    length: u32 = 0
+}
+
+priv fn Kernel.input(mut k: Kernel, source: u32) -> u32 {
+    if k.count == 8 { return NIL }
+    k.inputs[k.count] = source
+    k.count += 1
+    k.count + 2
+}
+
+/// Narrow, side-effect-free bytecodes to SSA. Input 0 is the carried
+/// accumulator, 1 the counter, 2 the element, 3..10 the invariant inputs.
+/// 11..30 are earlier results. Every computed temporary must be defined
+/// here. Only the final instruction writes a live register.
+priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) -> bool {
+    let regs: [u32; 128] = [NIL; 128]
+    regs[k.acc] = 0
+    regs[k.counter] = 1
+    let read_element = false
+    let i: u64 = 0
+    while i < code.len() {
+        let w = code[i]
+        i += 1
+        let op = w & 127
+        let a = (w >> 8) & 255
+        let b = (w >> 16) & 255
+        let c = w >> 24
+        if w & 128 != 0 {
+            if i + 3 > code.len() { return false }
+            a = code[i]
+            b = code[i+1]
+            c = code[i+2]
+            i += 3
+        }
+        if a >= 128 || (if i == code.len() { a != k.acc } else { a < scratch }) { return false }
+        if op == SCOPED {
+            if b >= 256 || c >= 65536 || i == code.len() { return false }
+            regs[a] = k.input(CAPTURE | (b << 16) | c)
+            if regs[a] == NIL { return false }
+            continue
+        }
+        if b >= 128 { return false }
+        if regs[b] == NIL && b >= 5 && b < scratch { regs[b] = k.input(b) }
+        let x = regs[b]
+        if x == NIL { return false }
+        if op == MOV && i < code.len() { regs[a] = x; continue }
+        if op == INDEX && i < code.len() {
+            if k.array != NIL || x < 3 || x >= 11 || c >= 128 || regs[c] != 1 { return false }
+            k.array = x
+            regs[a] = RAW_ELEMENT
+            continue
+        }
+        if op == GET && i < code.len() {
+            if x != RAW_ELEMENT || k.field != NIL || read_element { return false }
+            k.field = first_site + c
+            regs[a] = 2
+            continue
+        }
+        if !(op is BIN || op == BIN+1 || op == BIN+2 || op == BIN+6 || op == BIN+7 || (op >= BIN+9 && op <= BIN+11)) { return false }
+        if c >= RHS_CONST || k.length >= 20 { return false }
+        let y = if c >= 256 { k.input(c) } else if c >= 128 { c } else {
+            if regs[c] == NIL && c >= 5 && c < scratch { regs[c] = k.input(c) }
+            regs[c]
+        }
+        if y == NIL { return false }
+        if x == RAW_ELEMENT || y == RAW_ELEMENT {
+            if k.field != NIL { return false }
+            read_element = true
+            if x == RAW_ELEMENT { x = 2 }
+            if y == RAW_ELEMENT { y = 2 }
+        }
+        if x == k.array || y == k.array { return false }
+        if (op == BIN+6 || op == BIN+7) && y < 128 { return false }
+        k.ops[k.length] = (op - BIN) | (x << 8) | (y << 16)
+        regs[a] = 11 + k.length
+        k.length += 1
+    }
+    if k.array != NIL {
+        for j in 0u32..k.length {
+            if ((k.ops[j] >> 8) & 255) == k.array || (k.ops[j] >> 16) == k.array { return false }
+        }
+    }
+    // A discarded load mustn't hide a hole, prototype lookup or TDZ.
+    k.length != 0 && (k.array == NIL || read_element || k.field != NIL)
+}
+
+priv fn plan_loop(mut b: Builder, u: Unit, step: u32, start: u32, end: u32, scratch: u32) {
+    if b.kernel_base + b.kernels.len().to_u32() > 1024 || scratch >= 128 { return }
+    let i = start - b.origin
+    if end == NIL || (end != i+2 && end != i+3) || end+2 >= b.code.len() || b.code.len() - (end+2).to_u64() > 48 { return }
+    let n = u.tree.nodes[step]
+    if !(n.op is .Update) { return }
+    let r = mutable_local(b, u, u.tree.nodes[n.a])
+    let compare = b.code[end-2]
+    let rel = compare >> 24
+    let dec = n.flags & js.ast.F_DEC != 0
+    if (compare & 0xFF_FFFF) != (JFCMP | 128) || (if dec { rel != 18 && rel != 19 } else { rel != 16 && rel != 17 }) { return }
+    if r < 5 || r >= scratch || r != b.code[end-1] { return }
+    let limit = b.code[end+1]
+    if end == i+3 {
+        let w = b.code[i]
+        if w & 255 != SCOPED || limit < scratch || limit >= 128 || ((w >> 8) & 255) != limit { return }
+        limit = CAPTURE | (((w >> 16) & 255) << 16) | (w >> 24)
+    } else if limit < 5 || limit >= RHS_CONST || (limit < 128 && limit >= scratch) { return }
+    let last = b.code[b.code.len()-1]
+    let acc = (last >> 8) & 255
+    if acc < 5 || acc >= scratch || acc == r || acc == limit || r == limit { return }
+    let k = Kernel { counter:r, acc, limit, descending:dec, inclusive:rel == 17 || rel == 19 }
+    if !lower_loop(b.code[(end+2).to_u64()..], mut k, scratch, b.site_base) { return }
+    b.emit(NATIVE_LOOP, r, b.kernel_base - 1 + b.kernels.len().to_u32(), 0)
+    b.kernels.push(k)
+}
+
+@inline
+priv fn kernel_input(rt: Runtime, frame: Frame, source: u32) -> Value {
+    if source < 128 { return rt.stack[frame.base + source] }
+    if source < CAPTURE { return Value.int((source - 128).to_i32()) }
+    let env = scope_out(rt, rt.stack[frame.base + 1], (source >> 16) & 255)
+    rt.val(env_slot(rt, env, source & 65535))
+}
+
+/// No borrows into the heap cross the channel. Both the array and the
+/// monomorphic field cache are rechecked every time, including after GC.
+priv fn snapshot(mut rt: Runtime, array: Value, first: u32, n: u32, k: Kernel) -> bool {
+    if rt.class_of(array) != CLASS_ARRAY { return false }
+    let list = rt.elems(array.ix())
+    if first >= rt.list_cap(list) { return false }
+    if k.descending {
+        if n > first+1 { return false }
+    } else if n > rt.list_cap(list)-first { return false }
+    let at = list + 1 + first
+    if k.field == NIL && !k.descending {
+        std.buf.copy_from_slice<u64>(mut rt.packet.items, jsjit.LANES.to_u64(), rt.heap, at.to_u64(), n.to_u64())
+        return true
+    }
+    for i in 0u32..n {
+        let x = rt.val(if k.descending { at-i } else { at+i })
+        if k.field != NIL {
+            let slot = field_slot(rt, x, k.field)
+            if slot == 0 { return false }
+            x = rt.val(slot)
+        }
+        rt.packet[jsjit.LANES+i] = x.bits
+    }
+    true
+}
+
+@inline(never)
+priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) fails { Throw } {
+    if rt.fuel <= 16 || rt.terminated || rt.gc_due || rt.gc_stress || rt.out_of_memory || rt.host.jit.is_none() { return }
+    let k = rt.kernels[id]
+    let index = rt.stack[frame.base+k.counter]
+    let bound = kernel_input(rt, frame, k.limit)
+    let acc = rt.stack[frame.base+k.acc]
+    if !index.is_int() || !bound.is_int() || !acc.is_int() { rt.kernels[id].heat = 128; return }
+    let left = index.as_int().to_i64()
+    let right = bound.as_int().to_i64()
+    let distance = (if k.descending { left-right } else { right-left }) - (if k.inclusive { 0 } else { 1 })
+    if distance < 16 { rt.kernels[id].heat = 16; return }
+    let n = std.num.min(distance, rt.fuel.to_i64()-1).to_u32()
+    let step: i32 = if k.descending { -1 } else { 1 }
+    if rt.live_bytes + rt.debt + 8192 > rt.heap_limit { return }
+    if rt.packet.is_empty() {
+        rt.packet = Vec.filled(jsjit.WORDS.to_u64(), 0)
+        charge_metadata(mut rt, jsjit.WORDS.to_u64()*8)
+    }
+    rt.packet[0] = acc.ix().to_u64()
+    rt.packet[1] = (index.as_int()+step).to_u32().to_u64()
+    for i in 0u32..k.count {
+        let v = kernel_input(rt, frame, k.inputs[i])
+        if i+3 == k.array {
+            if !snapshot(mut rt, v, rt.packet[1].to_u32(), n, k) { rt.kernels[id].heat = 128; return }
+        } else {
+            if !v.is_int() { rt.kernels[id].heat = 128; return }
+            rt.packet[3+i] = v.ix().to_u64()
+        }
+    }
+    let .Some(port) = rt.host.jit else { return }
+    let fresh = !k.ticket.ready(port)
+    let ok = jsjit.execute(port, mut k.ticket, k.ops[..k.length.to_u64()], if k.descending { 1 } else { 0 }, mut rt.packet, n)
+    rt.kernels[id].ticket = k.ticket
+    if fresh {
+        if !k.ticket.ready(port) { rt.kernels[id].heat = NIL; return }
+        charge_metadata(mut rt, 4096)
+        rt.poll(true)?
+        if rt.fuel <= n.to_i32() { return }
+    }
+    if !ok { rt.kernels[id].heat = 128; return }
+    rt.stack[frame.base+k.acc] = Value.int(rt.packet[0].to_i32())
+    rt.stack[frame.base+k.counter] = Value.int(index.as_int() + step*n.to_i32())
+    rt.fuel -= n.to_i32()
+}

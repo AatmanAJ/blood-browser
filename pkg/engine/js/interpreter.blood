@@ -538,6 +538,14 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                 if rt.stack[dst].is_nullish() { rt.frames[fi].pc = pc; fail rt.type_error("Cannot destructure null or undefined") }
             }
             RARE => {
+                if (ins >> 8) & 255 == NATIVE_LOOP {
+                    let heat = rt.kernels[b].heat
+                    if heat == 0 {
+                        rt.frames[fi].pc = pc
+                        run_loop(mut rt, frame, b)?
+                    } else if heat != NIL { rt.kernels[b].heat = heat - 1 }
+                    continue
+                }
                 // Fuse ++, backedge, captured bound load and < only
                 // for integers. A miss (including the polling turn)
                 // falls through to the original instructions unchanged.

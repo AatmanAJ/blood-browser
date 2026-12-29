@@ -22,6 +22,9 @@ pub fn copy_checkpoint(move source: Runtime, move h: web.Host, mut originals: Ve
     rt.pc = source.pc
     rt.frames = source.frames.clone()
     rt.code = source.code.clone()
+    // Plans are pure descriptions. Never copy a native slot into a new heap.
+    rt.kernels = source.kernels.clone()
+    for k in mut rt.kernels { k.ticket = jsjit.Ticket.new() }
     rt.call_positions = source.call_positions.clone()
     rt.sites = source.sites.clone()
     rt.handlers = source.handlers.clone()

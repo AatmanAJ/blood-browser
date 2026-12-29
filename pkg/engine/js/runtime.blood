@@ -173,6 +173,8 @@ pub linear struct Runtime {
     pub base: u32
     pub pc: u32
     pub frames: Vec<Frame>
+    priv kernels: Vec<Kernel> = []
+    priv packet: Vec<u64> = []
     pub code: Vec<u32>
     pub call_positions: Vec<(u32, u32)> = []
     pub sites: Vec<Site> = []

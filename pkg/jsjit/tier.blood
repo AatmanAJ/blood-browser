@@ -105,6 +105,8 @@ priv fn serve(jobs: std.sync.Channel<Packet>, back: std.sync.Sink<Packet>) -> St
 @derive(Copy)
 pub struct Ticket { priv owner: u64 = 0, priv slot: u32 = 0 }
 
+pub fn Ticket.new() -> Ticket { Ticket {} }
+
 pub fn Ticket.ready(t: Ticket, p: Port) -> bool { t.slot != 0 && t.owner == p.id }
 
 pub fn execute(p: Port, mut ticket: Ticket, ops: [u32], mode: u32, mut data: Vec<u64>, n: u32) -> bool {
@@ -117,4 +119,8 @@ pub fn execute(p: Port, mut ticket: Ticket, ops: [u32], mode: u32, mut data: Vec
     let ok = packet.ok
     data = std.mem.take(mut packet.data)
     ok
+}
+
+pub fn Stats.text(s: Stats) -> str {
+    "jsjit pages=${s.pages} batches=${s.batches} iterations=${s.iterations} exits=${s.exits} refused=${s.refused} build_ns=${s.build_ns}"
 }
