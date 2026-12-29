@@ -32,3 +32,37 @@ test "automatic is a host decision, and overrides cannot force a narrow pool" {
     assert !selected("1", 3, 4)
     assert !selected("", 2, 3)
 }
+
+test "a full generation retires before another document can reuse a slot" {
+    provide { Native, std.tasks.PoolTasks } {
+        if enabled() {
+            let (ok, stats) = with_worker({ move p =>
+                let data = Vec.filled<u64>(WORDS.to_u64(), 0)
+                let old = Ticket {}
+                let add: [u32; 1] = [1 << 16]
+                let sub: [u32; 1] = [1 | (1 << 16)]
+                let good = true
+                for i in 0u32..MAX_PAGES {
+                    let t = Ticket {}
+                    data[0] = 0
+                    data[1] = 1
+                    if !execute(p, mut t, add, 0, mut data, 3) || data[0] != 6 { good = false }
+                    if i == 0 { old = t }
+                }
+                let refused = Ticket {}
+                if execute(p, mut refused, add, 0, mut data, 3) { good = false }
+                let fresh = Port.renew(move p)
+                defer fresh.close()
+                if old.ready(fresh) || refused.current(fresh) { good = false }
+                let other = Ticket {}
+                data[0] = 11
+                data[1] = 1
+                if !execute(fresh, mut other, sub, 0, mut data, 3) || data[0] != 5 { good = false }
+                // Restored code must rebuild, not call slot one's subtraction.
+                data[1] = 1
+                good && execute(fresh, mut old, add, 0, mut data, 3) && data[0] == 11
+            })
+            assert ok && stats.refused == 1 && stats.pages == 2 && stats.published == 66
+        }
+    }
+}

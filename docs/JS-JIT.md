@@ -47,9 +47,10 @@ const cdp = await page.context().newCDPSession(page);
 console.log(await cdp.send('Blood.getJitStats'));
 ```
 
-These are cumulative page-assignment counters. `enabled` means a worker was
-attached, not that any code ran. `pages` counts successfully published
-kernels, `batches` requests reaching generated code, `exits` rejected batches,
+These are page-assignment counters. `enabled` means a worker was
+attached, not that any code ran. `pages` counts kernels addressable by the current
+document generation. The other counters are cumulative: `published` counts
+all successful publications, `batches` requests reaching generated code, `exits` rejected batches,
 `iterations` iterations in successful native batches, `refused` compilation
 or capacity refusals. `compileBatchNsTotal` is the sum of
 the first round trip of **each** published kernel, including handoff
@@ -84,9 +85,12 @@ or general improvements to built-ins.
   available. At most 64 pages (256 KiB) per assignment; no eviction of live
   code. Identical instruction words and mode in one live runtime and realm
   can reuse a compiled page. Captures, array data and property slots are
-  never cached in those pages. Pages are released on worker shutdown before
-  the next assignment.
-  Tickets are tied to the worker and cleared on checkpoint copy.
+  never cached in those pages. Replacing the document or switching history
+  or checkpoint hosts invalidates all tickets, including those of parked
+  heaps. The worker releases the old arena before the first new publication,
+  or on shutdown if the new document stays cold. A single generation can
+  still fill all 64 slots; additional kernels then interpret. A restored
+  page can recompile. No executable mapping crosses assignments.
 * Native work is speculative. The worker checks the absolute deadline between
   tiles of at most 256 iterations, with at most 4,096 iterations per request.
   The interpreter accounts for the original backedges, calls, polls and

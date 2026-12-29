@@ -379,6 +379,7 @@ pub fn Page.fresh_document(mut p: Page, url: str) {
     let others = 0u32
     for t in p.host.tops { if !t.closed && t.context != context { others += 1 } }
     if others == 0 { restart_window(mut p, url); return }
+    p.host.renew_jit()
     let how = p.host.view.arrival
     let from = p.host.doc.url.clone()
     let blank = p.host.view.blank

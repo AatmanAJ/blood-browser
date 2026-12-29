@@ -20,6 +20,7 @@ priv struct Kernel {
     call_op: u32 = 0
     constant: bool = false
     ticket: jsjit.Ticket = jsjit.Ticket.new()
+    charged: bool = false
     owner_realm: u32 = NIL
     mode: u32 = NIL
     counter: u32 = 0
@@ -384,8 +385,14 @@ priv fn execute_kernel(mut rt: Runtime, id: u32, n: u32, mode: u32) -> bool fail
         rt.kernels[id].mode = mode
         rt.kernels[id].owner_realm = rt.realm
         rt.host.jit_stats.pages += 1
+        rt.host.jit_stats.published += 1
         rt.host.jit_stats.build_ns += std.perf.now_ns() - started
-        charge_metadata(mut rt, 4096)
+        // The metadata charge survives checkpointing or parking. Do
+        // not accrue another 4 KiB for replaying the very same program.
+        if !rt.kernels[id].charged {
+            rt.kernels[id].charged = true
+            charge_metadata(mut rt, 4096)
+        }
         rt.poll(true)?
         if rt.fuel <= 0 { return false }
     }
@@ -597,10 +604,17 @@ priv fn batch_callback(mut rt: Runtime, f: Value, array: Value, result: Value, m
         (map && !receiver.is_undefined()) || rt.top.to_u64()+rt.funcs[number].regs.to_u64()+6 > rt.max_stack { return EMPTY }
     let id = handle.to_u32()-1
     let k = rt.kernels[id]
-    if k.heat != 0 || k.filter != filter || k.callback != (if map { 1 } else { 2 }) { return EMPTY }
+    if k.filter != filter || k.callback != (if map { 1 } else { 2 }) { return EMPTY }
+    let .Some(port) = rt.host.jit else { return EMPTY }
+    if k.heat == NIL {
+        if k.ticket.current(port) { return EMPTY }
+        rt.kernels[id].heat = 0
+    } else if k.heat != 0 {
+        rt.kernels[id].heat = k.heat.saturating_sub(n)
+        return EMPTY
+    }
     let list = rt.elems(array.ix())
     if n > rt.list_cap(list) { return EMPTY }
-    let .Some(port) = rt.host.jit else { return EMPTY }
     if rt.packet.is_empty() {
         rt.packet = Vec.filled(jsjit.WORDS.to_u64(), 0)
         charge_metadata(mut rt, jsjit.WORDS.to_u64()*8)

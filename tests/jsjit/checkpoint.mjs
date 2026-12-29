@@ -24,9 +24,12 @@ try {
   await c.send('Blood.restore');
   const restored=await stats();
   assert(restored.enabled && restored.iterations>=first.iterations);
+  assert.equal(restored.pages,0);
+  assert.equal(restored.published,first.published);
   await run();
   const after=await stats();
   assert(after.iterations>restored.iterations);
   assert(after.compileBatchNsTotal>first.compileBatchNsTotal);
+  assert.equal(after.published,first.published+1);
   console.log('JIT after restore:',after);
 }finally{await b.close()}
