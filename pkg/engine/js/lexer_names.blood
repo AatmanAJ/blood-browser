@@ -34,12 +34,81 @@ priv fn mix(h: u64, w: u64) -> u64 {
     x ^ (x >> 32)
 }
 
+/// High 32 bits stored in `Names.slots`: 28 hash bits plus `min(len, 9)` in the low 4 bits,
+/// so short-name hits verify length without reading `strs`.
+@inline
+priv fn slot_tag(h: u64, len: u64) -> u64 {
+    let l: u64 = if len <= 8 { len } else { 9 }
+    ((h >> 36) << 4) | l
+}
+
 priv fn names_new(hint: u64) -> Names {
-    // A script of two kilobytes has few names beside the 67 every parser starts with.
+    // A script of two kilobytes has few names beside the 69 every parser starts with.
     let cap: u64 = if hint <= 64 { 256 } else { 1024 }
     while cap < hint { cap *= 2 }
     Names { slots: Vec.filled(cap, 0), mask: cap - 1, info: Vec.with_capacity(cap / 2), strs: Vec.with_capacity(cap / 2) }
 }
+
+priv fn names_seeded(hint: u64) -> Names {
+    let cap: u64 = if hint <= 64 { 256 } else { 1024 }
+    while cap < hint { cap *= 2 }
+    let slots = if cap == 256 {
+        std.slice.to_vec(SEED_SLOTS_256)
+    } else {
+        let s: Vec<u64> = Vec.filled(cap, 0)
+        let mask = cap - 1
+        for i in 0..SEED_HASH.len() {
+            let h = SEED_HASH[i]
+            let at = h & mask
+            while s[at] != 0 { at = (at + 1) & mask }
+            s[at] = (slot_tag(h, SEED_LEN[i].to_u64()) << 32) | (i + 1)
+        }
+        move s
+    }
+    let info_cap = if cap == 256 { 96 } else { cap / 2 }
+    let info = Vec.with_capacity<NameInfo>(info_cap)
+    let strs = Vec.with_capacity<js.ast.StrRange>(info_cap)
+    for i in 0..SEED_HASH.len() {
+        strs.push(js.ast.StrRange { from: SEED_FROM[i] | IN_EXTRA, len: SEED_LEN[i] })
+        info.push(NameInfo { word: SEED_WORD[i], pending: NIL, bind: NIL })
+    }
+    Names { slots: move slots, mask: cap - 1, info: move info, strs: move strs }
+}
+
+priv const SEED_SLOTS_256: [u64; 256] = [
+    0x000000000000003D, 0, 0x67854F5500000005, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0xE012E27500000001, 0, 0, 0,
+    0x43591E2300000034, 0, 0, 0, 0, 0x0E71611600000009, 0, 0x2E5BBF550000001D,
+    0x02FC48240000001C, 0xDAE00A090000003B, 0, 0, 0, 0xA302AE860000002C, 0, 0,
+    0xAE85C43700000008, 0xE8DE32E900000043, 0xD5DF2ED300000017, 0x36CD3C3900000041, 0, 0x6553267500000023, 0xFA23CC7900000016, 0,
+    0, 0, 0, 0, 0, 0, 0xD4D4DC090000003C, 0x664CB7D40000000C,
+    0xFC59206600000020, 0, 0, 0, 0x8AFDD44400000002, 0, 0xA9C3AD6500000003, 0,
+    0, 0, 0, 0x4F40C8260000000D, 0x67BF37950000001A, 0, 0, 0,
+    0, 0x8FE955D60000001B, 0, 0x781EBCB200000032, 0x17E1EE120000000A, 0x579F845600000014, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0x56C6776900000026, 0xD9AD100900000040, 0, 0xBFD0AB9800000006, 0,
+    0, 0, 0xD8BF696300000033, 0, 0, 0, 0, 0x1362300500000004,
+    0x9D7B429700000029, 0, 0x717A22670000000E, 0x4E654FF900000042, 0, 0x6E266B6800000012, 0, 0,
+    0, 0, 0, 0, 0x49419D3600000038, 0, 0, 0,
+    0, 0, 0x798F4DC400000018, 0xE61D47840000002F, 0, 0x1B6679650000000F, 0x797FC8450000002E, 0,
+    0, 0, 0, 0, 0x3087084500000031, 0xA521A46300000027, 0, 0,
+    0xE31730470000003F, 0, 0, 0, 0, 0, 0, 0,
+    0x884237590000002A, 0x26730D260000002B, 0x3457AA7500000045, 0xE549F0D400000022, 0x3910031400000039, 0, 0, 0,
+    0, 0x33E0571600000019, 0, 0x37EBF2640000000B, 0, 0x1094546700000010, 0, 0xFCB2B8A500000037,
+    0, 0, 0, 0, 0, 0, 0, 0x613F81D90000003A,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0x89149A2300000021, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0xAE45238300000011, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0x4249941900000030, 0, 0, 0x64C727F50000002D, 0, 0, 0x5347B11700000028, 0,
+    0x08121BD400000035, 0, 0, 0x0F78473900000025, 0, 0x579CB3B400000024, 0xC8AB5A130000001F, 0,
+    0, 0, 0, 0, 0, 0xBD796BD40000001E, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0x1B2266E200000036, 0, 0,
+    0x3BAFC93200000013, 0xE548F2490000003E, 0x7FCAAE2800000007, 0x365AAD6600000044, 0, 0xF77D953200000015, 0, 0
+]
 
 priv fn hash_long(t: [u8], at: u64, len: u64) -> u64 {
     let h: u64 = len
@@ -63,7 +132,7 @@ priv fn names_put(mut n: Names, src: [u8], extra: [u8], tag: u32, at: u64, len: 
     } else {
         h = hash_long(t, at, len)
     }
-    let want = h >> 32
+    let want = slot_tag(h, len)
     let i = h & n.mask
     loop {
         let slot = n.slots[i]
@@ -71,9 +140,9 @@ priv fn names_put(mut n: Names, src: [u8], extra: [u8], tag: u32, at: u64, len: 
         if slot >> 32 == want {
             let id = (slot & 0xFFFF_FFFF) - 1
             if n.info[id].word == word {
+                if len <= 8 { return id.to_u32() }
                 let r = n.strs[id]
                 if r.len == len {
-                    if len <= 8 { return id.to_u32() }
                     let from = (r.from & 0x7FFF_FFFF).to_u64()
                     let same = if r.from >= IN_EXTRA {
                         extra[from..from + len].eq(t[at..at + len])
@@ -112,7 +181,7 @@ priv fn names_grow(mut n: Names, src: [u8], extra: [u8]) {
         }
         let i = h & mask
         while slots[i] != 0 { i = (i + 1) & mask }
-        slots[i] = ((h >> 32) << 32) | (id + 1)
+        slots[i] = (slot_tag(h, len) << 32) | (id + 1)
     }
     n.slots = move slots
     n.mask = mask
