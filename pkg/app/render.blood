@@ -26,12 +26,17 @@ priv fn render_cli(job: Job) -> Output needs { std.sys.Host, std.tasks.Tasks, js
 priv fn render_assigned(job: Job, mut cache: web.WorkerFonts) -> Output needs { std.sys.Host, std.tasks.Tasks, jsjit.Native } {
     let mode = std.sys.Env.var("BLOOD_JS_JIT") ?? ""
     if !job.scripts || !jsjit.enabled(mode, 3) { return render_worker(job, mut cache) }
-    let (result, stats) = jsjit.with_worker({ move p =>
+    let (jobs, back, p) = jsjit.open()
+    defer jobs.release()
+    defer back.release()
+    let (result, stats) = scope {
+        let task = fork { jsjit.serve(jobs, back) }
         let port = Option.Some(move p)
         let out = render_with_port(job, mut cache, mut port)
         if move port is .Some(old) { old.close() }
-        move out
-    })
+        jobs.close()
+        (move out, std.tasks.Task.join_ok(move task))
+    }
     if mode == "trace" { std.sys.Stdio.eprintln(stats.text()) }
     move result
 }
@@ -170,21 +175,7 @@ priv fn render_pooled(job:Job, timezone:str, move io:net.Handle, mut cache:web.W
     // Parsed author data never crosses a session or network-policy boundary.
     cache.begin_assets(hit,job.session_ticket!=0 && job.session_jar.is_some())
     let replay = cache.replay_tasks && job.clock_ms > 0.0 && !job.seed.is_empty()
-    // A warm network session must not retain executable pages or
-    // tickets. Join this assignment before parking the network.
-    let (out,pipe) = if job.scripts && jsjit.enabled(mode, 3) {
-        let (jobs, back, port) = jsjit.open()
-        defer jobs.release()
-        defer back.release()
-        scope {
-            let task = fork { jsjit.serve(jobs, back) }
-            let answer = run_job(job,timezone,move io,mut cache,hit,replay,false,false,.Some(move port))
-            jobs.close()
-            let stats = std.tasks.Task.join_ok(move task)
-            if mode == "trace" { std.sys.Stdio.eprintln(stats.text()) }
-            move answer
-        }
-    } else { run_job(job,timezone,move io,mut cache,hit,replay,false,false,.None) }
+    let (out,pipe) = retained_job(job,timezone,move io,mut cache,hit,replay,mode)
     let keep = out.ok() && out.session_jar.is_some()
     pipe.send(.ParkPage(if keep { job.session_ticket } else { 0 }))
     if job.timings {
@@ -192,6 +183,27 @@ priv fn render_pooled(job:Job, timezone:str, move io:net.Handle, mut cache:web.W
         out.timings.push(Timing {stage:"total",us:(std.perf.now_ns()-start)/1000})
     }
     (move out,move pipe)
+}
+
+/// A warm network session must not retain executable pages or
+/// tickets. Join this assignment before parking the network.
+priv fn retained_job(job: Job, zone: str, move io: net.Handle, mut cache: web.WorkerFonts,
+    hit: bool, replay: bool, mode: str) -> (Output, net.Handle)
+    needs { std.sys.Stdio, std.tasks.Tasks, jsjit.Native } {
+    if !job.scripts || !jsjit.enabled(mode, 3) {
+        return run_job(job,zone,move io,mut cache,hit,replay,false,false,.None)
+    }
+    let (jobs, back, port) = jsjit.open()
+    defer jobs.release()
+    defer back.release()
+    scope {
+        let task = fork { jsjit.serve(jobs, back) }
+        let (out,pipe) = run_job(job,zone,move io,mut cache,hit,replay,false,false,.Some(move port))
+        jobs.close()
+        let stats = std.tasks.Task.join_ok(move task)
+        if mode == "trace" { std.sys.Stdio.eprintln(stats.text()) }
+        (move out,move pipe)
+    }
 }
 
 /// For optimized builds. Walks over trees nest as deep as the trees are. The worst kinds
