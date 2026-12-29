@@ -248,8 +248,13 @@ priv fn array_callback(mut rt: Runtime, o: Value, n: u64, id: u32, a: Args) -> V
     let reduce = id == 27 || id == 28
     let acc = if a.argc >= 2 { receiver } else { EMPTY }
     let species = if id == 20 || id == 21 { array_species_ctor(mut rt, o)? } else { UNDEFINED }
-    let result = if id == 20 || id == 21 { array_alloc(mut rt, species, if id == 20 { n } else { 0 })? } else { UNDEFINED }
     let dense = rt.class_of(o) == CLASS_ARRAY
+    let batch = dense && n >= 16 && n <= jsjit.BATCH && rt.host.jit.is_some() && rt.class_of(f) == CLASS_FUNCTION &&
+        rt.funcs[rt.hidden(f, 0).ix()].batch != 0
+    // A private output needs holes only on fallback. No species code
+    // or element read may run while the length is provisional.
+    let delayed = batch && id == 20 && species.is_undefined()
+    let result = if id == 20 || id == 21 { array_alloc(mut rt, species, if id == 20 && !delayed { n } else { 0 })? } else { UNDEFINED }
     // A custom species can expose the output, even alias the input.
     let list_out = if id == 20 && species.is_undefined() { rt.elems(result.ix()) } else { 0 }
     let output: u64 = 0
@@ -260,10 +265,14 @@ priv fn array_callback(mut rt: Runtime, o: Value, n: u64, id: u32, a: Args) -> V
     let _ = rt.push(o)
     let _ = rt.push(result)
     let item = rt.push(UNDEFINED)
-    let filter = id == 21 && species.is_undefined()
-    if dense && (list_out != 0 || filter || (id == 27 && acc.is_int())) && n >= 16 && n <= jsjit.BATCH && rt.host.jit.is_some() {
-        let v = batch_callback(mut rt, f, o, result, list_out, filter, receiver, n.to_u32())?
+    if batch && (delayed || (id == 21 && species.is_undefined()) || (id == 27 && acc.is_int())) {
+        let v = batch_callback(mut rt, f, o, result, id, receiver, n.to_u32())?
         if !v.is_empty() { return v }
+        if delayed {
+            list_out = rt.new_list(n.to_u32())
+            set_elems(mut rt, result.ix(), list_out)
+            rt.set_array_len(result.ix(), n.to_u32())
+        }
     }
     for j in 0..n {
         if j % 256 == 0 { rt.poll()? }

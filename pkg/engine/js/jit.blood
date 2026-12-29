@@ -420,12 +420,18 @@ priv fn additive(k: Kernel) -> bool {
 @overflow(wrap)
 priv fn sum_words(words: [u64], mask: u32 = 0) -> i64 {
     let check = 0u64
-    let total = 0i64
+    // Bias signed payloads to unsigned by toggling their sign bit.
+    // The tags and bias cancel modulo 2^64. Only accept that sum if
+    // every high word was the integer tag and the exact sum fits i64
+    // (at most BATCH signed int32 values).
+    let total = 0u64
+    let flip = (mask ^ 0x8000_0000).to_u64()
     for bits in words {
         check |= bits ^ INT_BITS
-        total += (bits.to_u32() ^ mask).to_i32().to_i64()
+        total += bits ^ flip
     }
-    if check >> 32 == 0 { total } else { std.i64.MAX }
+    if check >> 32 != 0 { return std.i64.MAX }
+    (total - words.len()*(INT_BITS | 0x8000_0000)).to_i64()
 }
 
 priv fn sum_items(rt: Runtime, k: Kernel, array: Value, first: u32, n: u32, mask: u32) -> i64 {
@@ -554,14 +560,15 @@ priv fn pay_callbacks(mut rt: Runtime, n: u32) -> bool fails { Throw } {
 }
 
 @inline(never)
-priv fn batch_callback(mut rt: Runtime, f: Value, array: Value, result: Value, out: u32, filter: bool, receiver: Value, n: u32) -> Value fails { Throw } {
+priv fn batch_callback(mut rt: Runtime, f: Value, array: Value, result: Value, method: u32, receiver: Value, n: u32) -> Value fails { Throw } {
     if rt.class_of(f) != CLASS_FUNCTION || rt.no_gc == 0 || rt.depth == 0 || rt.depth >= rt.max_depth ||
         rt.frames.len() >= 16384 || (rt.recursion_guard && (rt.depth >= rt.native_limit || rt.frames.len() >= 16000)) ||
         rt.fuel <= 0 || rt.gc_due || rt.full_due || rt.gc_stress || rt.terminated || rt.out_of_memory || rt.open ||
         rt.live_bytes + rt.debt + jsjit.WORDS.to_u64()*8 + 4096 > rt.heap_limit { return EMPTY }
     let number = rt.hidden(f, 0).ix()
     let handle = rt.funcs[number].batch
-    let map = out != 0 || filter
+    let map = method == 20 || method == 21
+    let filter = method == 21
     if handle == 0 || rt.units[rt.funcs[number].unit].realm != rt.realm ||
         (map && !receiver.is_undefined()) || rt.top.to_u64()+rt.funcs[number].regs.to_u64()+6 > rt.max_stack { return EMPTY }
     let id = handle.to_u32()-1
@@ -646,7 +653,13 @@ priv fn batch_callback(mut rt: Runtime, f: Value, array: Value, result: Value, o
     // A default-species map output cannot be observed until we return.
     // The kernel checked the high tag of every element and wrote only
     // the low int32 to the private copy.
+    let cap = n | 1
+    let out = rt.alloc(cap+1)
+    rt.heap[out] = cap.to_u64() | (KIND_LIST.to_u64() << 32)
     std.buf.copy_from_slice<u64>(mut rt.heap.items, out.to_u64()+1, rt.packet, jsjit.LANES.to_u64(), n.to_u64())
+    if n < cap { rt.heap[out+1+n] = EMPTY.bits }
+    set_elems(mut rt, result.ix(), out)
+    rt.set_array_len(result.ix(), n)
     result
 }
 
