@@ -123,6 +123,7 @@ are still faster in Chromium.
 tests/jsjit/check.sh
 node tests/jsjit/execution.mjs "$BROWSER" --require-native
 node tests/jsjit/affine.mjs "$BROWSER" --require-native
+node tests/jsjit/arrays.mjs "$BROWSER" --require-native
 python3 -B tests/jsjit/assignments.py "$BROWSER" --require-native
 npm ci --prefix tests/cdp
 node tests/jsjit/checkpoint.mjs "$BROWSER"
@@ -131,7 +132,7 @@ node tests/jsjit/pages.mjs "$BROWSER" --require-native
 taskset -c 0-3 node bench/js/jit.mjs "$BEFORE" "$BROWSER" "$FULL_CHROME" 8
 ```
 
-The first four commands also run in Linux integration CI. Use
+The first five commands also run in Linux integration CI. Use
 `--expect-fallback` instead of `--require-native` on unsupported Linux
 hosts, and omit the native checkpoint test there. The benchmark requires
 a supported host and runs with the setting absent for the automatic arm. The benchmark checks the result
