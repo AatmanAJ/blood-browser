@@ -67,6 +67,14 @@ static int binary(Assembler *a, unsigned op, uint8_t rhs) {
     case 9: byte(a, 0x23); break; // and
     case 10: byte(a, 0x0b); break; // or
     case 11: byte(a, 0x33); break; // xor
+    case 12: case 13: case 14: case 15:
+    case 16: case 17: case 18: case 19: {
+        static const uint8_t cond[8] = {0x94,0x95,0x94,0x95,0x9c,0x9e,0x9f,0x9d};
+        byte(a, 0x3b); byte(a, 0xc1); // cmp eax, r9d
+        byte(a, 0x0f); byte(a, cond[op-12]); byte(a, 0xc0);
+        byte(a, 0x0f); byte(a, 0xb6); byte(a, 0xc0); // movzx eax, al
+        return 1;
+    }
     default: return 0;
     }
     byte(a, 0xc1);
@@ -87,6 +95,7 @@ void *bb_kernel_build(const uint32_t *ops, size_t count, uint32_t mode) {
     unsigned used = 0;
     for (size_t i = 0; i < count; ++i) {
         if (ops[i] >> 24) return NULL;
+        if ((ops[i] & 255) >= 12 && (mode != 2 || i + 1 != count)) return NULL;
         for (unsigned j = 8; j <= 16; j += 8) {
             uint8_t src = ops[i] >> j;
             if (src < 128 && src >= FIRST + i) return NULL;

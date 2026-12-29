@@ -12,6 +12,7 @@ priv struct Kernel {
     heat: u32 = 64
     sum: bool = false
     callback: u32 = 0
+    filter: bool = false
     callee: u32 = NIL
     calls: u32 = 0
     call_op: u32 = 0
@@ -122,7 +123,8 @@ priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) ->
             } else { return false }
             op = BIN // guarded additive leaf, checked on every entry
         }
-        if !(op is BIN || op == BIN+1 || op == BIN+2 || op == BIN+6 || op == BIN+7 || (op >= BIN+9 && op <= BIN+11)) { return false }
+        if k.callback == 1 && i == code.len() && op >= BIN+12 && op < BIN+20 { k.filter = true }
+        if !k.filter && !(op is BIN || op == BIN+1 || op == BIN+2 || op == BIN+6 || op == BIN+7 || (op >= BIN+9 && op <= BIN+11)) { return false }
         if c >= CAPTURE || k.length >= 20 { return false }
         if c >= RHS_CONST {
             if k.callback != 0 { return false }
@@ -514,19 +516,19 @@ priv fn pay_callbacks(mut rt: Runtime, n: u32) -> bool fails { Throw } {
 }
 
 @inline(never)
-priv fn batch_callback(mut rt: Runtime, f: Value, array: Value, result: Value, out: u32, receiver: Value, n: u32) -> Value fails { Throw } {
+priv fn batch_callback(mut rt: Runtime, f: Value, array: Value, result: Value, out: u32, filter: bool, receiver: Value, n: u32) -> Value fails { Throw } {
     if rt.class_of(f) != CLASS_FUNCTION || rt.no_gc == 0 || rt.depth == 0 || rt.depth >= rt.max_depth ||
         rt.frames.len() >= 16384 || (rt.recursion_guard && (rt.depth >= rt.native_limit || rt.frames.len() >= 16000)) ||
         rt.fuel <= 0 || rt.gc_due || rt.full_due || rt.gc_stress || rt.terminated || rt.out_of_memory || rt.open ||
         rt.live_bytes + rt.debt + jsjit.WORDS.to_u64()*8 + 4096 > rt.heap_limit { return EMPTY }
     let number = rt.hidden(f, 0).ix()
     let handle = rt.funcs[number].batch
-    let map = out != 0
+    let map = out != 0 || filter
     if handle == 0 || rt.units[rt.funcs[number].unit].realm != rt.realm ||
         (map && !receiver.is_undefined()) || rt.top.to_u64()+rt.funcs[number].regs.to_u64()+6 > rt.max_stack { return EMPTY }
     let id = handle.to_u32()-1
     let k = rt.kernels[id]
-    if k.heat != 0 || k.callback != (if map { 1 } else { 2 }) { return EMPTY }
+    if k.heat != 0 || k.filter != filter || k.callback != (if map { 1 } else { 2 }) { return EMPTY }
     let list = rt.elems(array.ix())
     if n > rt.list_cap(list) { return EMPTY }
     let .Some(port) = rt.host.jit else { return EMPTY }
@@ -547,7 +549,8 @@ priv fn batch_callback(mut rt: Runtime, f: Value, array: Value, result: Value, o
     }
     let start = list.to_u64()+1
     let local = false
-    if k.ticket.ready(port) && map && k.length == 1 && (k.ops[0] & 255) == 0 {
+    let small = n < 128
+    if (small || k.ticket.ready(port)) && map && k.length == 1 && (k.ops[0] & 255) == 0 {
         let a = (k.ops[0] >> 8) & 255
         let b = k.ops[0] >> 16
         let other = if a == 2 { b } else { a }
@@ -558,7 +561,7 @@ priv fn batch_callback(mut rt: Runtime, f: Value, array: Value, result: Value, o
         }
     }
     let reduced = EMPTY
-    if k.ticket.ready(port) && !map && k.sum {
+    if (small || k.ticket.ready(port)) && !map && k.sum {
         let sums: [i64; 11] = [0; 11]
         sums[2] = sum_words(rt.heap[start..start+n.to_u64()])
         if sums[2] == std.i64.MAX { return EMPTY }
@@ -566,7 +569,19 @@ priv fn batch_callback(mut rt: Runtime, f: Value, array: Value, result: Value, o
         reduced = total_sum(k, sums, n.to_i64(), receiver.as_int().to_i64())
         local = true
     }
+    if filter && (small || k.ticket.ready(port)) && k.length == 2 && k.ops[0] & 65535 == (2 << 8) &&
+        (k.ops[1] >> 8) & 255 == 11 {
+        let add = k.ops[0] >> 16
+        let rhs = k.ops[1] >> 16
+        if add != 2 && rhs != 2 && rhs != 11 {
+            let by = if add >= 128 { (add-128).to_i64() } else { rt.packet[add].to_i32().to_i64() }
+            let bound = if rhs >= 128 { (rhs-128).to_i64() } else { rt.packet[rhs].to_i32().to_i64() }
+            if !range_mask(rt.heap[start..start+n.to_u64()], mut rt.packet[jsjit.LANES.to_u64()..], by, bound, k.ops[1] & 255) { return EMPTY }
+            local = true
+        }
+    }
     if !local {
+        if small { return EMPTY }
         std.buf.copy_from_slice<u64>(mut rt.packet.items, jsjit.LANES.to_u64(), rt.heap, start, n.to_u64())
         if !execute_kernel(mut rt, id, n, if map { 2 } else { 0 })? { return EMPTY }
     }
@@ -574,6 +589,22 @@ priv fn batch_callback(mut rt: Runtime, f: Value, array: Value, result: Value, o
     record_hit(mut rt, number)
     if local { rt.host.jit_stats.folded += n.to_u64() }
     if !map { return if local { reduced } else { Value.int(rt.packet[0].to_i32()) } }
+    if filter {
+        let count = 0u32
+        for i in 0u32..n { if rt.packet[jsjit.LANES+i].to_u32() != 0 { count += 1 } }
+        if count == 0 { return result }
+        let dest = rt.new_list(count)
+        let at = 0u32
+        for i in 0u32..n {
+            if rt.packet[jsjit.LANES+i].to_u32() != 0 {
+                rt.list_set(dest, at, rt.list_get(list, i))
+                at += 1
+            }
+        }
+        set_elems(mut rt, result.ix(), dest)
+        rt.set_array_len(result.ix(), count)
+        return result
+    }
     // A default-species map output cannot be observed until we return.
     // The kernel checked the high tag of every element and wrote only
     // the low int32 to the private copy.
@@ -603,4 +634,20 @@ priv fn inline_add(rt: Runtime, f: Value, calls: u32, subtract: bool = false) ->
     inner.kind is .Arrow && inner.unit == outer.unit && inner.prefix == 1 &&
         inner.expression.op == BIN && inner.expression.left == (FROM_NAME | FROM_SCOPE) &&
         inner.expression.right == 0 && rt.top.to_u64()+inner.regs.to_u64() <= rt.max_stack
+}
+
+/// Repeated map-to-mask over a dense array. The widened addition and
+/// comparison are exact for the checked int32 operands.
+priv fn range_mask(xs: [u64], mut dst: [u64], by: i64, bound: i64, op: u32) -> bool {
+    for i in 0..xs.len() {
+        let x = Value { bits: xs[i] }
+        if !x.is_int() { return false }
+        let y = x.as_int().to_i64()+by
+        let keep = match op {
+            12 | 14 => y == bound, 13 | 15 => y != bound
+            16 => y < bound, 17 => y <= bound, 18 => y > bound, _ => y >= bound
+        }
+        dst[i] = if keep { 1 } else { 0 }
+    }
+    true
 }
