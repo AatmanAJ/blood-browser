@@ -37,6 +37,11 @@ priv struct Kernel {
     count: u32 = 0
     array: u32 = NIL
     field: u32 = NIL
+    child: u32 = NIL
+    dynamic: u32 = NIL
+    key_bits: u64 = 0
+    closure: bool = false
+    require_object: bool = false
     ops: [u32; 20] = [0; 20]
     length: u32 = 0
 }
@@ -90,6 +95,14 @@ priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) ->
         if x == NIL { return false }
         if op == MOV && i < code.len() { regs[a] = x; continue }
         if k.callback == 0 && op == INDEX && i < code.len() {
+            if x == RAW_ELEMENT && c < 128 && !read_element && k.field == NIL {
+                if regs[c] == NIL && c >= 5 && c < scratch { regs[c] = k.input(c) }
+                if regs[c] < 3 || regs[c] >= 11 || regs[c] == k.array { return false }
+                k.dynamic = regs[c]
+                k.field = 0
+                regs[a] = 2
+                continue
+            }
             if k.array != NIL || x < 3 || x >= 11 || c >= 128 || regs[c] != 1 { return false }
             k.array = x
             regs[a] = RAW_ELEMENT
@@ -98,6 +111,15 @@ priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) ->
         if k.callback == 0 && op == GET && i < code.len() {
             if x != RAW_ELEMENT || k.field != NIL || read_element { return false }
             k.field = first_site + c
+            if i+1 < code.len() && code[i] & 0xFF00FF == (GET | (a << 16)) {
+                // Both projections are required. The intermediate
+                // scratch must never be consumed again.
+                regs[a] = NIL
+                k.child = first_site + (code[i] >> 24)
+                a = (code[i] >> 8) & 255
+                if a < scratch || a >= 128 { return false }
+                i += 1
+            }
             regs[a] = 2
             continue
         }
@@ -105,8 +127,20 @@ priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) ->
         // closure factory. Its result has no other user. Do not elide
         // an escaping closure, evaluate an argument early, or assume a
         // particular function still occupies the captured slot.
+        if k.callback == 0 && op == CALL && x == RAW_ELEMENT && c == 1 && k.calls == 0 &&
+            !read_element && k.field == NIL && b >= scratch && b+2 < 128 &&
+            regs[b+1] == k.array && a >= scratch {
+            // An indexed call must have a lexical receiver and a
+            // single captured integer plus argument. Check each element.
+            k.closure = true
+            k.calls = 1
+            k.field = 0
+            x = 2
+            c = b+2
+            op = BIN
+        }
         if k.callback == 0 && op == BARE_CALL {
-            if k.callee != NIL || x < 3 || x >= 11 || b < scratch || b+3 >= 128 || a < scratch { return false }
+            if k.calls != 0 || k.callee != NIL || x < 3 || x >= 11 || b < scratch || b+3 >= 128 || a < scratch { return false }
             k.callee = x
             k.call_op = k.length
             x = regs[b+2]
@@ -183,7 +217,7 @@ priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) ->
         for j in 0u32..k.length {
             let x = (k.ops[j] >> 8) & 255
             let y = k.ops[j] >> 16
-            if x == k.array || y == k.array || x == k.callee || y == k.callee { return false }
+            if x == k.array || y == k.array || x == k.callee || y == k.callee || x == k.dynamic || y == k.dynamic { return false }
         }
     }
     if k.callback != 0 && !read_element { return false }
@@ -277,7 +311,64 @@ priv fn element_slot(rt: Runtime, x: Value, site: u32) -> u32 {
             return own_address(rt, x.ix(), rt.sites[site].slots[i])
         }
     }
-    0
+    data_address(rt, x, rt.sites[site].key)
+}
+
+priv fn data_address(rt: Runtime, x: Value, key: Key) -> u32 {
+    if rt.class_of(x) != CLASS_OBJECT || rt.heap[x.ix()] & HF_LAZY != 0 || key.is_index() { return 0 }
+    let shape = rt.shape_of(x.ix())
+    if rt.shapes[shape].flags & SF_DICT != 0 { return 0 }
+    let pos = rt.find_prop(shape, key)
+    if pos == NIL { return 0 }
+    let p = rt.prop_at(shape, pos)
+    if p.flags & ACCESSOR != 0 { return 0 }
+    rt.slot_at(x.ix(), shape, p.slot)
+}
+
+/// This copy of k is private to the guarded request. Never publish
+/// the live atom in rt.kernels or send it to the worker.
+priv fn resolve_key(rt: Runtime, frame: Frame, mut k: Kernel) -> bool {
+    let v = kernel_input(rt, frame, k.inputs[k.dynamic-3])
+    if !v.is_string() || rt.heap[v.ix()] & HF_ATOM == 0 { return false }
+    k.key_bits = v.bits
+    true
+}
+
+priv fn projected_slot(rt: Runtime, x: Value, k: Kernel) -> u32 {
+    if k.dynamic != NIL { return data_address(rt, x, Key { bits:k.key_bits }) }
+    if k.closure {
+        if rt.class_of(x) != CLASS_FUNCTION || rt.host.tools.recording_coverage ||
+            rt.frames.len() >= 15997 || rt.recursion_guard && rt.depth >= rt.native_limit { return 0 }
+        let info = rt.funcs[rt.hidden(x,0).ix()]
+        if !(info.kind is .Arrow) || info.prefix != 1 || rt.units[info.unit].realm != rt.realm ||
+            info.expression.op != BIN || info.expression.left != (FROM_NAME | FROM_SCOPE) ||
+            info.expression.right != 0 || rt.top.to_u64()+info.regs.to_u64() > rt.max_stack { return 0 }
+        return env_slot(rt, rt.hidden(x,1).ix(), 0)
+    }
+    if k.require_object && rt.class_of(x) != CLASS_OBJECT { return 0 }
+    let slot = element_slot(rt, x, k.field)
+    if slot == 0 || k.child == NIL { return slot }
+    element_slot(rt, rt.val(slot), k.child)
+}
+
+priv fn projection(rt: Runtime, getter: Func, mut k: Kernel) -> bool {
+    if getter.prefix != 1 || rt.top.to_u64()+getter.regs.to_u64() > rt.max_stack ||
+        rt.units[getter.unit].realm != rt.realm { return false }
+    if getter.expression.op == GET && getter.expression.left == 0 {
+        k.field = getter.expression.right
+        return true
+    }
+    // A guarded early return can be bypassed only for an ordinary
+    // object and a true branch that goes directly to GET then RET.
+    let pc = getter.start+1
+    if pc+4 >= getter.end || rt.code[pc] != (JT | 128) || rt.code[pc+1] != 5 { return false }
+    let at = rt.code[pc+2]
+    if at < pc+4 || at >= getter.end-1 { return false }
+    let get = rt.code[at]
+    if get & 0xFF00FF != (GET | (5<<16)) || rt.code[at+1] != (RET | (get & 0xFF00)) { return false }
+    k.require_object = true
+    k.field = getter.first_site+(get >> 24)
+    true
 }
 
 /// No borrows into the heap cross the channel. Both the array and the
@@ -308,7 +399,7 @@ priv fn snapshot(mut rt: Runtime, array: Value, first: u32, n: u32, k: Kernel) -
     for i in 0u32..n {
         let x = rt.val(if k.descending { at-i } else { at+i })
         if k.field != NIL {
-            let slot = element_slot(rt, x, k.field)
+            let slot = projected_slot(rt, x, k)
             if slot == 0 { return false }
             x = rt.val(slot)
         }
@@ -321,18 +412,14 @@ priv fn snapshot(mut rt: Runtime, array: Value, first: u32, n: u32, k: Kernel) -
 priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) -> bool fails { Throw } {
     if rt.fuel <= 0 || rt.terminated || rt.full_due || rt.gc_due || rt.gc_stress || rt.out_of_memory || rt.host.jit.is_none() { return false }
     let k = rt.kernels[id]
-    if k.calls != 0 && !k.factor {
+    if k.dynamic != NIL && !resolve_key(rt, frame, mut k) { rt.kernels[id].heat = 128; return false }
+    if k.calls != 0 && !k.factor && !k.closure {
         let f = kernel_input(rt, frame, k.inputs[k.callee-3])
         if k.projection {
             if rt.class_of(f) != CLASS_FUNCTION || rt.host.tools.recording_coverage ||
                 rt.frames.len() >= 15999 || rt.recursion_guard && rt.depth >= rt.native_limit { return false }
             let getter = rt.funcs[rt.hidden(f, 0).ix()]
-            if getter.prefix != 1 || getter.expression.op != GET || getter.expression.left != 0 ||
-                rt.top.to_u64()+getter.regs.to_u64() > rt.max_stack || rt.units[getter.unit].realm != rt.realm {
-                rt.kernels[id].heat = 128
-                return false
-            }
-            k.field = getter.expression.right
+            if !projection(rt, getter, mut k) { rt.kernels[id].heat = 128; return false }
         } else if !inline_add(rt, f, k.calls) {
             // A stable subtraction leaf can also be folded locally, never
             // under the native ticket for addition.
@@ -394,7 +481,7 @@ priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) -> bool fails { Throw }
     rt.packet[1] = index.as_int().to_u32().to_u64()
     for i in 0u32..k.count {
         let v = kernel_input(rt, frame, k.inputs[i])
-        if i+3 == k.callee { continue }
+        if i+3 == k.callee || i+3 == k.dynamic { continue }
         if i+3 == k.array {
             if !snapshot(mut rt, v, rt.packet[1].to_u32(), n, k) { rt.kernels[id].heat = 128; return false }
         } else {
@@ -570,7 +657,7 @@ priv fn sum_items(rt: Runtime, k: Kernel, array: Value, first: u32, n: u32, mask
     if k.field == NIL { return sum_words(items, mask) }
     let total = 0i64
     for bits in items {
-        let slot = element_slot(rt, Value { bits }, k.field)
+        let slot = projected_slot(rt, Value { bits }, k)
         if slot == 0 { return std.i64.MAX }
         let value = rt.val(slot)
         if !value.is_int() { return std.i64.MAX }
@@ -602,7 +689,7 @@ priv fn fold_add(rt: Runtime, frame: Frame, k: Kernel, first: i32, step: i32, n:
     sums[1] = (count*first.to_i64() + step.to_i64()*(count*(count-1)/2))*scale
     for i in 0u32..k.count {
         let v = kernel_input(rt, frame, k.inputs[i])
-        if i+3 == k.callee { continue }
+        if i+3 == k.callee || i+3 == k.dynamic { continue }
         if i+3 == k.array {
             sums[2] = sum_items(rt, k, v, first.to_u32(), n, mask)
             if sums[2] == std.i64.MAX { return EMPTY }

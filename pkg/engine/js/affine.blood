@@ -76,14 +76,13 @@ priv fn factor_reduction(mut rt: Runtime, caller: Frame, f: Value) -> Factor {
     let right = bound.as_int().to_i64()
     let n = (if k.descending { left-right } else { right-left }) + (if k.inclusive { 1 } else { 0 })
     if n < 1 || n > 8192 { return Factor {} }
-    if k.calls != 0 {
+    if k.dynamic != NIL && !resolve_key(rt, frame, mut k) { return Factor {} }
+    if k.calls != 0 && !k.closure {
         let leaf = kernel_input(rt, frame, k.inputs[k.callee-3])
         if k.projection {
             if rt.class_of(leaf) != CLASS_FUNCTION { return Factor {} }
             let getter = rt.funcs[rt.hidden(leaf,0).ix()]
-            if getter.prefix != 1 || getter.expression.op != GET || getter.expression.left != 0 ||
-                rt.top.to_u64()+getter.regs.to_u64() > rt.max_stack || rt.units[getter.unit].realm != rt.realm { return Factor {} }
-            k.field = getter.expression.right
+            if !projection(rt, getter, mut k) { return Factor {} }
         } else if !inline_add(rt, leaf, k.calls) {
             if k.calls != 1 || !inline_add(rt, leaf, k.calls, true) { return Factor {} }
             k.ops[k.call_op] |= 1
