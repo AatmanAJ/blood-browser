@@ -176,7 +176,8 @@ priv fn callback_value(rt: Runtime, n: u32, f: Value, args: [Value]) -> Value {
             if rt.truthy(r[a]) == (op == JT) { pc = b }
         } else if op == JFCMP || (op >= BIN && op < BIN + 20) {
             let x = if op == JFCMP { r[a] } else { r[b] }
-            let y = if c < 16 { r[c] } else if c >= 128 && c < RHS_CONST { Value.int((c - 128).to_i32()) } else { return EMPTY }
+            let y = if c < 16 { r[c] } else if c >= 128 && c < RHS_CONST { Value.int((c - 128).to_i32()) }
+                else if c >= RHS_CONST && c < 0x8000_0000 { rt.consts[c ^ RHS_CONST] } else { return EMPTY }
             if !x.is_number() || !y.is_number() { return EMPTY }
             if op == JFCMP {
                 if b < pc { return EMPTY }

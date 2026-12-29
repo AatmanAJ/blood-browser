@@ -191,7 +191,6 @@ priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) ->
         if !k.filter && !(op is BIN || op == BIN+1 || op == BIN+2 || op == BIN+6 || op == BIN+7 || (op >= BIN+9 && op <= BIN+11)) { return false }
         if c >= CAPTURE || k.length >= 20 { return false }
         if c >= RHS_CONST {
-            if k.callback != 0 { return false }
             k.constant = true
         }
         let y = if c >= 256 { k.input(c) } else if c >= 128 { c } else {
@@ -731,8 +730,12 @@ priv fn plan_callback(mut b: Builder, prefix: u32) -> u16 {
     let end = b.code.len()-1
     if end <= prefix || b.code[end] != RET { return 0 }
     let k = Kernel { callback: prefix, heat: 0 }
-    if !lower_loop(b.code[prefix.to_u64()..end], mut k, 0, b.site_base) { return 0 }
-    k.sum = additive(k)
+    if !lower_loop(b.code[prefix.to_u64()..end], mut k, 0, b.site_base) {
+        if prefix != 1 { return 0 }
+        // Already checked by simple_callback. A conditional transform
+        // can use the side-effect-free scratch interpreter as a batch.
+        k = Kernel { callback: 1, heat: 0 }
+    } else { k.sum = additive(k) }
     let index = b.kernel_base + b.kernels.len().to_u32()
     b.kernels.push(k)
     index.to_u16()
@@ -740,13 +743,17 @@ priv fn plan_callback(mut b: Builder, prefix: u32) -> u16 {
 
 @overflow(wrap)
 priv fn shift_elements(xs: [u64], mut dst: [u64], by: i32) -> bool {
+    // Adding to a biased signed payload preserves the original
+    // high word iff the exact sum fits int32. Also require the input
+    // tag separately, even on a carry. dst is private scratch space.
     let check = 0u64
+    let bias = 0x8000_0000u64
+    let delta = by.to_i64().to_u64()
     for i in 0..xs.len() {
         let x = xs[i]
-        check |= x ^ INT_BITS
-        let y = x.to_i32().to_i64() + by.to_i64()
-        check |= y.to_u64() ^ y.to_i32().to_i64().to_u64()
-        dst[i] = Value.int(y.to_i32()).bits
+        let y = ((x ^ bias) + delta) ^ bias
+        check |= (x ^ INT_BITS) | (y ^ INT_BITS)
+        dst[i] = y
     }
     check >> 32 == 0
 }
@@ -808,7 +815,8 @@ priv fn batch_callback(mut rt: Runtime, f: Value, array: Value, result: Value, m
         let x = if s >= CAPTURE {
             let at = env_slot(rt, scope_out(rt, rt.hidden(f, 1), (s >> 16) & 255), s & 65535)
             rt.val(at)
-        } else { Value.int((s-128).to_i32()) }
+        } else if s >= RHS_CONST { rt.consts[s ^ RHS_CONST] }
+        else { Value.int((s-128).to_i32()) }
         if !x.is_int() { return EMPTY }
         rt.packet[3+i] = x.ix().to_u64()
     }
@@ -822,6 +830,22 @@ priv fn batch_callback(mut rt: Runtime, f: Value, array: Value, result: Value, m
         if other != 2 {
             let by = if other >= 128 { (other-128).to_i32() } else { rt.packet[other].to_i32() }
             if !shift_elements(rt.heap[start..start+n.to_u64()], mut rt.packet[jsjit.LANES.to_u64()..], by) { return EMPTY }
+            local = true
+        }
+    }
+    if !local && map && !filter {
+        if k.length == 0 {
+            for i in 0u32..n {
+                if i % 256 == 0 && rt.deadline_ns != 0 && std.perf.now_ns() >= rt.deadline_ns { rt.poll(true)? }
+                let v = rt.list_get(list, i)
+                if !v.is_int() { return EMPTY }
+                let y = callback_value(rt, number, f, [v])
+                if !y.is_int() { return EMPTY }
+                rt.packet[jsjit.LANES+i] = y.bits
+            }
+            local = true
+        } else if small || k.ticket.ready(port) {
+            if !map_integers(k, rt.heap[start..start+n.to_u64()], mut rt.packet[..]) { return EMPTY }
             local = true
         }
     }
@@ -919,6 +943,39 @@ priv fn range_mask(xs: [u64], mut dst: [u64], by: i64, bound: i64, op: u32) -> b
             16 => y < bound, 17 => y <= bound, 18 => y > bound, _ => y >= bound
         }
         dst[i] = if keep { 1 } else { 0 }
+    }
+    true
+}
+
+/// Reuse the checked arithmetic tape for maps too short to amortize
+/// a handoff. No observable writes on overflow, holes or negative zero.
+@inline(never)
+priv fn map_integers(k: Kernel, items: [u64], mut packet: [u64]) -> bool {
+    let v: [i32;32] = [0;32]
+    for i in 0u32..k.count { v[i+3] = packet[i+3].to_i32() }
+    for i in 0..items.len() {
+        let x = Value { bits: items[i] }
+        if !x.is_int() { return false }
+        v[2] = x.as_int()
+        for j in 0u32..k.length {
+            let ins = k.ops[j]
+            let a = v[(ins>>8)&255]
+            let arg = ins >> 16
+            let b = if arg < 128 { v[arg] } else { (arg-128).to_i32() }
+            let op = ins & 255
+            v[11+j] = match op {
+                6 => (a.to_u32() << (b.to_u32()&31)).to_i32()
+                7 => a >> (b&31)
+                9 => a & b, 10 => a | b, 11 => a ^ b
+                _ => {
+                    let y = if op == 0 { a.to_i64()+b.to_i64() } else if op == 1 { a.to_i64()-b.to_i64() }
+                        else if op == 2 { a.to_i64()*b.to_i64() } else { return false }
+                    if y.to_i32().to_i64() != y || (op == 2 && y == 0 && (a < 0 || b < 0)) { return false }
+                    y.to_i32()
+                }
+            }
+        }
+        packet[jsjit.LANES.to_u64()+i] = Value.int(v[k.length+10]).bits
     }
     true
 }
