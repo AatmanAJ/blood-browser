@@ -14,6 +14,8 @@ priv struct Kernel {
     callback: u32 = 0
     filter: bool = false
     callee: u32 = NIL
+    projection: bool = false
+    xor_input: u32 = NIL
     calls: u32 = 0
     call_op: u32 = 0
     constant: bool = false
@@ -107,6 +109,15 @@ priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) ->
             if c == 2 {
                 k.calls = 1
                 c = b+3
+            } else if c == 1 && x == RAW_ELEMENT && k.field == NIL && !read_element &&
+                !(i+2 < code.len() && code[i+1] & 255 == BARE_CALL) {
+                // A method-free field reader can use the same per-item
+                // guards as a GET in the caller, with the callee's site.
+                k.projection = true
+                k.calls = 1
+                k.field = 0 // resolved at entry
+                regs[a] = 2
+                continue
             } else if c == 1 && i+2 < code.len() {
                 let arg = code[i]
                 let call = code[i+1]
@@ -198,6 +209,13 @@ priv fn plan_loop(mut b: Builder, u: Unit, step: u32, start: u32, end: u32, scra
     if !lower_loop(b.code[(end+2).to_u64()..], mut k, scratch, b.site_base) { return }
     k.sum = additive(k)
     if k.constant && (!k.sum || k.calls != 0 || k.array != NIL) { return }
+    // A bitwise transform of one input is independent of the total.
+    if k.length == 2 && k.array != NIL && k.field == NIL && k.calls == 0 &&
+        (k.ops[0] & 65535) == (11 | (2 << 8)) && k.ops[0] >> 16 >= 3 &&
+        k.ops[1] == (11 << 16) {
+        k.xor_input = k.ops[0] >> 16
+        k.sum = true
+    }
     b.emit(NATIVE_LOOP, r, b.kernel_base - 1 + b.kernels.len().to_u32(), 0)
     b.kernels.push(k)
 }
@@ -258,7 +276,17 @@ priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) fails { Throw } {
     let k = rt.kernels[id]
     if k.calls != 0 {
         let f = kernel_input(rt, frame, k.inputs[k.callee-3])
-        if !inline_add(rt, f, k.calls) {
+        if k.projection {
+            if rt.class_of(f) != CLASS_FUNCTION || rt.host.tools.recording_coverage ||
+                rt.frames.len() >= 15999 || rt.recursion_guard && rt.depth >= rt.native_limit { return }
+            let getter = rt.funcs[rt.hidden(f, 0).ix()]
+            if getter.prefix != 1 || getter.expression.op != GET || getter.expression.left != 0 ||
+                rt.top.to_u64()+getter.regs.to_u64() > rt.max_stack || rt.units[getter.unit].realm != rt.realm {
+                rt.kernels[id].heat = 128
+                return
+            }
+            k.field = getter.expression.right
+        } else if !inline_add(rt, f, k.calls) {
             // A stable subtraction leaf can also be folded locally, never
             // under the native ticket for addition.
             if k.calls != 1 || !k.sum || !inline_add(rt, f, k.calls, true) {
@@ -390,17 +418,17 @@ priv fn additive(k: Kernel) -> bool {
 /// Guard and reduce together. An accessor, deleted element, prototype
 /// lookup or non-integer produces a miss, never a partial sum.
 @overflow(wrap)
-priv fn sum_words(words: [u64]) -> i64 {
+priv fn sum_words(words: [u64], mask: u32 = 0) -> i64 {
     let check = 0u64
     let total = 0i64
     for bits in words {
         check |= bits ^ INT_BITS
-        total += bits.to_i32().to_i64()
+        total += (bits.to_u32() ^ mask).to_i32().to_i64()
     }
     if check >> 32 == 0 { total } else { std.i64.MAX }
 }
 
-priv fn sum_items(rt: Runtime, k: Kernel, array: Value, first: u32, n: u32) -> i64 {
+priv fn sum_items(rt: Runtime, k: Kernel, array: Value, first: u32, n: u32, mask: u32) -> i64 {
     if rt.class_of(array) != CLASS_ARRAY { return std.i64.MAX }
     let list = rt.elems(array.ix())
     if k.descending && first < n-1 { return std.i64.MAX }
@@ -408,7 +436,7 @@ priv fn sum_items(rt: Runtime, k: Kernel, array: Value, first: u32, n: u32) -> i
     if at >= rt.list_cap(list) || n > rt.list_cap(list)-at { return std.i64.MAX }
     let begin = list.to_u64()+1+at.to_u64()
     let items = rt.heap[begin..begin+n.to_u64()]
-    if k.field == NIL { return sum_words(items) }
+    if k.field == NIL { return sum_words(items, mask) }
     let total = 0i64
     for bits in items {
         let slot = element_slot(rt, Value { bits }, k.field)
@@ -431,12 +459,21 @@ priv fn fold_add(rt: Runtime, frame: Frame, k: Kernel, first: i32, step: i32, n:
     if total.to_f64() != number { return EMPTY }
     let count = n.to_i64()
     let sums: [i64; 11] = [0; 11]
+    let mask = 0u32
+    if k.xor_input != NIL {
+        if k.xor_input >= 128 { mask = k.xor_input-128 }
+        else {
+            let v = kernel_input(rt, frame, k.inputs[k.xor_input-3])
+            if !v.is_int() { return EMPTY }
+            mask = v.ix()
+        }
+    }
     sums[1] = (count*first.to_i64() + step.to_i64()*(count*(count-1)/2))*scale
     for i in 0u32..k.count {
         let v = kernel_input(rt, frame, k.inputs[i])
         if i+3 == k.callee { continue }
         if i+3 == k.array {
-            sums[2] = sum_items(rt, k, v, first.to_u32(), n)
+            sums[2] = sum_items(rt, k, v, first.to_u32(), n, mask)
             if sums[2] == std.i64.MAX { return EMPTY }
             sums[2] *= scale
         } else if v.is_int() {
@@ -450,6 +487,7 @@ priv fn fold_add(rt: Runtime, frame: Frame, k: Kernel, first: i32, step: i32, n:
             sums[i+3] = scaled.to_i64()*count
         }
     }
+    if k.xor_input != NIL { return Value.num((total+sums[2]).to_f64()) }
     total_sum(k, sums, count, total, scale)
 }
 
