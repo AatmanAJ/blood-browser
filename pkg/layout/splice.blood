@@ -11,7 +11,21 @@ priv fn closed(t:Tree,k:Retained,n:base.NodeId) -> bool {
     let b = if n.ix < t.of_node.len() { t.of_node[n.ix] } else { NONE }
     if b == NONE || b >= k.solved.w.len() || t.boxes[b].node != n || !(t.boxes[b].pseudo is .None) { return false }
     if k.solved.w[b].flags & (W_RUBY | W_ANNOTATION | W_GONE | W_COLLAPSED) != 0 { return false }
-    t.boxes[b].kind is .Block | .Flex | .Grid | .TableCell | .TableCaption
+    let kind = t.boxes[b].kind
+    if kind is .Block | .Flex | .Grid | .TableCell | .TableCaption { return true }
+    if kind is .Table | .TableGroup | .TableRow {
+        let tbl = b
+        if t.boxes[tbl].kind is .TableRow && t.boxes[tbl].parent != NONE { tbl = t.boxes[tbl].parent }
+        if t.boxes[tbl].kind is .TableGroup && t.boxes[tbl].parent != NONE { tbl = t.boxes[tbl].parent }
+        if tbl >= k.solved.w.len() || !(t.boxes[tbl].kind is .Table) { return false }
+        if k.solved.w[tbl].flags & (W_COLLAPSED | W_GONE) != 0 { return false }
+        let ls = k.solved.w[tbl].ls
+        if ls >= k.shared.ls.len() { return false }
+        let tx = k.shared.ls[ls].text
+        if tx >= k.ts.len() || k.ts[tx].collapse_borders || !(k.ts[tx].mode is .HorizontalTb) { return false }
+        return true
+    }
+    false
 }
 
 /// The element around `n` in what is shown. A light child of a host without
@@ -281,6 +295,7 @@ priv fn in_order(t:Tree,inside:Map<u32,u32>,b:u32,mut count:u32,mut place:Vec<u3
 /// Drop what belonged to buried boxes, and put the lists that are in tree
 /// order back into it.
 priv fn tidy(mut c:Ctx) {
+    if c.oof.is_empty() && c.sticky.is_empty() && c.widened.is_empty() && c.t.pins.is_empty() && c.t.grids.is_empty() { return }
     let place:Vec<u32> = Vec.filled(c.t.boxes.len(),NONE)
     let inside:Map<u32,u32> = Map.new()
     for i in 0..c.w.len().to_u32() { if c.has(i,W_GONE) && c.t.boxes[i].parent != NONE { inside.insert(c.t.boxes[i].parent,i) } }
