@@ -17,6 +17,9 @@ priv struct Kernel {
     callback: u32 = 0
     filter: bool = false
     callee: u32 = NIL
+    method: u32 = NIL
+    forwarded: u32 = NIL
+    guard: u32 = 0
     projection: bool = false
     xor_input: u32 = NIL
     calls: u32 = 0
@@ -89,6 +92,7 @@ priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) ->
             i += 3
         }
         if a >= 128 || (if i == code.len() { a != k.acc } else { a < scratch }) { return false }
+        if k.method != NIL && a >= k.method && a <= k.method+2 { return false }
         if op == SCOPED {
             if b >= 256 || c >= 65536 || i == code.len() { return false }
             regs[a] = k.input(CAPTURE | (b << 16) | c)
@@ -115,6 +119,18 @@ priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) ->
             continue
         }
         if k.callback == 0 && op == GET && i < code.len() {
+            // Reserve the entire contiguous target, receiver and
+            // literal-this window until the forwarded call is consumed.
+            if x >= 3 && x <= 10 && a+4 < 128 && b == a+1 && k.calls == 0 &&
+                k.callee == NIL && code[i]&65535 == (LOAD | ((a+2)<<8)) {
+                k.forwarded = first_site+c
+                k.method = a
+                k.callee = x
+                regs[a] = x
+                regs[a+2] = NIL
+                i += 1
+                continue
+            }
             if x != RAW_ELEMENT || k.field != NIL || read_element { return false }
             k.field = first_site + c
             if i+1 < code.len() && code[i] & 0xFF00FF == (GET | (a << 16)) {
@@ -133,6 +149,15 @@ priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) ->
         // closure factory. Its result has no other user. Do not elide
         // an escaping closure, evaluate an argument early, or assume a
         // particular function still occupies the captured slot.
+        if k.callback == 0 && op == CALL && b == k.method && k.calls == 0 && c == 3 &&
+            x == k.callee && regs[b+1] == x && a >= scratch {
+            k.calls = 1
+            k.call_op = k.length
+            x = regs[b+3]
+            if x == NIL { return false }
+            c = b+4
+            op = BIN
+        }
         if k.callback == 0 && op == CALL && x == RAW_ELEMENT && c == 1 && k.calls == 0 &&
             !read_element && k.field == NIL && b >= scratch && b+2 < 128 &&
             regs[b+1] == k.array && a >= scratch {
@@ -216,6 +241,7 @@ priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) ->
         regs[a] = 11 + k.length
         k.length += 1
     }
+    if k.method != NIL && (k.calls != 1 || k.closure || k.projection) { return false }
     if k.factor && (k.count > 6 || k.array != NIL) { return false }
     if k.array != NIL || k.callee != NIL {
         if k.array == k.callee { return false }
@@ -444,12 +470,13 @@ priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) -> bool fails { Throw }
     if k.dynamic != NIL && !resolve_key(rt, frame, mut k) { rt.kernels[id].heat = 128; return false }
     if k.calls != 0 && !k.factor && !k.closure {
         let f = kernel_input(rt, frame, k.inputs[k.callee-3])
+        if k.forwarded != NIL && !forwarded_leaf(rt,f,k.forwarded) { rt.kernels[id].heat = 128; return false }
         if k.projection {
             if rt.class_of(f) != CLASS_FUNCTION || rt.host.tools.recording_coverage ||
                 rt.frames.len() >= 15999 || rt.recursion_guard && rt.depth >= rt.native_limit { return false }
             let getter = rt.funcs[rt.hidden(f, 0).ix()]
             if !projection(rt, getter, mut k) { rt.kernels[id].heat = 128; return false }
-        } else if !inline_add(rt, f, k.calls) {
+        } else if !inline_add(rt, f, k.calls) && !(k.sum && guarded_leaf(rt, f, mut k)) {
             // A stable subtraction leaf can also be folded locally, never
             // under the native ticket for addition.
             if k.calls != 1 || !k.sum || !inline_add(rt, f, k.calls, true) {
@@ -676,7 +703,7 @@ priv fn typed_sum(rt: Runtime, array: Value, first: u32, n: u32, mask: u32) -> i
 priv fn sum_items(rt: Runtime, k: Kernel, array: Value, first: u32, n: u32, mask: u32) -> i64 {
     if k.descending && first < n-1 { return std.i64.MAX }
     let at = if k.descending { first-(n-1) } else { first }
-    if k.field == NIL && rt.class_of(array) == CLASS_TYPED_ARRAY {
+    if k.guard == 0 && k.field == NIL && rt.class_of(array) == CLASS_TYPED_ARRAY {
         return typed_sum(rt, array, at, n, mask)
     }
     if rt.class_of(array) != CLASS_ARRAY { return std.i64.MAX }
@@ -684,6 +711,16 @@ priv fn sum_items(rt: Runtime, k: Kernel, array: Value, first: u32, n: u32, mask
     if at >= rt.list_cap(list) || n > rt.list_cap(list)-at { return std.i64.MAX }
     let begin = list.to_u64()+1+at.to_u64()
     let items = rt.heap[begin..begin+n.to_u64()]
+    if k.guard != 0 {
+        let limit = (k.guard>>8).to_f64()
+        let total = 0i64
+        for word in items {
+            let v = Value { bits:word }
+            if !v.is_int() || numeric(k.guard&255,v.as_num(),limit) != FALSE { return std.i64.MAX }
+            total += v.as_int().to_i64()
+        }
+        return total
+    }
     if k.field == NIL { return sum_words(items, mask) }
     let total = 0i64
     for bits in items {
@@ -1174,5 +1211,38 @@ priv fn transfer_chunk(mut rt: Runtime, frame: Frame, k: Kernel) -> bool {
     rt.stack[frame.base+k.counter] = Value.int((first+n-1).to_i32())
     rt.fuel -= (n-1).to_i32()
     rt.host.jit_stats.folded += n.to_u64()
+    true
+}
+
+/// Recheck the live inherited data method, not just its name.
+priv fn forwarded_leaf(rt: Runtime, f: Value, site: u32) -> bool {
+    if rt.class_of(f) != CLASS_FUNCTION || !rt.funcs[rt.hidden(f,0).ix()].strict { return false }
+    let entry = rt.sites[site]
+    entry.inherited == rt.shape_of(f.ix()) && entry.epoch == rt.epoch &&
+        entry.slot == DATA_SLOT && entry.holder != 0 && rt.val(entry.holder) == rt.proto(F_FUNCTION_CALL)
+}
+
+/// An early-return guard on the element can be speculated only when
+/// every read is a tagged integer taking the direct addition branch.
+/// The alternative body may have effects and is never executed here.
+priv fn guarded_leaf(rt: Runtime, f: Value, mut k: Kernel) -> bool {
+    if k.calls != 1 || k.array == NIL || k.field != NIL || k.ops[k.call_op]&65535 != (2<<8) ||
+        rt.class_of(f) != CLASS_FUNCTION || rt.host.tools.recording_coverage ||
+        rt.frames.len() >= 15997 || rt.recursion_guard && rt.depth >= rt.native_limit { return false }
+    let callee = rt.funcs[rt.hidden(f,0).ix()]
+    if callee.prefix != 2 || rt.units[callee.unit].realm != rt.realm ||
+        rt.top.to_u64()+callee.regs.to_u64() > rt.max_stack || callee.end-callee.start < 8 { return false }
+    let pc = callee.start+2
+    let cmp = rt.code[pc]
+    let rel = cmp>>24
+    let target = rt.code[pc+2]
+    let limit = rt.code[pc+3]
+    if cmp&0xFFFFFF != (JFCMP | 128) || rel < 12 || rel >= 20 || rt.code[pc+1] != 5 ||
+        limit < 128 || limit >= 256 || target < pc+4 || target >= callee.end-1 { return false }
+    let plus = rt.code[target]
+    if plus & 0xFFFF00FF != (BIN | (5<<16) | (6<<24)) ||
+        rt.code[target+1] != (RET | (plus&0xFF00)) { return false }
+    k.guard = rel | ((limit-128)<<8)
+    k.constant = true
     true
 }

@@ -81,11 +81,12 @@ priv fn factor_reduction(mut rt: Runtime, caller: Frame, f: Value, argument: Val
     if k.dynamic != NIL && !resolve_key(rt, frame, mut k) { return Factor {} }
     if k.calls != 0 && !k.closure {
         let leaf = kernel_input(rt, frame, k.inputs[k.callee-3])
+        if k.forwarded != NIL && !forwarded_leaf(rt, leaf, k.forwarded) { return Factor {} }
         if k.projection {
             if rt.class_of(leaf) != CLASS_FUNCTION { return Factor {} }
             let getter = rt.funcs[rt.hidden(leaf,0).ix()]
             if !projection(rt, getter, mut k) { return Factor {} }
-        } else if !inline_add(rt, leaf, k.calls) {
+        } else if !inline_add(rt, leaf, k.calls) && !guarded_leaf(rt,leaf,mut k) {
             if k.calls != 1 || !inline_add(rt, leaf, k.calls, true) { return Factor {} }
             k.ops[k.call_op] |= 1
             if !additive(k) { return Factor {} }
