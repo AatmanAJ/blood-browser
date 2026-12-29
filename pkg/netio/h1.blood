@@ -39,6 +39,112 @@ pub fn header_text(b: [u8]) -> str {
     s
 }
 
+/// Common response header names returned as static strings without heap allocation.
+priv fn known_header_name(b: [u8]) -> Option<str> {
+    match b.len() {
+        3 => {
+            if std.bytes.eq_ignore_ascii_case(b, 0, 3, "age") { return .Some("age") }
+            if std.bytes.eq_ignore_ascii_case(b, 0, 3, "via") { return .Some("via") }
+        }
+        4 => {
+            if std.bytes.eq_ignore_ascii_case(b, 0, 4, "date") { return .Some("date") }
+            if std.bytes.eq_ignore_ascii_case(b, 0, 4, "etag") { return .Some("etag") }
+            if std.bytes.eq_ignore_ascii_case(b, 0, 4, "vary") { return .Some("vary") }
+            if std.bytes.eq_ignore_ascii_case(b, 0, 4, "link") { return .Some("link") }
+        }
+        6 => {
+            if std.bytes.eq_ignore_ascii_case(b, 0, 6, "server") { return .Some("server") }
+            if std.bytes.eq_ignore_ascii_case(b, 0, 6, "pragma") { return .Some("pragma") }
+        }
+        7 => {
+            if std.bytes.eq_ignore_ascii_case(b, 0, 7, "expires") { return .Some("expires") }
+            if std.bytes.eq_ignore_ascii_case(b, 0, 7, "alt-svc") { return .Some("alt-svc") }
+            if std.bytes.eq_ignore_ascii_case(b, 0, 7, "upgrade") { return .Some("upgrade") }
+            if std.bytes.eq_ignore_ascii_case(b, 0, 7, "refresh") { return .Some("refresh") }
+        }
+        8 => {
+            if std.bytes.eq_ignore_ascii_case(b, 0, 8, "location") { return .Some("location") }
+        }
+        10 => {
+            if std.bytes.eq_ignore_ascii_case(b, 0, 10, "connection") { return .Some("connection") }
+            if std.bytes.eq_ignore_ascii_case(b, 0, 10, "keep-alive") { return .Some("keep-alive") }
+            if std.bytes.eq_ignore_ascii_case(b, 0, 10, "set-cookie") { return .Some("set-cookie") }
+        }
+        12 => {
+            if std.bytes.eq_ignore_ascii_case(b, 0, 12, "content-type") { return .Some("content-type") }
+            if std.bytes.eq_ignore_ascii_case(b, 0, 12, "x-powered-by") { return .Some("x-powered-by") }
+        }
+        13 => {
+            if std.bytes.eq_ignore_ascii_case(b, 0, 13, "cache-control") { return .Some("cache-control") }
+            if std.bytes.eq_ignore_ascii_case(b, 0, 13, "last-modified") { return .Some("last-modified") }
+            if std.bytes.eq_ignore_ascii_case(b, 0, 13, "accept-ranges") { return .Some("accept-ranges") }
+            if std.bytes.eq_ignore_ascii_case(b, 0, 13, "content-range") { return .Some("content-range") }
+        }
+        14 => {
+            if std.bytes.eq_ignore_ascii_case(b, 0, 14, "content-length") { return .Some("content-length") }
+        }
+        15 => {
+            if std.bytes.eq_ignore_ascii_case(b, 0, 15, "referrer-policy") { return .Some("referrer-policy") }
+            if std.bytes.eq_ignore_ascii_case(b, 0, 15, "x-frame-options") { return .Some("x-frame-options") }
+        }
+        16 => {
+            if std.bytes.eq_ignore_ascii_case(b, 0, 16, "content-encoding") { return .Some("content-encoding") }
+            if std.bytes.eq_ignore_ascii_case(b, 0, 16, "content-language") { return .Some("content-language") }
+        }
+        17 => {
+            if std.bytes.eq_ignore_ascii_case(b, 0, 17, "transfer-encoding") { return .Some("transfer-encoding") }
+        }
+        19 => {
+            if std.bytes.eq_ignore_ascii_case(b, 0, 19, "content-disposition") { return .Some("content-disposition") }
+        }
+        22 => {
+            if std.bytes.eq_ignore_ascii_case(b, 0, 22, "x-content-type-options") { return .Some("x-content-type-options") }
+        }
+        23 => {
+            if std.bytes.eq_ignore_ascii_case(b, 0, 23, "content-security-policy") { return .Some("content-security-policy") }
+        }
+        25 => {
+            if std.bytes.eq_ignore_ascii_case(b, 0, 25, "strict-transport-security") { return .Some("strict-transport-security") }
+        }
+        27 => {
+            if std.bytes.eq_ignore_ascii_case(b, 0, 27, "access-control-allow-origin") { return .Some("access-control-allow-origin") }
+        }
+        28 => {
+            if std.bytes.eq_ignore_ascii_case(b, 0, 28, "access-control-allow-headers") { return .Some("access-control-allow-headers") }
+            if std.bytes.eq_ignore_ascii_case(b, 0, 28, "access-control-allow-methods") { return .Some("access-control-allow-methods") }
+            if std.bytes.eq_ignore_ascii_case(b, 0, 28, "cross-origin-resource-policy") { return .Some("cross-origin-resource-policy") }
+        }
+        32 => {
+            if std.bytes.eq_ignore_ascii_case(b, 0, 32, "access-control-allow-credentials") { return .Some("access-control-allow-credentials") }
+        }
+        _ => {}
+    }
+    .None
+}
+
+/// Header name in ASCII lower case in a single pass when UTF-8/ASCII.
+priv fn header_name_lower(b: [u8]) -> str {
+    if known_header_name(b) is .Some(s) { return s }
+    let all_ascii = true
+    for c in b { if c >= 128 { all_ascii = false; break } }
+    if all_ascii {
+        let out = std.bytes.Bytes.with_capacity(b.len())
+        for c in b { out.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }
+        return out.to_str() ?? ""
+    }
+    net.lower(header_text(b))
+}
+
+priv fn known_reason(b: [u8]) -> str {
+    if b.len() == 0 { return "" }
+    if b.len() == 2 && b[0] == 'O' && b[1] == 'K' { return "OK" }
+    if b.len() == 9 && std.bytes.eq(b, b"Not Found") { return "Not Found" }
+    if b.len() == 12 && std.bytes.eq(b, b"Not Modified") { return "Not Modified" }
+    if b.len() == 10 && std.bytes.eq(b, b"No Content") { return "No Content" }
+    if b.len() == 5 && std.bytes.eq(b, b"Found") { return "Found" }
+    header_text(b)
+}
+
 /// The value of header `name`, without the space around it. A redirect's target keeps bytes that aren't UTF-8 as
 /// they are, which in a URL is percent-encoded.
 pub fn header_value(name: str, b: [u8]) -> str {
@@ -47,9 +153,14 @@ pub fn header_value(name: str, b: [u8]) -> str {
     while from < to && b[from] is ' ' | '\t' { from += 1 }
     while to > from && b[to - 1] is ' ' | '\t' { to -= 1 }
     let v = b[from..to]
-    if name != "location" || std.bytes.is_valid_utf8(v) { return header_text(v) }
+    if std.bytes.is_valid_utf8(v) { return std.bytes.to_str(v) ?? "" }
+    if name != "location" {
+        let s = ""
+        for c in v { s.push_scalar(c.to_u32()) }
+        return s
+    }
     let hex: [u8; 16] = b"0123456789ABCDEF"
-    let out = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.with_capacity(v.len() + 16)
     for c in v {
         if c < 128 { out.push_byte(c); continue }
         out.push_byte('%')
@@ -90,7 +201,7 @@ pub fn read_head(b: [u8], mut scan: u64) -> Option<(ResponseHead, u64)> fails { 
     // As in Chrome: a status that is no number is 200, and any number will do.
     if digits == 0 && line.len() >= 8 { status = 200; p = line.len() }
     if status == 0 || (digits > 0 && p < line.len() && line[p] != ' ') { fail BadHead { why: "the server sent a malformed status line" } }
-    let headers: Vec<net.Header> = []
+    let headers: Vec<net.Header> = Vec.with_capacity(8)
     let at = line_end + 1
     while at < end {
         let nl = std.bytes.find_byte(b, at, end, '\n')
@@ -112,14 +223,14 @@ pub fn read_head(b: [u8], mut scan: u64) -> Option<(ResponseHead, u64)> fails { 
         if name.len() == 0 { continue }
         if std.bytes.find_byte(l, 0, l.len(), 0) < l.len() { fail BadHead { why: "a response header holds a zero byte" } }
         if headers.len() >= 1000 { fail BadHead { why: "the response has too many headers" } }
-        let lower = net.lower(header_text(name))
+        let lower = header_name_lower(name)
         // A carriage return ends a line too.
         let stop = std.bytes.find_byte(l, colon + 1, l.len(), '\r')
         let value = header_value(lower, l[colon + 1..stop])
         if lower == "location" && header_get(headers, "location") is .Some(old) && old != value { fail BadHead { why: "the response redirects to two places" } }
         headers.push(net.Header { name: move lower, value: move value })
     }
-    .Some((ResponseHead { status: status.to_u16(), reason: header_text(std.bytes.trim_ascii(line[p..])), minor, headers: move headers }, end))
+    .Some((ResponseHead { status: status.to_u16(), reason: known_reason(std.bytes.trim_ascii(line[p..])), minor, headers: move headers }, end))
 }
 
 /// The first value of `name` (in lower case).
@@ -142,10 +253,28 @@ pub fn header_all(h: Vec<net.Header>, name: str) -> str {
     out
 }
 
-/// Whether a comma-separated header holds `token`, ignoring case.
+/// Whether a comma-separated header holds `token`, ignoring case, without allocating.
 pub fn header_has(value: str, token: str) -> bool {
-    for part in value.split(",") {
-        if std.text.eq_ignore_ascii_case(part.trim(), token) { return true }
+    let b: [u8] = value
+    let n = b.len()
+    let i: u64 = 0
+    while i <= n {
+        let comma = std.bytes.find_byte(b, i, n, ',')
+        let a = i
+        let z = comma
+        while a < z && (b[a] == ' ' || b[a] == '\t' || b[a] == '\r' || b[a] == '\n') { a += 1 }
+        while z > a && (b[z - 1] == ' ' || b[z - 1] == '\t' || b[z - 1] == '\r' || b[z - 1] == '\n') { z -= 1 }
+        if z - a == token.len() && std.bytes.eq_ignore_ascii_case(b, a, z, token) { return true }
+        if comma >= n { break }
+        i = comma + 1
+    }
+    false
+}
+
+/// Whether any header named `name` (lowercase) carries comma-separated `token`, without allocating.
+pub fn headers_have_token(h: Vec<net.Header>, name: str, token: str) -> bool {
+    for i in 0..h.len() {
+        if h[i].name == name && header_has(h[i].value, token) { return true }
     }
     false
 }
@@ -154,25 +283,51 @@ pub fn header_has(value: str, token: str) -> bool {
 /// isn't chunked says nothing about the end; Chrome goes by the length then, and so do we.
 pub fn body_framing(h: ResponseHead, method: str) -> (Framing, u64) fails { BadHead } {
     if method == "HEAD" || (h.status >= 100 && h.status < 200) || h.status == 204 || h.status == 304 { return (.None, 0) }
-    let te = header_all(h.headers, "transfer-encoding")
-    if !te.is_empty() && h.minor >= 1 {
-        let last = ""
-        for part in te.split(",") { last = net.lower(part.trim()) }
-        if last == "chunked" { return (.Chunked, 0) }
-    }
+    let has_te = false
+    let last_te_chunked = false
     let found: Option<u64> = .None
     for i in 0..h.headers.len() {
-        if h.headers[i].name != "content-length" { continue }
-        for part in h.headers[i].value.split(",") {
-            let digits = part.trim()
-            if digits.is_empty() || digits.byte(0) < '0' || digits.byte(0) > '9' { continue }
-            let n = (try std.num.parse_u64(digits)).ok()
-            if n is .Some(v) {
-                if found is .Some(old) { if old != v { fail BadHead { why: "the response has two different lengths" } } }
-                found = n
+        let name: view str = h.headers[i].name
+        if h.minor >= 1 && name == "transfer-encoding" {
+            has_te = true
+            let b: [u8] = h.headers[i].value
+            let n = b.len()
+            let pos: u64 = 0
+            while pos <= n {
+                let comma = std.bytes.find_byte(b, pos, n, ',')
+                let a = pos
+                let z = comma
+                while a < z && (b[a] == ' ' || b[a] == '\t' || b[a] == '\r' || b[a] == '\n') { a += 1 }
+                while z > a && (b[z - 1] == ' ' || b[z - 1] == '\t' || b[z - 1] == '\r' || b[z - 1] == '\n') { z -= 1 }
+                last_te_chunked = z - a == 7 && std.bytes.eq_ignore_ascii_case(b, a, z, "chunked")
+                if comma >= n { break }
+                pos = comma + 1
             }
+            continue
+        }
+        if name != "content-length" { continue }
+        let raw: view str = h.headers[i].value
+        let b: [u8] = raw
+        let n = b.len()
+        let pos: u64 = 0
+        while pos <= n {
+            let comma = std.bytes.find_byte(b, pos, n, ',')
+            let a = pos
+            let z = comma
+            while a < z && (b[a] == ' ' || b[a] == '\t' || b[a] == '\r' || b[a] == '\n') { a += 1 }
+            while z > a && (b[z - 1] == ' ' || b[z - 1] == '\t' || b[z - 1] == '\r' || b[z - 1] == '\n') { z -= 1 }
+            if z > a && b[a] >= '0' && b[a] <= '9' {
+                let parsed = (try std.num.parse_u64(raw[a..z])).ok()
+                if parsed is .Some(v) {
+                    if found is .Some(old) { if old != v { fail BadHead { why: "the response has two different lengths" } } }
+                    found = parsed
+                }
+            }
+            if comma >= n { break }
+            pos = comma + 1
         }
     }
+    if has_te && last_te_chunked { return (.Chunked, 0) }
     match found { .Some(n) => (if n == 0 { .None } else { .Length }, n), .None => (.UntilClose, 0) }
 }
 

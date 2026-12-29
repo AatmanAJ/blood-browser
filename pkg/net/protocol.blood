@@ -382,6 +382,7 @@ pub linear struct Handle {
     pub tx: std.sync.Sink<Cmd>
     pub rx: std.sync.Channel<Event>
     pub waker: Option<std.sys.Waker>
+    pub wake_gate: Option<std.sync.Shared<std.sync.Atomic<u32>>> = .None
     pub next_id: u64
     /// Unix milliseconds when `std.perf.now_ns()` read `epoch_ns`, so a page can tell the date.
     pub epoch_ms: f64
@@ -396,29 +397,39 @@ pub linear struct Handle {
 pub linear struct Boot {
     pub offline: bool = true
     pub waker: Option<std.sys.Waker>
+    pub wake_gate: Option<std.sync.Shared<std.sync.Atomic<u32>>> = .None
     pub epoch_ms: f64
     pub epoch_ns: u64
     pub seed: [u8; 32]
 }
 
 pub fn Boot.make(move waker: std.sys.Waker, epoch_ms: f64, epoch_ns: u64, seed: [u8; 32]) -> Boot {
-    Boot { offline: false, waker: .Some(move waker), epoch_ms, epoch_ns, seed }
+    Boot { offline: false, waker: .Some(move waker), wake_gate: .None, epoch_ms, epoch_ns, seed }
+}
+
+pub fn Boot.make_gated(move waker: std.sys.Waker, move wake_gate: std.sync.Shared<std.sync.Atomic<u32>>, epoch_ms: f64, epoch_ns: u64, seed: [u8; 32]) -> Boot {
+    Boot { offline: false, waker: .Some(move waker), wake_gate: .Some(move wake_gate), epoch_ms, epoch_ns, seed }
 }
 
 pub fn Boot.release(move b: Boot) {
-    let Boot { waker, .. } = move b
+    let Boot { waker, wake_gate, .. } = move b
     if move waker is .Some(w) { w.release() }
+    if move wake_gate is .Some(g) { g.release_atomic() }
 }
 
 pub fn Handle.make(move tx: std.sync.Sink<Cmd>, move rx: std.sync.Channel<Event>, move b: Boot) -> Handle {
-    let Boot { offline, waker, epoch_ms, epoch_ns, seed } = move b
-    Handle { offline, tx: move tx, rx: move rx, waker: move waker, next_id: 0, epoch_ms, epoch_ns, seed }
+    let Boot { offline, waker, wake_gate, epoch_ms, epoch_ns, seed } = move b
+    Handle { offline, tx: move tx, rx: move rx, waker: move waker, wake_gate: move wake_gate, next_id: 0, epoch_ms, epoch_ns, seed }
 }
 
 /// Send a command and wake the I/O thread. Nothing happens once that thread has gone.
 pub fn Handle.send(h: Handle, move c: Cmd) {
     let _ = h.tx.send(move c)
-    if h.waker is .Some(w) { w.wake() }
+    if h.waker is .Some(w) {
+        if h.wake_gate is .Some(g) {
+            if g.with({ a => a.load(.SeqCst) }) != 0 && g.with({ a => a.swap(0, .SeqCst) }) != 0 { w.wake() }
+        } else { w.wake() }
+    }
 }
 
 pub fn Handle.fresh_id(mut h: Handle) -> ReqId {
@@ -480,11 +491,12 @@ pub fn Handle.now_ms(h: Handle) -> f64 {
 }
 
 pub fn Handle.close(move h: Handle) {
-    h.send(.Quit)
-    let Handle { tx, rx, waker, .. } = move h
+    let _ = h.tx.send(.Quit)
+    let Handle { tx, rx, waker, wake_gate, .. } = move h
+    if move waker is .Some(w) { w.wake(); w.release() }
+    if move wake_gate is .Some(g) { g.release_atomic() }
     tx.release()
     rx.release()
-    if move waker is .Some(w) { w.release() }
 }
 
 pub fn Boot.disabled(ms: f64, seed: [u8; 32]) -> Boot {

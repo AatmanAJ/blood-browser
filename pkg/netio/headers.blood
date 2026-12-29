@@ -106,14 +106,70 @@ priv fn header_reserved(name: str) -> bool {
         || name == "upgrade" || name == "te" || name == "trailer" || name == "proxy-connection" || name == "expect"
 }
 
+priv fn has_header_lower(h: Vec<net.Header>, name: str) -> bool {
+    for i in 0..h.len() { if h[i].name == name { return true } }
+    false
+}
+
 /// Every header after `Host`, names in lower case.
 pub fn request_headers(i: HeaderInput) -> Vec<net.Header> {
-    let out: Vec<net.Header> = []
+    let out: Vec<net.Header> = Vec.with_capacity(14)
     let nav = i.req.mode == .Navigate || i.req.dest == .Document || i.req.dest == .Frame
     let secure = is_trustworthy(i.url)
-    // What the caller sets replaces what we would have sent, and keeps our place for it.
-    let mine: Vec<net.Header> = []
     let body = i.req.body.len()
+    let simple = i.config.headers.is_empty() && i.req.headers.is_empty()
+    if simple {
+        if !i.req.non_replayable && (body > 0 || i.method == "POST" || i.method == "PUT" || i.method == "PATCH") { out.push(net.Header { name: "content-length", value: "$body" }) }
+        for k in 0..i.extra.len() {
+            if header_ok(i.extra[k]) { out.push(i.extra[k].clone()) }
+        }
+        if nav { out.push(net.Header { name: "upgrade-insecure-requests", value: "1" }) }
+        if i.config.user_agent.is_empty() {
+            out.push(net.Header { name: "user-agent", value: DEFAULT_USER_AGENT })
+        } else {
+            let ua = net.Header { name: "user-agent", value: net.own(i.config.user_agent) }
+            if header_ok(ua) { out.push(move ua) }
+        }
+        let accept = if i.config.prefer_markdown && i.req.dest is .Document {
+            "text/markdown, text/html;q=0.9, */*;q=0.8"
+        } else { accept_for(i.req.dest) }
+        out.push(net.Header { name: "accept", value: move accept })
+        if !i.origin.is_empty() {
+            let orig = net.Header { name: "origin", value: net.own(i.origin) }
+            if header_ok(orig) { out.push(move orig) }
+        }
+        if secure {
+            let site = if i.page is .None { "none" } else { match i.rel { .Same => "same-origin", .SameSite => "same-site", .Cross => "cross-site" } }
+            out.push(net.Header { name: "sec-fetch-site", value: site })
+            out.push(net.Header { name: "sec-fetch-mode", value: fetch_mode(i.req.mode, i.req.dest) })
+            if i.req.dest == .Document { out.push(net.Header { name: "sec-fetch-user", value: "?1" }) }
+            out.push(net.Header { name: "sec-fetch-dest", value: fetch_dest(i.req.dest) })
+        }
+        if i.page is .Some(p) {
+            let r = request_referer(i.req,p,i.url)
+            if !r.is_empty() {
+                let rh = net.Header { name: "referer", value: move r }
+                if header_ok(rh) { out.push(move rh) }
+            }
+        }
+        let live = i.req.stream && (i.req.dest == .Fetch || i.req.dest == .Xhr)
+        out.push(net.Header { name: "accept-encoding", value: if secure && !live { "gzip, deflate, br, zstd" } else if live { "gzip" } else { "gzip, deflate" } })
+        if !i.config.accept_language.is_empty() {
+            let al = net.Header { name: "accept-language", value: net.own(i.config.accept_language) }
+            if header_ok(al) { out.push(move al) }
+        }
+        if !i.cookie.is_empty() {
+            let ck = net.Header { name: "cookie", value: net.own(i.cookie) }
+            if header_ok(ck) { out.push(move ck) }
+        }
+        if i.h2 {
+            let p = priority_for(i.req.dest)
+            if !p.is_empty() { out.push(net.Header { name: "priority", value: p }) }
+        }
+        return out
+    }
+    // What the caller sets replaces what we would have sent, and keeps our place for it.
+    let mine: Vec<net.Header> = Vec.with_capacity(14)
     if !i.req.non_replayable && (body > 0 || i.method == "POST" || i.method == "PUT" || i.method == "PATCH") { mine.push(net.Header { name: "content-length", value: "$body" }) }
     for k in 0..i.extra.len() { mine.push(i.extra[k].clone()) }
     if body > 0 && !i.h2 {
@@ -165,7 +221,7 @@ pub fn request_headers(i: HeaderInput) -> Vec<net.Header> {
             .Some(h) => {
                 if header_ok(h) && !h.value.is_empty() { out.push(net.Header { name: m.name.clone(), value: h.value.clone() }) }
             }
-            _ => { if header_ok(m) { out.push(m.clone()) } }
+            _ => { if header_ok(m) { out.push(move m) } }
         }
     }
     for k in 0..i.req.headers.len() { add_header(mut out, i.req.headers[k]) }
@@ -180,7 +236,7 @@ priv fn client_reserved(name: str, h2: bool) -> bool { header_reserved(name) && 
 
 priv fn add_header(mut out: Vec<net.Header>, h: net.Header, client: bool = false) {
     let name = net.lower(h.name)
-    if !header_ok(h) || header_reserved(name) && !client || has_header(out, name) { return }
+    if !header_ok(h) || header_reserved(name) && !client || has_header_lower(out, name) { return }
     if h.value.is_empty() && (name == "referer" || name == "origin" || name == "accept" || name == "user-agent") { return }
     out.push(net.Header { name: move name, value: net.own(h.value) })
 }

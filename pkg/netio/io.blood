@@ -100,6 +100,7 @@ pub linear struct Io {
     parked: u64 = 0
     events: std.sync.Sink<net.Event>
     bell: Option<net.Bell>
+    asleep: std.sync.Shared<std.sync.Atomic<u32>>
     poller: std.sys.Poller
     jobs: Vec<Job>
     free_jobs: Vec<u32>
@@ -107,6 +108,7 @@ pub linear struct Io {
     groups: Vec<Group>
     group_of: std.SecureMap<str, u32>
     dirty: Vec<u32>
+    dirty_work: Vec<u32>
     conns: Vec<Conn>
     free_conns: Vec<u32>
     open: u64
@@ -126,6 +128,7 @@ pub linear struct Io {
     /// Nothing times out before this.
     next: u64
     net_in: std.bytes.Bytes
+    h1_buf: std.bytes.Bytes
     quit: bool
 }
 
@@ -224,9 +227,9 @@ priv fn page_ms(config: net.Config) -> f64 needs { std.sys.Clock } {
     if config.clock_ms > 0.0 { config.clock_ms } else { std.sys.Clock.wall().ns.to_f64() / 1000000.0 }
 }
 
-priv fn send_boot(boot: std.sync.Channel<net.Boot>, move w: std.sys.Waker, ms: f64, seed: [u8; 32]) needs { std.sys.Fs } {
+priv fn send_boot(boot: std.sync.Channel<net.Boot>, move w: std.sys.Waker, move gate: std.sync.Shared<std.sync.Atomic<u32>>, ms: f64, seed: [u8; 32]) needs { std.sys.Fs } {
     let ns = std.perf.now_ns()
-    let info = net.Boot.make(move w, ms, ns, seed)
+    let info = net.Boot.make_gated(move w, move gate, ms, ns, seed)
     info.offline = startup_offline()
     match move boot.send(move info) {
         .Ok(_) => {}
@@ -242,31 +245,33 @@ priv fn io_open(config: net.Config, events: std.sync.Sink<net.Event>, boot: std.
     let key: [u8; 16] = [0u8; 16]
     rng.take(mut key)
     let sip = std.crypto.SipKey.from_bytes(key)
+    let asleep = std.sync.Shared.new_atomic(0u32)
     let opened = try {
         let p = std.sys.Poll.open()?
         let w = try p.waker(std.sys.Token { raw: WAKE })
         match move w {
-            .Ok(w) => { send_boot(boot, move w, page_ms(config), seed); p }
+            .Ok(w) => { send_boot(boot, move w, asleep.share(), page_ms(config), seed); p }
             .Err(e) => { let _ = try std.sys.Poll.close(mut p); fail e }
         }
     } catch {
         // The page still gets a handle, whose requests all fail.
         std.sys.IoError { kind, path } => {
+            asleep.release_atomic()
             send_dead_boot(boot, page_ms(config), seed)
             fail std.sys.IoError { kind, path }
         }
     }
     Io {
         font_lock: Vec.new_linear<std.os.Fd>()
-        config: config.clone(), events: events.share(), bell: .None, poller: move opened
+        config: config.clone(), events: events.share(), bell: .None, asleep: move asleep, poller: move opened
         jobs: [], free_jobs: [], ids: Map.new()
-        groups: [], group_of: std.SecureMap.with_key(sip), dirty: []
+        groups: [], group_of: std.SecureMap.with_key(sip), dirty: [], dirty_work: []
         conns: Vec.new_linear<Conn>(), free_conns: [], open: 0
         dns: blank_dns(sip), lookups: Vec.new_linear<DnsWait>()
         roots: [], root_checks: Vec.new_linear<RootCheck>()
         jar: Jar.new(), cache: Cache.new(config.cache_bytes, config.cache_dir), sockets: []
         rng: move rng, now: std.sys.Clock.now(), unix: std.sys.Clock.wall().ns / 1_000_000_000, next: 0
-        net_in: std.bytes.Bytes.with_capacity(65_536), quit: false
+        net_in: std.bytes.Bytes.with_capacity(65_536), h1_buf: std.bytes.Bytes.with_capacity(1024), quit: false
     }
 }
 
@@ -297,12 +302,13 @@ priv fn refuse_all(cmds: std.sync.Channel<net.Cmd>, events: std.sync.Sink<net.Ev
 
 pub fn Io.close(move io: Io) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process } {
     for i in 0..io.conns.len_linear() { io.conn_shut(i.to_u32(), true) }
-    let Io { events, bell, poller, conns, lookups, root_checks, font_lock, .. } = move io
+    let Io { events, bell, asleep, poller, conns, lookups, root_checks, font_lock, .. } = move io
     Vec.drain_with(move font_lock, { move fd => std.sys.Fs.close_quiet(move fd) })
     Vec.drain_with(move root_checks, { move item => { let RootCheck { child, .. } = move item; child.abort() } })
     Vec.drain_with(move conns, { move c => c.discard() })
     Vec.drain_with(move lookups, { move l => { let DnsWait { fd, .. } = move l; Vec.drain_with(move fd, { move f => std.sys.Net.close_quiet(move f) }) } })
     let _ = try std.sys.Poll.close(mut poller)
+    asleep.release_atomic()
     events.release()
     net.drop_bell(move bell)
 }
@@ -313,10 +319,32 @@ priv fn io_loop(mut io: Io, cmds: std.sync.Channel<net.Cmd>)
     while true {
         if !io.root_checks.is_empty_linear() { io.poll_roots() }
         io.settle()
+        // Arm sleep only after draining commands; check once after arming so a
+        // concurrent Handle.send can never miss waking the poller.
+        io.asleep.with { a => let _ = a.swap(1, .SeqCst) }
+        match move cmds.try_recv() {
+            .Ok(c) => {
+                io.asleep.with { a => a.store(0, .SeqCst) }
+                io.command(c.clone())
+                while !io.quit {
+                    match move cmds.try_recv() {
+                        .Ok(more) => io.command(more.clone())
+                        .Err(.Empty) => break
+                        .Err(.Closed) => { io.quit = true; break }
+                    }
+                }
+                if io.quit { return }
+                continue
+            }
+            .Err(.Closed) => { io.asleep.with { a => a.store(0, .SeqCst) }; io.quit = true; return }
+            .Err(.Empty) => {}
+        }
         io.now = std.sys.Clock.now()
         let wait: Option<u64> = if io.next == std.u64.MAX { .None } else { .Some(if io.next > io.now { io.next - io.now } else { 0 }) }
         evs.clear()
-        if (try std.sys.Poll.wait(mut io.poller, mut evs, wait)) is .Err(e) {
+        let polled = try std.sys.Poll.wait(mut io.poller, mut evs, wait)
+        io.asleep.with { a => a.store(0, .SeqCst) }
+        if polled is .Err(e) {
             // Do not spin forever on a broken kernel queue. Synchronous page
             // commands still need answers until the page closes the handle.
             for j in 0..io.jobs.len() { io.job_fail(j.to_u32(), .Connect, "the network poller failed") }
@@ -358,8 +386,12 @@ priv fn Io.settle(mut io: Io)
     let rounds: u64 = 0
     while !io.dirty.is_empty() && rounds < 10_000 {
         rounds += 1
-        let work = std.mem.take(mut io.dirty)
-        for g in work {
+        io.dirty_work.clear()
+        std.mem.swap(mut io.dirty, mut io.dirty_work)
+        let k: u64 = 0
+        while k < io.dirty_work.len() {
+            let g = io.dirty_work[k]
+            k += 1
             io.groups[g.to_u64()].dirty = false
             io.dispatch(g)
         }

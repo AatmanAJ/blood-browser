@@ -129,7 +129,15 @@ pub fn H2.draining(h: H2) -> bool { h.draining || h.next > H2_LAST_ID }
 pub fn H2.retire(mut h: H2) { h.draining = true }
 
 priv fn H2.find(h: H2, id: u32) -> Option<u64> {
-    for i in 0..h.streams.len() { if h.streams[i].id == id { return .Some(i) } }
+    // Streams are appended with strictly increasing odd IDs; binary search is O(log N).
+    let lo: u64 = 0
+    let hi = h.streams.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let cur = h.streams[mid].id
+        if cur == id { return .Some(mid) }
+        if cur < id { lo = mid + 1 } else { hi = mid }
+    }
     .None
 }
 
@@ -140,7 +148,7 @@ pub fn H2.request(mut h: H2, fields: Vec<http.H2Field>, end: bool, mut out: std.
     if h.draining() || h.streams.len() >= h.peer_streams { return .None }
     let id = h.next
     h.next += 2
-    let b = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.with_capacity(256)
     if h.table_reset { b.push_byte(0x20); h.table_reset = false }
     http.hpack_encode_stateless(fields, mut b)
     let at: u64 = 0
