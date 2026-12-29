@@ -186,6 +186,21 @@ priv fn kernel_input(rt: Runtime, frame: Frame, source: u32) -> Value {
     rt.val(env_slot(rt, env, source & 65535))
 }
 
+/// Only shape-checked own data slots. Never use a cached prototype
+/// address: it may require a new epoch or an accessor call.
+priv fn element_slot(rt: Runtime, x: Value, site: u32) -> u32 {
+    let found = field_slot(rt, x, site)
+    if found != 0 { return found }
+    if !x.is_object() { return 0 }
+    let shape = rt.shape_of(x.ix())
+    for i in 1u32..4 {
+        if rt.sites[site].shapes[i] == shape && rt.sites[site].watched & (1u8 << i.to_u8()) == 0 {
+            return own_address(rt, x.ix(), rt.sites[site].slots[i])
+        }
+    }
+    0
+}
+
 /// No borrows into the heap cross the channel. Both the array and the
 /// monomorphic field cache are rechecked every time, including after GC.
 priv fn snapshot(mut rt: Runtime, array: Value, first: u32, n: u32, k: Kernel) -> bool {
@@ -203,7 +218,7 @@ priv fn snapshot(mut rt: Runtime, array: Value, first: u32, n: u32, k: Kernel) -
     for i in 0u32..n {
         let x = rt.val(if k.descending { at-i } else { at+i })
         if k.field != NIL {
-            let slot = field_slot(rt, x, k.field)
+            let slot = element_slot(rt, x, k.field)
             if slot == 0 { return false }
             x = rt.val(slot)
         }
@@ -352,7 +367,7 @@ priv fn sum_items(rt: Runtime, k: Kernel, array: Value, first: u32, n: u32) -> i
     if k.field == NIL { return sum_words(items) }
     let total = 0i64
     for bits in items {
-        let slot = field_slot(rt, Value { bits }, k.field)
+        let slot = element_slot(rt, Value { bits }, k.field)
         if slot == 0 { return std.i64.MAX }
         let value = rt.val(slot)
         if !value.is_int() { return std.i64.MAX }
@@ -383,6 +398,11 @@ priv fn fold_add(rt: Runtime, frame: Frame, k: Kernel, first: i32, step: i32, n:
             sums[i+3] = v.as_int().to_i64()*count
         }
     }
+    total_sum(k, sums, count, total)
+}
+
+priv fn total_sum(k: Kernel, sums: [i64; 11], count: i64, initial: i64) -> Value {
+    let total = initial
     for i in 0u32..k.length {
         let op = k.ops[i]
         let x = (op >> 8) & 255
@@ -415,7 +435,7 @@ priv fn shift_elements(xs: [u64], mut dst: [u64], by: i32) -> bool {
         let x = xs[i]
         check |= x ^ INT_BITS
         let y = x.to_i32().to_i64() + by.to_i64()
-        if y != y.to_i32().to_i64() { return false }
+        check |= y.to_u64() ^ y.to_i32().to_i64().to_u64()
         dst[i] = Value.int(y.to_i32()).bits
     }
     check >> 32 == 0
@@ -486,6 +506,15 @@ priv fn batch_callback(mut rt: Runtime, f: Value, array: Value, result: Value, o
             local = true
         }
     }
+    let reduced = EMPTY
+    if k.ticket.ready(port) && !map && k.sum {
+        let sums: [i64; 11] = [0; 11]
+        sums[2] = sum_words(rt.heap[start..start+n.to_u64()])
+        if sums[2] == std.i64.MAX { return EMPTY }
+        for i in 0u32..k.count { sums[3+i] = rt.packet[3+i].to_i32().to_i64()*n.to_i64() }
+        reduced = total_sum(k, sums, n.to_i64(), receiver.as_int().to_i64())
+        local = true
+    }
     if !local {
         std.buf.copy_from_slice<u64>(mut rt.packet.items, jsjit.LANES.to_u64(), rt.heap, start, n.to_u64())
         if !execute_kernel(mut rt, id, n, if map { 2 } else { 0 })? { return EMPTY }
@@ -493,7 +522,7 @@ priv fn batch_callback(mut rt: Runtime, f: Value, array: Value, result: Value, o
     if !pay_callbacks(mut rt, n)? { return EMPTY }
     record_hit(mut rt, number)
     if local { rt.host.jit_stats.folded += n.to_u64() }
-    if !map { return Value.int(rt.packet[0].to_i32()) }
+    if !map { return if local { reduced } else { Value.int(rt.packet[0].to_i32()) } }
     // A default-species map output cannot be observed until we return.
     // The kernel checked the high tag of every element and wrote only
     // the low int32 to the private copy.
