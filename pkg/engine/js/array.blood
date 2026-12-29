@@ -257,6 +257,10 @@ priv fn array_callback(mut rt: Runtime, o: Value, n: u64, id: u32, a: Args) -> V
     let _ = rt.push(o)
     let _ = rt.push(result)
     let item = rt.push(UNDEFINED)
+    if dense && (list_out != 0 || (id == 27 && acc.is_int())) && n >= 128 && n <= jsjit.BATCH && rt.host.jit.is_some() {
+        let v = batch_callback(mut rt, f, o, result, list_out, receiver, n.to_u32())?
+        if !v.is_empty() { return v }
+    }
     for j in 0..n {
         if j % 256 == 0 { rt.poll()? }
         let i = if id >= 28 { n - j - 1 } else { j }
