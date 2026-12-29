@@ -1,0 +1,120 @@
+/// The worker owns *all* native addresses. A client gets a single
+/// synchronous, bounded mailbox, never an FFI service or a writable
+/// view of a live kernel. One worker per opted-in page assignment.
+namespace jsjit
+
+pub shareable extern service Native {
+    fn supported() -> i32 = "bb_kernel_supported";
+    fn build(ops: [u32], mode: u32) -> std.ffi.Ptr<u8> = "bb_kernel_build";
+    fn run(code: std.ffi.Ptr<u8>, mut data: [u64], n: u32) -> i32 = "bb_kernel_run";
+    fn release(code: std.ffi.Ptr<u8>) = "bb_kernel_free";
+}
+
+pub const MAX_PAGES: u32 = 64
+pub const LANES: u32 = 32
+pub const WORDS: u32 = 288
+
+@derive(Copy)
+pub struct Stats {
+    pub pages: u32 = 0
+    pub batches: u64 = 0
+    pub iterations: u64 = 0
+    pub exits: u64 = 0
+    pub refused: u64 = 0
+    pub build_ns: u64 = 0
+}
+
+priv struct Packet {
+    ops: Vec<u32>, mode: u32, slot: u32
+    data: Vec<u64>, n: u32, ok: bool = false
+}
+
+pub linear struct Port {
+    priv send: std.sync.Sink<Packet>
+    priv replies: std.sync.Channel<Packet>
+    priv id: u64
+}
+
+pub fn Port.close(move p: Port) {
+    let Port { send, replies, .. } = move p
+    send.release()
+    replies.release()
+}
+
+pub fn enabled() -> bool needs { Native, std.tasks.Tasks } {
+    Native.supported() == 1 && std.tasks.Tasks.width() >= 2
+}
+
+/// Scoped like the WebGL pool. No native state survives the join.
+pub fn with_worker<R>(body: (move Port) -> R) -> (R, Stats) needs { Native, std.tasks.Tasks } {
+    let jobs: std.sync.Channel<Packet> = std.sync.Channel.new(1)
+    let replies: std.sync.Channel<Packet> = std.sync.Channel.new(1)
+    let back = replies.sink()
+    let result = scope {
+        let task = fork { serve(jobs, back) }
+        let r = body(Port { send: jobs.sink(), replies: move replies, id: std.sync.next_unique_id() })
+        jobs.close()
+        (move r, std.tasks.Task.join_ok(move task))
+    }
+    back.release()
+    jobs.release()
+    move result
+}
+
+// Short bursts between adjacent loop chunks. Park rather than burning
+// a CPU when the client goes back to interpreting or waiting for I/O.
+priv fn receive(ch: std.sync.Channel<Packet>) -> Packet fails { std.sync.ChannelClosed } {
+    for _ in 0..64 {
+        match move ch.try_recv() {
+            .Ok(job) => return move job
+            .Err(e) => if e is .Closed { fail std.sync.ChannelClosed {} }
+        }
+    }
+    ch.recv()?
+}
+
+priv fn serve(jobs: std.sync.Channel<Packet>, back: std.sync.Sink<Packet>) -> Stats needs { Native } {
+    let stats = Stats {}
+    let pages: Vec<std.ffi.Ptr<u8>> = []
+    defer { for p in pages { Native.release(p) } }
+    let stopped = false
+    loop {
+        let packet = receive(jobs) catch { std.sync.ChannelClosed {} => break }
+        if packet.slot == 0 && !stopped && pages.len() < MAX_PAGES {
+            let start = std.perf.now_ns()
+            let p = Native.build(packet.ops, packet.mode)
+            stats.build_ns += std.perf.now_ns() - start
+            if !p.is_null() {
+                pages.push(p)
+                packet.slot = pages.len().to_u32()
+                stats.pages += 1
+            } else { stopped = true }
+        }
+        if packet.slot != 0 && packet.slot <= pages.len() {
+            stats.batches += 1
+            packet.ok = Native.run(pages[packet.slot - 1], mut packet.data[..], packet.n) == 1
+            if packet.ok { stats.iterations += packet.n.to_u64() } else { stats.exits += 1 }
+        } else { stats.refused += 1 }
+        if move back.send(move packet) is .Err(_) { break }
+    }
+    stats
+}
+
+/// The ticket stays with its immutable program. Rebinding a heap to
+/// a different page can never re-use a slot in another worker.
+@derive(Copy)
+pub struct Ticket { priv owner: u64 = 0, priv slot: u32 = 0 }
+
+pub fn Ticket.ready(t: Ticket, p: Port) -> bool { t.slot != 0 && t.owner == p.id }
+
+pub fn execute(p: Port, mut ticket: Ticket, ops: [u32], mode: u32, mut data: Vec<u64>, n: u32) -> bool {
+    if n == 0 || n > 256 || data.len() != WORDS || ops.is_empty() || ops.len() > 20 { return false }
+    let slot = if ticket.ready(p) { ticket.slot } else { 0 }
+    let request = Packet { ops: if slot == 0 { ops.to_vec() } else { [] }, mode, slot, data: std.mem.take(mut data), n }
+    if move p.send.try_send(move request) is .Err(_) { return false }
+    let packet = receive(p.replies) catch { std.sync.ChannelClosed {} => return false }
+    ticket = Ticket { owner: p.id, slot: packet.slot }
+    let ok = packet.ok
+    data = std.mem.take(mut packet.data)
+    ok
+}

@@ -1,0 +1,23 @@
+namespace jsjit
+
+test "compile and run a checked integer reduction, resume or refuse" {
+    provide { Native, std.tasks.PoolTasks } {
+        if enabled() {
+            let (ok, stats) = with_worker({ move p =>
+                defer p.close()
+                let t = Ticket {}
+                let data = Vec.filled<u64>(WORDS.to_u64(), 0)
+                data[1] = 1
+                let ops: [u32; 1] = [1 << 16]
+                if execute(p, mut t, ops, 0, mut data, 100) {
+                    if data[0] != 5050 { return false }
+                    data[0] = 2147483647
+                    !execute(p, mut t, ops, 0, mut data, 1)
+                    && data[0] == 2147483647
+                } else { true }
+            })
+            assert ok
+            assert stats.refused == 1 || (stats.pages == 1 && stats.iterations == 100 && stats.exits == 1)
+        }
+    }
+}
