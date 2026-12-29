@@ -66,3 +66,22 @@ test "a full generation retires before another document can reuse a slot" {
         }
     }
 }
+
+test "a null compiler result is a normal refusal through the host FFI" {
+    provide { Native, std.tasks.PoolTasks } {
+        if enabled() {
+            let (ok, stats) = with_worker({ move p =>
+                defer p.close()
+                let data = Vec.filled<u64>(WORDS.to_u64(), 0)
+                data[0] = 71
+                let t = Ticket.new()
+                // Rejected by the real C validator after the platform
+                // probe passed. The same NULL signals a late OS denial.
+                let invalid: [u32; 1] = [255]
+                !execute(p, mut t, invalid, 0, mut data, 1) &&
+                    !t.ready(p) && data[0] == 71
+            })
+            assert ok && stats.refused == 1 && stats.pages == 0 && stats.batches == 0
+        }
+    }
+}

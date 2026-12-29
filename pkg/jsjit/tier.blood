@@ -6,7 +6,9 @@ namespace jsjit
 pub shareable extern service Native {
     fn supported() -> i32 = "bb_kernel_supported";
     fn permitted() -> i32 = "bb_kernel_permitted";
-    fn build(ops: [u32], mode: u32) -> std.ffi.Ptr<u8> = "bb_kernel_build";
+    // A validation, allocation or publication failure returns NULL.
+    // A non-optional Ptr would trap in the FFI adapter before fallback.
+    fn build(ops: [u32], mode: u32) -> Option<std.ffi.Ptr<u8>> = "bb_kernel_build";
     fn run(code: std.ffi.Ptr<u8>, mut data: [u64], n: u32, offset: u32) -> i32 = "bb_kernel_run";
     fn release(code: std.ffi.Ptr<u8>) = "bb_kernel_free";
 }
@@ -124,8 +126,8 @@ pub fn serve(jobs: std.sync.Channel<Packet>, back: std.sync.Sink<Packet>) -> Sta
             let start = std.perf.now_ns()
             let p = Native.build(packet.ops, packet.mode)
             stats.build_ns += std.perf.now_ns() - start
-            if !p.is_null() {
-                pages.push(p)
+            if p is .Some(code) {
+                pages.push(code)
                 packet.slot = pages.len().to_u32()
                 stats.pages += 1
                 stats.published += 1
