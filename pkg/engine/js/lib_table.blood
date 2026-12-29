@@ -47,15 +47,102 @@ priv fn ordered_find(mut rt: Runtime, o: Value, k: Value) -> u32 {
     let n = rt.hidden(o, 1).ix()
     if n == 0 { return 0 }
     let list = rt.hidden(o, 0).ix()
-    let h = collection_hash(mut rt, k) & (n - 1)
-    loop {
-        let p = rt.list_get(list, h).ix()
-        if p == 0 { return 0 }
-        let x = rt.val(list + p)
-        if x.bits == k.bits || (k.is_string() && x.is_string() && rt.str_eq(x, k)) ||
-            (k.is_bigint() && x.is_bigint() && bigint_eq(rt, x, k)) { return list + p }
-        h = (h + 1) & (n - 1)
+    let mask = n - 1
+    let buckets = (list + 1).to_u64()
+    if !k.is_string() && !k.is_bigint() {
+        let table = rt.heap[buckets..buckets + n.to_u64()]
+        let h = (if k.is_int() { lib_mix(k.ix()) } else { lib_mix(k.ix() ^ (k.bits >> 32).to_u32()) }) & mask
+        loop {
+            let p = table[h.to_u64()].to_u32()
+            if p == 0 { return 0 }
+            if rt.heap[list + p] == k.bits { return list + p }
+            h = (h + 1) & mask
+        }
     }
+    let h = collection_hash(mut rt, k) & mask
+    if k.is_string() {
+        loop {
+            let p = rt.heap[buckets + h.to_u64()].to_u32()
+            if p == 0 { return 0 }
+            let x = Value { bits: rt.heap[list + p] }
+            if x.bits == k.bits || (x.is_string() && rt.str_eq(x, k)) { return list + p }
+            h = (h + 1) & mask
+        }
+    }
+    loop {
+        let p = rt.heap[buckets + h.to_u64()].to_u32()
+        if p == 0 { return 0 }
+        let x = Value { bits: rt.heap[list + p] }
+        if x.bits == k.bits || (x.is_bigint() && bigint_eq(rt, x, k)) { return list + p }
+        h = (h + 1) & mask
+    }
+}
+
+/// Single-probe update or insert for Map.set and Set.add.
+priv fn ordered_put(mut rt: Runtime, o: Value, k: Value, v: Value) fails { Throw } {
+    let n = rt.hidden(o, 1).ix()
+    if n == 0 {
+        ordered_grow(mut rt, o)?
+        n = rt.hidden(o, 1).ix()
+    }
+    let list = rt.hidden(o, 0).ix()
+    let mask = n - 1
+    let buckets = list + 1
+    let hash = collection_hash(mut rt, k)
+    let h = hash & mask
+    if !k.is_string() && !k.is_bigint() {
+        loop {
+            let p = rt.heap[buckets + h].to_u32()
+            if p == 0 { break }
+            if rt.heap[list + p] == k.bits {
+                rt.heap[list + p + 1] = v.bits
+                return
+            }
+            h = (h + 1) & mask
+        }
+    } else if k.is_string() {
+        loop {
+            let p = rt.heap[buckets + h].to_u32()
+            if p == 0 { break }
+            let x = Value { bits: rt.heap[list + p] }
+            if x.bits == k.bits || (x.is_string() && rt.str_eq(x, k)) {
+                rt.heap[list + p + 1] = v.bits
+                return
+            }
+            h = (h + 1) & mask
+        }
+    } else {
+        loop {
+            let p = rt.heap[buckets + h].to_u32()
+            if p == 0 { break }
+            let x = Value { bits: rt.heap[list + p] }
+            if x.bits == k.bits || (x.is_bigint() && bigint_eq(rt, x, k)) {
+                rt.heap[list + p + 1] = v.bits
+                return
+            }
+            h = (h + 1) & mask
+        }
+    }
+    let len = rt.hidden(o, 2).ix()
+    if len == n / 2 {
+        ordered_grow(mut rt, o)?
+        list = rt.hidden(o, 0).ix()
+        n = rt.hidden(o, 1).ix()
+        len = rt.hidden(o, 2).ix()
+        buckets = list + 1
+        h = hash & (n - 1)
+        while rt.heap[buckets + h].to_u32() != 0 { h = (h + 1) & (n - 1) }
+    }
+    let serial = rt.hidden(o, 4)
+    if serial.bits == 0xffff_ffff_ffff { fail rt.range_error("Too many collection mutations") }
+    let p = n + 1 + 3 * len
+    rt.heap[buckets + h] = p.to_u64()
+    rt.heap[list + p] = k.bits
+    rt.heap[list + p + 1] = v.bits
+    rt.heap[list + p + 2] = serial.bits
+    rt.set_hidden(o, 2, Value.raw(len.to_u64() + 1))
+    rt.set_hidden(o, 3, Value.raw(rt.hidden(o, 3).bits + 1))
+    rt.set_hidden(o, 4, Value.raw(serial.bits + 1))
 }
 
 @inline

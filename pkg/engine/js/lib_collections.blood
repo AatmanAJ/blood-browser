@@ -63,6 +63,33 @@ priv fn install_collection(mut rt: Runtime, m: u32, name: str, offset: u32) {
 }
 
 priv fn collection_dispatch(mut rt: Runtime, id: u32, base: u32, argc: u32) -> bool {
+    if id == 4 || id == 2 {
+        let this = rt.stack[base - 1]
+        if rt.class_of(this) == CLASS_MAP {
+            let raw_k = if argc > 0 { rt.stack[base] } else { UNDEFINED }
+            let p = ordered_find(mut rt, this, collection_key(raw_k))
+            rt.ret = if id == 4 { if p != 0 { rt.val(p + 1) } else { UNDEFINED } } else { Value.bool(p != 0) }
+            return true
+        }
+    } else if id == 34 {
+        let this = rt.stack[base - 1]
+        if rt.class_of(this) == CLASS_SET {
+            let raw_k = if argc > 0 { rt.stack[base] } else { UNDEFINED }
+            rt.ret = Value.bool(ordered_find(mut rt, this, collection_key(raw_k)) != 0)
+            return true
+        }
+    } else if id == 3 || id == 35 {
+        let this = rt.stack[base - 1]
+        let want = if id == 3 { CLASS_MAP } else { CLASS_SET }
+        if rt.class_of(this) == want {
+            let raw_k = if argc > 0 { rt.stack[base] } else { UNDEFINED }
+            let k = collection_key(raw_k)
+            let v = if id == 35 { k } else if argc > 1 { rt.stack[base + 1] } else { UNDEFINED }
+            ordered_put(mut rt, this, k, v) catch { Throw { v } => { return rt.threw(v) } }
+            rt.ret = this
+            return true
+        }
+    }
     let result = collection_call(mut rt, id, Args { base, argc }) catch {
         Throw { v } => { return rt.threw(v) }
     }
