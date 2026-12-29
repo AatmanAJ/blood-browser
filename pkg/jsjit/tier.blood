@@ -19,6 +19,7 @@ pub const WORDS: u32 = LANES + BATCH
 pub struct Stats {
     pub pages: u32 = 0
     pub batches: u64 = 0
+    pub folded: u64 = 0
     pub iterations: u64 = 0
     pub exits: u64 = 0
     pub refused: u64 = 0
