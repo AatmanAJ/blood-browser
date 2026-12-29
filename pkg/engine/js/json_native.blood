@@ -145,6 +145,10 @@ priv fn json_revive(mut rt: Runtime, obj: Value, key: Key, reviver: Value, b: [u
 priv struct JsonWriter {
     out: std.bytes.Bytes, gap: Vec<u8>, path: Vec<Value>
     replacer: Value, filter: bool, names: Vec<Key>
+    // One shape per serialization, no JS values kept between rows.
+    record: u32 = 0, collection: u64 = 0
+    headers: std.bytes.Bytes = std.bytes.Bytes.new()
+    offsets: [u32; 9] = [0; 9]
 }
 
 priv fn json_stringify(mut rt: Runtime, v: Value, replacer: Value, space: Value) -> Value fails { Throw } {
@@ -209,7 +213,7 @@ priv fn json_quote(mut rt: Runtime, mut w: JsonWriter, v: Value) {
 priv fn json_write(mut rt: Runtime, mut w: JsonWriter, obj: Value, k: Key, slot: u32 = 0) -> bool fails { Throw } {
     let v = if slot != 0 { rt.val(slot) } else { rt.get(obj, k)? }
     if v.is_object() || v.is_bigint() {
-        let method = rt.get_str(v, "toJSON")?
+        let method = rt.get(v, js.sym.TO_JSON)?
         if rt.is_callable(method) {
             let name = rt.key_value(k)
             v = rt.call(method, v, [name])?
@@ -230,6 +234,7 @@ priv fn json_write(mut rt: Runtime, mut w: JsonWriter, obj: Value, k: Key, slot:
         if c.len > 1_048_576 { rt.room(quoted_size(rt, c))? }
         json_quote(mut rt, mut w, v)
     }
+    else if v.is_int() { w.out.push_i64(v.as_int().to_i64()) }
     else if v.is_number() {
         if v.as_num().is_finite() { w.out.push_str(js.num.to_text(v.as_num())) } else { w.out.push_str("null") }
     } else if v.is_null() { w.out.push_str("null") }
@@ -262,11 +267,57 @@ priv fn json_record(rt: Runtime, v: Value) -> u32 {
     shape
 }
 
+/// Repeated compact records: keep the quoted property names of one
+/// immutable shape. The outer property lookup (including toJSON) has
+/// already run. Validate every value *before* producing any output.
+priv fn compact_row(mut rt: Runtime, mut w: JsonWriter, obj: Value) -> bool fails { Throw } {
+    let o = obj.ix()
+    if rt.kind_of(o) != CLASS_OBJECT || rt.heap[o] & HF_LAZY != 0 || rt.elems(o) != 0 { return false }
+    let shape = rt.shape_of(o)
+    let s = rt.shapes[shape]
+    if s.count == 0 || s.count > 8 || s.hidden != 0 || s.count > s.inline_slots || s.flags & (SF_DICT | SF_INDEXES) != 0 { return false }
+    if w.record != shape || w.collection != rt.gc_count {
+        w.record = 0
+        w.headers.clear()
+        for i in 0u32..s.count {
+            let p = rt.prop_at(shape, i)
+            if p.key >> 48 != TAG_STRING || p.slot != i || p.flags & (ENUMERABLE | ACCESSOR) != ENUMERABLE { return false }
+            let name = rt.chars(Value { bits: p.key })
+            if name.wide || name.len > 64 { return false }
+            js.json.quote_latin1(mut w.headers, rt.narrow(name))
+            w.headers.push_byte(':')
+            w.offsets[i+1] = w.headers.len().to_u32()
+        }
+        w.record = shape
+        w.collection = rt.gc_count
+    }
+    let values: [Value; 8] = [UNDEFINED; 8]
+    for i in 0u32..s.count {
+        let v = rt.val(o+2+i)
+        if !(v.is_int() || v.is_bool() || v.is_null() || (v.is_string() && rt.str_len(v) <= 1_048_576)) { return false }
+        values[i] = v
+    }
+    rt.poll()?
+    w.out.push_byte('{')
+    for i in 0u32..s.count {
+        if i != 0 { w.out.push_byte(',') }
+        w.out.push_bytes(w.headers.view_range(w.offsets[i].to_u64(), w.offsets[i+1].to_u64()))
+        let v = values[i]
+        if v.is_int() { w.out.push_i64(v.as_int().to_i64()) }
+        else if v.is_string() { json_quote(mut rt, mut w, v) }
+        else { w.out.push_str(if v == TRUE { "true" } else if v == FALSE { "false" } else { "null" }) }
+        if w.out.len() > std.num.min(MAX_STRING.to_u64(), rt.heap_limit) { fail rt.range_error("JSON output too long") }
+    }
+    w.out.push_byte('}')
+    true
+}
+
 priv fn json_container(mut rt: Runtime, mut w: JsonWriter, v: Value) fails { Throw } {
     if w.path.contains(v) { fail rt.type_error("Converting circular structure to JSON") }
     if rt.nesting >= MAX_DATA_NESTING { fail rt.range_error("Maximum call stack size exceeded") }
     rt.nesting += 1
     defer { rt.nesting -= 1 }
+    if w.gap.is_empty() && !w.filter && w.replacer.is_undefined() && compact_row(mut rt, mut w, v)? { return }
     let array = rt.is_array(v)?
     let shape = if array || w.filter || !w.replacer.is_undefined() { 0 } else { json_record(rt, v) }
     let keys: Vec<Key> = if array || w.filter || shape != 0 { [] } else { enumerable_names(mut rt, v)? }
