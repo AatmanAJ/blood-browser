@@ -869,6 +869,18 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                         } else { inline_expr(mut rt, n, f, base + b, c) }
                         if !v.is_empty() { record_hit(mut rt, n); rt.stack[dst] = v; continue }
                     }
+                    if op == BARE_CALL && c == 1 && rt.funcs[n].reduction != 0 && rt.host.jit.is_some() &&
+                        !rt.gc_stress && !rt.gc_due && !rt.full_due && !rt.out_of_memory && !rt.terminated && rt.fuel > 0 &&
+                        rt.live_bytes+rt.debt <= rt.heap_limit {
+                        let arg = rt.stack[base+b+2]
+                        let folded = factor_reduction(mut rt,frame,f,arg)
+                        if !folded.answer.is_empty() {
+                            pay_backedges(mut rt,folded.cost)?
+                            rt.host.jit_stats.folded += folded.turns.to_u64()
+                            rt.stack[dst] = folded.answer
+                            continue
+                        }
+                    }
                     if op != NEW && rt.funcs[n].scalar != 0 && rt.units[rt.funcs[n].unit].realm == rt.realm {
                         let v = scalar_call(mut rt, f, n, base + b + 2, c)?
                         if !v.is_empty() { record_hit(mut rt, n); rt.stack[dst] = v; continue }

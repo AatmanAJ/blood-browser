@@ -8,6 +8,7 @@ namespace js
 @derive(Copy)
 priv struct Factor {
     base: i32 = 0, slope: i32 = 0
+    answer: Value = EMPTY
     turns: u32 = 0, cost: u32 = 0
 }
 
@@ -42,13 +43,14 @@ priv fn prepare_factor(mut rt: Runtime, frame: Frame, start: u32, stop: u32, reg
 }
 
 @inline(never)
-priv fn factor_reduction(mut rt: Runtime, caller: Frame, f: Value) -> Factor {
+priv fn factor_reduction(mut rt: Runtime, caller: Frame, f: Value, argument: Value = EMPTY) -> Factor {
     if rt.class_of(f) != CLASS_FUNCTION || rt.host.tools.recording_coverage ||
         rt.frames.len() >= 15997 || rt.recursion_guard && rt.depth >= rt.native_limit { return Factor {} }
     let info = rt.funcs[rt.hidden(f, 0).ix()]
     if info.reduction == 0 || info.prefix != 1 || rt.units[info.unit].realm != rt.realm ||
         info.regs > 64 || rt.top.to_u64()+info.regs.to_u64() > std.num.min(rt.max_stack.to_u64(), rt.stack.len()) { return Factor {} }
     let k = rt.kernels[info.reduction.to_u32()-1]
+    if !argument.is_empty() && (k.heat != 0 || !argument.is_int()) { return Factor {} }
     if !k.sum || k.factor || k.callback != 0 || k.xor_input != NIL || k.length > 8 ||
         k.limit == 5 || k.acc == 5 || k.counter == 5 || k.length_site != NIL { return Factor {} }
     let exit = rt.code[k.exit_slot]
@@ -95,6 +97,16 @@ priv fn factor_reduction(mut rt: Runtime, caller: Frame, f: Value) -> Factor {
     // a signed addition depends on the argument. At most 9 terms of
     // 32 bits for 8192 turns even with scale 16, well within 53 bits.
     let step:i32 = if k.descending { -1 } else { 1 }
+    if !argument.is_empty() {
+        // A single call, even when the caller uses its result in a
+        // store or invokes other code before the next one. Recheck
+        // everything and compute this argument's actual sum once.
+        rt.stack[top+5] = argument
+        let v = fold_add(rt, frame, k, index.as_int(), step, n.to_u32(), acc)
+        if !v.is_number() { return Factor {} }
+        let answer = if narrow { Value.int(js.num.to_int32(v.as_num())) } else { v }
+        return Factor { answer, turns:n.to_u32(), cost:n.to_u32()*(k.calls+1) }
+    }
     rt.stack[top+5] = Value.int(0)
     let zero = fold_add(rt, frame, k, index.as_int(), step, n.to_u32(), acc)
     rt.stack[top+5] = Value.int(1)
