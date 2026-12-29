@@ -21,3 +21,14 @@ test "compile and run a checked integer reduction, resume or refuse" {
         }
     }
 }
+
+test "automatic is a host decision, and overrides cannot force a narrow pool" {
+    assert selected("", 4, 4)
+    assert selected("1", 3, 3)
+    assert selected("trace", 2, 2)
+    assert !selected("0", 8, 2)
+    assert !selected("unknown", 8, 2)
+    assert !selected("trace", 1, 1)
+    assert !selected("1", 3, 4)
+    assert !selected("", 2, 3)
+}

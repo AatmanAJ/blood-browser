@@ -109,6 +109,17 @@ static int binary(Assembler *a, unsigned op, uint8_t rhs, int truncate) {
 
 int32_t bb_kernel_supported(void) { return sysconf(_SC_PAGESIZE) == PAGE; }
 
+// Fail closed before reserving a worker. Probe only the same private
+// W -> RX transition used below. There is no code and nothing is run.
+int32_t bb_kernel_permitted(void) {
+    if (!bb_kernel_supported()) return 0;
+    void *p = mmap(NULL, PAGE, PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return 0;
+    int ok = p && mprotect(p, PAGE, PROT_READ | PROT_EXEC) == 0;
+    munmap(p, PAGE);
+    return ok;
+}
+
 // Each SSA word: operator | left << 8 | right << 16. The implicit
 // destination is FIRST+i. The last result becomes the next accumulator.
 void *bb_kernel_build(const uint32_t *ops, size_t count, uint32_t mode) {
@@ -181,6 +192,7 @@ int32_t bb_kernel_run(void *p, uint64_t *data, size_t size, uint32_t n, uint32_t
 void bb_kernel_free(void *p) { if (p) munmap(p, PAGE); }
 #else
 int32_t bb_kernel_supported(void) { return 0; }
+int32_t bb_kernel_permitted(void) { return 0; }
 void *bb_kernel_build(const uint32_t *ops, size_t count, uint32_t mode) { return NULL; }
 int32_t bb_kernel_run(void *p, uint64_t *data, size_t size, uint32_t n, uint32_t offset) { return 0; }
 void bb_kernel_free(void *p) { }

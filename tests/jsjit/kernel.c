@@ -43,15 +43,18 @@ int main(void) {
     uint32_t ops[21] = {op(0, 0, 1)};
     void *p = bb_kernel_build(ops, 1, 0);
 #ifdef BB_NO_JIT
-    assert(!p && !bb_kernel_supported());
+    assert(!p && !bb_kernel_supported() && !bb_kernel_permitted());
     return 0;
 #else
     if (!bb_kernel_supported()) return 0;
 #if defined(__linux__) && defined(__x86_64__)
 #ifdef TEST_DENY
     assert(!p && denied && !permissions(denied));
+    denied = NULL;
+    assert(!bb_kernel_permitted() && denied && !permissions(denied));
     return 0;
 #endif
+    assert(bb_kernel_permitted());
     assert(p && permissions(p) == 5);
 #endif
     assert(p);

@@ -25,7 +25,8 @@ priv fn bench() -> u8 needs { jsjit.Native, std.tasks.Tasks, std.sys.Env, std.sy
     let count = std.num.parse_u64(args[0]) ?? 1
     let src = std.sys.Fs.read_text(args[1])?
     let setup = if args.len() > 2 { std.sys.Fs.read_text(args[2])? } else { "" }
-    let mode = std.sys.Env.var("BLOOD_JS_JIT") ?? ""
+    let request = std.sys.Env.var("BLOOD_JS_JIT") ?? ""
+    let mode = if jsjit.enabled(request) { request.clone() } else { "0" }
     for _ in 0..count {
         let host = web.Host.offline()?
         let start = std.perf.now_ns()
@@ -41,7 +42,7 @@ priv fn bench() -> u8 needs { jsjit.Native, std.tasks.Tasks, std.sys.Env, std.sy
 
 priv fn run_one(mut rt: js.Runtime, setup:str, src:str, name:str, realm:u64, mode:str) -> str
     needs { jsjit.Native, std.tasks.Tasks, std.sys.Stdio } fails { std.sys.IoError } {
-    if (mode == "1" || mode == "trace") && jsjit.enabled() {
+    if mode != "0" {
         let (result, stats) = jsjit.with_worker({ move port =>
             let prior = std.mem.replace(mut rt.host.jit, .Some(move port))
             if move prior is .Some(old) { old.close() }

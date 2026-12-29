@@ -236,7 +236,7 @@ priv fn set_network(mut job: Job, config: CdpPageConfig) {
 /// Return the ticket only after the page, its popups, workers and heaps
 /// have been destroyed and both input threads have dropped their handles.
 priv fn serve_assignment(q: Crew, out: std.sync.Sink<Vec<u8>>, mut line: Line, mut seed: web.WindowSeed, mut direct: bool) -> u64
-    needs { std.sys.Env, std.sys.Poll, std.tasks.Tasks, Sys, jsjit.Native } {
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Poll, std.tasks.Tasks, Sys, jsjit.Native } {
     let head: [u8; 4] = [0; 4]
     if !read_full(mut head) { return 0 }
     let n = std.bytes.load_u32_le(head, 0).to_u64()
@@ -272,7 +272,9 @@ priv fn serve_assignment(q: Crew, out: std.sync.Sink<Vec<u8>>, mut line: Line, m
     let io = net.Handle.make(move tx, move events, move boot)
     let mode = std.sys.Env.var("BLOOD_JS_JIT") ?? ""
     let (ticket, relayed) = provide { Replies.Wire } {
-        if (mode == "1" || mode == "trace") && jsjit.enabled() && j_str(v,"op") == "open" {
+        // The crew also services command, reply and network traffic.
+        // Never start a kernel worker in the launcher before fork.
+        if j_str(v,"op") == "open" && jsjit.enabled(mode, 4) {
             let (jobs, back, port) = jsjit.open()
             defer jobs.release()
             defer back.release()
@@ -280,7 +282,8 @@ priv fn serve_assignment(q: Crew, out: std.sync.Sink<Vec<u8>>, mut line: Line, m
                 let task = fork { jsjit.serve(jobs, back) }
                 let answer = cdp_page(move io, v, config, out, q.sinks, q.rest, mut line, mut seed, .Some(move port))
                 jobs.close()
-                let _ = std.tasks.Task.join_ok(move task)
+                let stats = std.tasks.Task.join_ok(move task)
+                if mode == "trace" { std.sys.Stdio.eprintln(stats.text()) }
                 answer
             }
         } else { cdp_page(move io, v, config, out, q.sinks, q.rest, mut line, mut seed, .None) }

@@ -127,7 +127,7 @@ priv fn run_case(parts: Vec<str>, mut port: Option<jsjit.Port>) -> str needs { s
 
 // Use exactly the normal manifest, harness, timeout and memory limits.
 priv fn trial(parts: Vec<str>, mode: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, jsjit.Native } fails { std.sys.IoError, std.Malformed } {
-    if (mode == "1" || mode == "trace") && jsjit.enabled() {
+    if mode != "0" {
         let (jobs, back, p) = jsjit.open()
         defer jobs.release()
         defer back.release()
@@ -154,7 +154,8 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
 }
 
 priv fn run_tests() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, jsjit.Native } fails { std.sys.IoError, std.Malformed } {
-    let mode = std.sys.Env.var("BLOOD_JS_JIT") ?? ""
+    let request = std.sys.Env.var("BLOOD_JS_JIT") ?? ""
+    let mode = if jsjit.enabled(request) { request.clone() } else { "0" }
     let args = std.os.args()
     if args.len() == 0 { return 2 }
     for line in std.sys.Fs.read_text(args[0])?.lines() {

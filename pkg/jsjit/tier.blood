@@ -1,10 +1,11 @@
 /// The worker owns *all* native addresses. A client gets a single
 /// synchronous, bounded mailbox, never an FFI service or a writable
-/// view of a live kernel. One worker per opted-in page assignment.
+/// view of a live kernel. At most one worker per page assignment.
 namespace jsjit
 
 pub shareable extern service Native {
     fn supported() -> i32 = "bb_kernel_supported";
+    fn permitted() -> i32 = "bb_kernel_permitted";
     fn build(ops: [u32], mode: u32) -> std.ffi.Ptr<u8> = "bb_kernel_build";
     fn run(code: std.ffi.Ptr<u8>, mut data: [u64], n: u32, offset: u32) -> i32 = "bb_kernel_run";
     fn release(code: std.ffi.Ptr<u8>) = "bb_kernel_free";
@@ -44,8 +45,15 @@ pub fn Port.close(move p: Port) {
     replies.release()
 }
 
-pub fn enabled() -> bool needs { Native, std.tasks.Tasks } {
-    Native.supported() == 1 && std.tasks.Tasks.width() >= 2
+/// Only host entry points interpret the local process setting. 1 is
+/// the old spelling for automatic, not a way to override a safety gate.
+pub fn selected(mode: str, width: u64, required: u64) -> bool {
+    (mode == "" || mode == "1" || mode == "trace") && width >= required && width >= 2
+}
+
+pub fn enabled(mode: str = "", required: u64 = 2) -> bool needs { Native, std.tasks.Tasks } {
+    mode != "0" && Native.supported() == 1 &&
+        selected(mode, std.tasks.Tasks.width(), required) && Native.permitted() == 1
 }
 
 /// Keep the two worker endpoints separate for Blood's fork captures.
@@ -87,7 +95,10 @@ pub fn serve(jobs: std.sync.Channel<Packet>, back: std.sync.Sink<Packet>) -> Sta
     defer { for p in pages { Native.release(p) } }
     let stopped = false
     loop {
-        let packet = receive(jobs) catch { std.sync.ChannelClosed {} => break }
+        // Do not spin at startup, or after a compilation refusal.
+        let packet = if pages.is_empty() || stopped {
+            jobs.recv() catch { std.sync.ChannelClosed {} => break }
+        } else { receive(jobs) catch { std.sync.ChannelClosed {} => break } }
         if packet.slot == 0 && !stopped && pages.len() < MAX_PAGES {
             let start = std.perf.now_ns()
             let p = Native.build(packet.ops, packet.mode)

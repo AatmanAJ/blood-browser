@@ -373,7 +373,14 @@ priv fn execute_kernel(mut rt: Runtime, id: u32, n: u32, mode: u32) -> bool fail
     let ok = jsjit.execute(port, mut k.ticket, k.ops[..k.length.to_u64()], mode, mut rt.packet, n, rt.deadline_ns)
     rt.kernels[id].ticket = k.ticket
     if fresh {
-        if !k.ticket.ready(port) { rt.host.jit_stats.refused += 1; rt.kernels[id].heat = NIL; return false }
+        if !k.ticket.ready(port) {
+            rt.host.jit_stats.refused += 1
+            rt.kernels[id].heat = NIL
+            // A late allocation/policy failure before first publication:
+            // release the last sender so the worker can retire immediately.
+            if rt.host.jit_stats.pages == 0 { rt.host.attach_jit(.None) }
+            return false
+        }
         rt.kernels[id].mode = mode
         rt.kernels[id].owner_realm = rt.realm
         rt.host.jit_stats.pages += 1
