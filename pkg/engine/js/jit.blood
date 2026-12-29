@@ -12,6 +12,8 @@ priv struct Kernel {
     heat: u32 = 64
     sum: bool = false
     callback: u32 = 0
+    callee: u32 = NIL
+    calls: u32 = 0
     ticket: jsjit.Ticket = jsjit.Ticket.new()
     counter: u32 = 0
     acc: u32 = 0
@@ -87,6 +89,35 @@ priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) ->
             regs[a] = 2
             continue
         }
+        // A direct binary leaf, or the immediate application of a
+        // closure factory. Its result has no other user. Do not elide
+        // an escaping closure, evaluate an argument early, or assume a
+        // particular function still occupies the captured slot.
+        if k.callback == 0 && op == BARE_CALL {
+            if k.callee != NIL || x < 3 || x >= 11 || b < scratch || b+3 >= 128 || a < scratch { return false }
+            k.callee = x
+            x = regs[b+2]
+            if x == NIL { return false }
+            regs[b+1] = NIL
+            if c == 2 {
+                k.calls = 1
+                c = b+3
+            } else if c == 1 && i+2 < code.len() {
+                let arg = code[i]
+                let call = code[i+1]
+                if a+2 >= 128 || (arg & 65535) != (MOV | ((a+2)<<8)) || (call & 0xFFFF_00FF) != (BARE_CALL | (a<<16) | (1<<24)) { return false }
+                c = arg >> 16
+                if c < 5 || c >= scratch { return false }
+                regs[a] = NIL
+                regs[a+1] = NIL
+                regs[a+2] = NIL
+                a = (call >> 8) & 255
+                if a < scratch || a >= 128 { return false }
+                i += 2
+                k.calls = 2
+            } else { return false }
+            op = BIN // guarded additive leaf, checked on every entry
+        }
         if !(op is BIN || op == BIN+1 || op == BIN+2 || op == BIN+6 || op == BIN+7 || (op >= BIN+9 && op <= BIN+11)) { return false }
         if c >= RHS_CONST || k.length >= 20 { return false }
         let y = if c >= 256 { k.input(c) } else if c >= 128 { c } else {
@@ -106,9 +137,12 @@ priv fn lower_loop(code: [u32], mut k: Kernel, scratch: u32, first_site: u32) ->
         regs[a] = 11 + k.length
         k.length += 1
     }
-    if k.array != NIL {
+    if k.array != NIL || k.callee != NIL {
+        if k.array == k.callee { return false }
         for j in 0u32..k.length {
-            if ((k.ops[j] >> 8) & 255) == k.array || (k.ops[j] >> 16) == k.array { return false }
+            let x = (k.ops[j] >> 8) & 255
+            let y = k.ops[j] >> 16
+            if x == k.array || y == k.array || x == k.callee || y == k.callee { return false }
         }
     }
     if k.callback != 0 && !read_element { return false }
@@ -182,6 +216,10 @@ priv fn snapshot(mut rt: Runtime, array: Value, first: u32, n: u32, k: Kernel) -
 priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) fails { Throw } {
     if rt.fuel <= 0 || rt.terminated || rt.full_due || rt.gc_due || rt.gc_stress || rt.out_of_memory || rt.host.jit.is_none() { return }
     let k = rt.kernels[id]
+    if k.calls != 0 && !inline_add(rt, kernel_input(rt, frame, k.inputs[k.callee-3]), k.calls) {
+        rt.kernels[id].heat = 128
+        return
+    }
     let index = rt.stack[frame.base+k.counter]
     let bound = kernel_input(rt, frame, k.limit)
     let acc = rt.stack[frame.base+k.acc]
@@ -199,7 +237,7 @@ priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) fails { Throw } {
     if k.sum && (k.ticket.ready(port) || !acc.is_int()) {
         let v = fold_add(rt, frame, k, index.as_int()+step, step, n, acc)
         if v.is_empty() { rt.kernels[id].heat = 128; return }
-        pay_backedges(mut rt, n)?
+        pay_backedges(mut rt, n*(k.calls+1))?
         rt.host.jit_stats.folded += n.to_u64()
         rt.stack[frame.base+k.acc] = v
         rt.stack[frame.base+k.counter] = Value.int(index.as_int() + step*n.to_i32())
@@ -213,6 +251,7 @@ priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) fails { Throw } {
     rt.packet[1] = (index.as_int()+step).to_u32().to_u64()
     for i in 0u32..k.count {
         let v = kernel_input(rt, frame, k.inputs[i])
+        if i+3 == k.callee { continue }
         if i+3 == k.array {
             if !snapshot(mut rt, v, rt.packet[1].to_u32(), n, k) { rt.kernels[id].heat = 128; return }
         } else {
@@ -221,7 +260,7 @@ priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) fails { Throw } {
         }
     }
     if !execute_kernel(mut rt, id, n, if k.descending { 1 } else { 0 })? { return }
-    pay_backedges(mut rt, n)?
+    pay_backedges(mut rt, n*(k.calls+1))?
     rt.stack[frame.base+k.acc] = Value.int(rt.packet[0].to_i32())
     rt.stack[frame.base+k.counter] = Value.int(index.as_int() + step*n.to_i32())
 }
@@ -335,6 +374,7 @@ priv fn fold_add(rt: Runtime, frame: Frame, k: Kernel, first: i32, step: i32, n:
     sums[1] = count*first.to_i64() + step.to_i64()*(count*(count-1)/2)
     for i in 0u32..k.count {
         let v = kernel_input(rt, frame, k.inputs[i])
+        if i+3 == k.callee { continue }
         if i+3 == k.array {
             sums[2] = sum_items(rt, k, v, first.to_u32(), n)
             if sums[2] == std.i64.MAX { return EMPTY }
@@ -459,4 +499,28 @@ priv fn batch_callback(mut rt: Runtime, f: Value, array: Value, result: Value, o
     // the low int32 to the private copy.
     std.buf.copy_from_slice<u64>(mut rt.heap.items, out.to_u64()+1, rt.packet, jsjit.LANES.to_u64(), n.to_u64())
     result
+}
+
+/// Match every instruction up through return. The captured cell has
+/// exactly the initialized parameter in slot zero, and the returned
+/// arrow reads only that parameter plus its own argument. Requiring
+/// numbers in the kernel excludes any observable conversion.
+priv fn inline_add(rt: Runtime, f: Value, calls: u32) -> bool {
+    if rt.class_of(f) != CLASS_FUNCTION || rt.host.tools.recording_coverage ||
+        rt.frames.len() >= 15999 || rt.recursion_guard && rt.depth >= rt.native_limit { return false }
+    let n = rt.hidden(f, 0).ix()
+    let outer = rt.funcs[n]
+    if rt.units[outer.unit].realm != rt.realm || rt.top.to_u64()+outer.regs.to_u64() > rt.max_stack { return false }
+    if calls == 1 { return outer.leaf == (BIN | (1 << 16)) }
+    if outer.start == NIL || outer.async_fn || outer.generator || !(outer.kind is .Normal | .Arrow) { return false }
+    let i = outer.start
+    if outer.end-i < 8 || rt.code[i] != (ENV | 128) || rt.code[i+1] != 1 || rt.code[i+3] != 1 ||
+        rt.shapes[rt.code[i+2]].count != 1 || rt.code[i+4] != (ARG | (5<<8)) ||
+        rt.code[i+5] != (SET_SCOPED | (5<<8) | (1<<16)) { return false }
+    let make = rt.code[i+6]
+    if (make & 65535) != (CLOSURE | (5<<8)) || rt.code[i+7] != (RET | (5<<8)) { return false }
+    let inner = rt.funcs[make >> 16]
+    inner.kind is .Arrow && inner.unit == outer.unit && inner.prefix == 1 &&
+        inner.expression.op == BIN && inner.expression.left == (FROM_NAME | FROM_SCOPE) &&
+        inner.expression.right == 0 && rt.top.to_u64()+inner.regs.to_u64() <= rt.max_stack
 }
