@@ -250,6 +250,13 @@ priv fn rx_plain_split(mut rt: Runtime, text: Value, sep: Value, arg: Value) -> 
     if sep.is_undefined() { return rt.new_array([text]) }
     let c = rt.chars(text)
     let needle = rt.chars(s)
+    if needle.len == 1 && c.len > 0 && c.len <= 256 && !c.wide {
+        let v = rt.unit(needle,0)
+        if v < 256 {
+            let result = split_byte(mut rt,text,c,v.to_u8(),limit)?
+            if !result.is_empty() { return result }
+        }
+    }
     let items: Vec<Value> = []
     if needle.len == 0 {
         for i in 0u32..std.num.min(c.len, limit) {
@@ -266,4 +273,32 @@ priv fn rx_plain_split(mut rt: Runtime, text: Value, sep: Value, arg: Value) -> 
         if items.len() < limit { items.push(rt.substring(text, from, c.len)) }
     }
     rt.new_array(items)
+}
+
+/// Keep short split positions and values on the stack. Conversion,
+/// symbol dispatch and the limit have already run in their usual order.
+priv fn split_byte(mut rt: Runtime, text: Value, c: Chars, sep: u8, limit: u32) -> Value fails { Throw } {
+    let offsets: [u32;16] = [0;16]
+    let count = 0u32
+    let bytes = rt.narrow(c)
+    for i in 0u32..c.len {
+        if bytes[i] == sep {
+            if count == 16 { return EMPTY }
+            offsets[count] = i
+            count += 1
+            if count == limit { break }
+        }
+    }
+    rx_poll(mut rt, 0)?
+    let items:[Value;17] = [UNDEFINED;17]
+    let begin = 0u32
+    for i in 0u32..count {
+        items[i] = rt.substring(text,begin,offsets[i])
+        begin = offsets[i]+1
+    }
+    if count < limit {
+        items[count] = rt.substring(text,begin,c.len)
+        count += 1
+    }
+    rt.new_array(items[..count.to_u64()])
 }

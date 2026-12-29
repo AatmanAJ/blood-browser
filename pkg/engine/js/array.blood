@@ -203,6 +203,10 @@ priv fn array_call(mut rt: Runtime, id: u32, a: Args) -> Value fails { Throw } {
 priv fn array_join(mut rt: Runtime, o: Value, n: u64, sep: Value) -> Value fails { Throw } {
     let s = if sep.is_undefined() { rt.str_unit(44) } else { rt.to_string(sep)? }
     if rt.joining.contains(o) { return EMPTY_STRING }
+    if n >= 4 && n <= 4096 && rt.class_of(o) == CLASS_ARRAY {
+        let fast = join_bytes(mut rt,o,n.to_u32(),s)?
+        if !fast.is_empty() { return fast }
+    }
     rt.joining.push(o)
     defer { rt.joining.truncate(rt.joining.len() - 1) }
     let buf = StrBuf.new()
@@ -488,4 +492,38 @@ priv fn in_order(mut rt: Runtime, a: Value, b: Value) -> bool fails { Throw } {
     let x = rt.to_string(a)?
     let y = rt.to_string(b)?
     !(rt.str_cmp(x, y) is .Greater)
+}
+
+/// A dense list of flat strings has no coercions or user code. Size
+/// the result once, then append in the existing Latin-1 arena. No view
+/// crosses a potential growth of that arena.
+priv fn join_bytes(mut rt: Runtime, array: Value, n: u32, separator: Value) -> Value fails { Throw } {
+    let list = rt.elems(array.ix())
+    if rt.heap[separator.ix()] & (HF_WIDE|HF_ROPE) != 0 ||
+        n != rt.array_len(array.ix()) || n > rt.list_cap(list) { return EMPTY }
+    let width = rt.str_len(separator).to_u64()
+    let len = width*(n-1).to_u64()
+    for i in 0u32..n {
+        let v = rt.list_get(list,i)
+        if !v.is_string() || rt.heap[v.ix()] & (HF_WIDE|HF_ROPE) != 0 { return EMPTY }
+        len += rt.str_len(v).to_u64()
+    }
+    if len < 2 || len > 262144 || len > rt.heap_limit/2 ||
+        rt.live_bytes+rt.debt+len+4096 > rt.heap_limit || rt.latin.len()+len > 0x7FFF_FFFF { return EMPTY }
+    let start = rt.latin.len()
+    let off = rt.heap[separator.ix()+1].to_u32().to_u64()
+    latin_room(mut rt,len)
+    for i in 0u32..n {
+        if i&255 == 0 { rt.poll()? }
+        if i != 0 && width > 0 {
+            let to = rt.latin.len()
+            std.buf.copy_within<u8>(mut rt.latin.items,to,off,width)
+        }
+        let v = rt.list_get(list,i)
+        let at = rt.heap[v.ix()+1].to_u32().to_u64()
+        let count = rt.str_len(v).to_u64()
+        let to = rt.latin.len()
+        if count > 0 { std.buf.copy_within<u8>(mut rt.latin.items,to,at,count) }
+    }
+    string_cell(mut rt,start.to_u32(),len.to_u32(),false)
 }
