@@ -542,7 +542,7 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                     let heat = rt.kernels[b].heat
                     if heat == 0 {
                         rt.frames[fi].pc = pc
-                        run_loop(mut rt, frame, b)?
+                        if run_loop(mut rt, frame, b)? { pc += c }
                     } else if heat != NIL { rt.kernels[b].heat = heat - 1 }
                     else if rt.host.jit is .Some(port) && !rt.kernels[b].ticket.current(port) {
                         rt.kernels[b].heat = 64

@@ -1,7 +1,7 @@
 /// Small numeric loop tier. Matching the *whole* condition and body is
 /// important: no calls, stores, hidden controls or unchecked skipped reads.
-/// The normal step and condition always follow NATIVE_LOOP. It can skip
-/// pairs of (step, successful test, body) after accounting for all fuel.
+/// NATIVE_LOOP runs after the original test. Success executes N bodies
+/// and N-1 internal latches. The last step and test always interpret.
 namespace js
 
 priv const CAPTURE: u32 = 0x8000_0000
@@ -219,7 +219,21 @@ priv fn plan_loop(mut b: Builder, u: Unit, step: u32, start: u32, end: u32, scra
         k.xor_input = k.ops[0] >> 16
         k.sum = true
     }
-    b.emit(NATIVE_LOOP, r, b.kernel_base - 1 + b.kernels.len().to_u32(), 0)
+    // No internal branches, handlers, labels or suspension points in
+    // this straight-line region. All jumps target the condition or
+    // body entry. Keep the original calls' source positions on exits.
+    let at = end+2
+    let body = b.code[at.to_u64()..].to_vec()
+    b.code.truncate(at.to_u64())
+    let j = b.call_positions.len()
+    while j > 0 {
+        j -= 1
+        let p = b.call_positions[j]
+        if p.0 <= b.origin+at { break }
+        b.call_positions[j] = (p.0+4, p.1)
+    }
+    b.emit(NATIVE_LOOP, r, b.kernel_base - 1 + b.kernels.len().to_u32(), body.len().to_u32())
+    b.code.append_move(move body)
     b.kernels.push(k)
 }
 
@@ -274,19 +288,19 @@ priv fn snapshot(mut rt: Runtime, array: Value, first: u32, n: u32, k: Kernel) -
 }
 
 @inline(never)
-priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) fails { Throw } {
-    if rt.fuel <= 0 || rt.terminated || rt.full_due || rt.gc_due || rt.gc_stress || rt.out_of_memory || rt.host.jit.is_none() { return }
+priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) -> bool fails { Throw } {
+    if rt.fuel <= 0 || rt.terminated || rt.full_due || rt.gc_due || rt.gc_stress || rt.out_of_memory || rt.host.jit.is_none() { return false }
     let k = rt.kernels[id]
     if k.calls != 0 {
         let f = kernel_input(rt, frame, k.inputs[k.callee-3])
         if k.projection {
             if rt.class_of(f) != CLASS_FUNCTION || rt.host.tools.recording_coverage ||
-                rt.frames.len() >= 15999 || rt.recursion_guard && rt.depth >= rt.native_limit { return }
+                rt.frames.len() >= 15999 || rt.recursion_guard && rt.depth >= rt.native_limit { return false }
             let getter = rt.funcs[rt.hidden(f, 0).ix()]
             if getter.prefix != 1 || getter.expression.op != GET || getter.expression.left != 0 ||
                 rt.top.to_u64()+getter.regs.to_u64() > rt.max_stack || rt.units[getter.unit].realm != rt.realm {
                 rt.kernels[id].heat = 128
-                return
+                return false
             }
             k.field = getter.expression.right
         } else if !inline_add(rt, f, k.calls) {
@@ -294,10 +308,10 @@ priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) fails { Throw } {
             // under the native ticket for addition.
             if k.calls != 1 || !k.sum || !inline_add(rt, f, k.calls, true) {
                 rt.kernels[id].heat = 128
-                return
+                return false
             }
             k.ops[k.call_op] |= 1
-            if !additive(k) { rt.kernels[id].heat = 128; return }
+            if !additive(k) { rt.kernels[id].heat = 128; return false }
             k.constant = true
         }
     }
@@ -306,51 +320,52 @@ priv fn run_loop(mut rt: Runtime, frame: Frame, id: u32) fails { Throw } {
     if k.length_site != NIL {
         if rt.sites[k.length_site].key != js.sym.LENGTH || rt.class_of(bound) != CLASS_ARRAY {
             rt.kernels[id].heat = 128
-            return
+            return false
         }
         bound = Value.uint(rt.array_len(bound.ix()).to_u64())
     }
     let acc = rt.stack[frame.base+k.acc]
-    if !index.is_int() || !bound.is_int() || (!k.sum && !acc.is_int()) { rt.kernels[id].heat = 128; return }
+    if !index.is_int() || !bound.is_int() || (!k.sum && !acc.is_int()) { rt.kernels[id].heat = 128; return false }
     let left = index.as_int().to_i64()
     let right = bound.as_int().to_i64()
-    let distance = (if k.descending { left-right } else { right-left }) - (if k.inclusive { 0 } else { 1 })
-    if distance < (if k.sum { 6 } else { 96 }) { rt.kernels[id].heat = 32; return }
+    let distance = (if k.descending { left-right } else { right-left }) + (if k.inclusive { 1 } else { 0 })
+    if distance < (if k.sum { 6 } else { 96 }) { rt.kernels[id].heat = 32; return false }
     let n = std.num.min(distance, jsjit.BATCH.to_i64()).to_u32()
     let step: i32 = if k.descending { -1 } else { 1 }
-    if rt.live_bytes + rt.debt + jsjit.WORDS.to_u64()*8 + 4096 > rt.heap_limit { return }
-    let .Some(port) = rt.host.jit else { return }
+    if rt.live_bytes + rt.debt + jsjit.WORDS.to_u64()*8 + 4096 > rt.heap_limit { return false }
+    let .Some(port) = rt.host.jit else { return false }
     // A native hit establishes heat. Avoid the worker round trip on
     // subsequent exact reductions, including totals crossing int32.
     if k.sum && (k.constant || k.ticket.ready(port) || !acc.is_int() || n < 128) {
-        let v = fold_add(rt, frame, k, index.as_int()+step, step, n, acc)
-        if v.is_empty() { rt.kernels[id].heat = 128; return }
-        pay_backedges(mut rt, n*(k.calls+1))?
+        let v = fold_add(rt, frame, k, index.as_int(), step, n, acc)
+        if v.is_empty() { rt.kernels[id].heat = 128; return false }
+        pay_backedges(mut rt, n*(k.calls+1)-1)?
         rt.host.jit_stats.folded += n.to_u64()
         rt.stack[frame.base+k.acc] = v
-        rt.stack[frame.base+k.counter] = Value.int(index.as_int() + step*n.to_i32())
-        return
+        rt.stack[frame.base+k.counter] = Value.int(index.as_int() + step*(n.to_i32()-1))
+        return true
     }
     if rt.packet.is_empty() {
         rt.packet = Vec.filled(jsjit.WORDS.to_u64(), 0)
         charge_metadata(mut rt, jsjit.WORDS.to_u64()*8)
     }
     rt.packet[0] = acc.ix().to_u64()
-    rt.packet[1] = (index.as_int()+step).to_u32().to_u64()
+    rt.packet[1] = index.as_int().to_u32().to_u64()
     for i in 0u32..k.count {
         let v = kernel_input(rt, frame, k.inputs[i])
         if i+3 == k.callee { continue }
         if i+3 == k.array {
-            if !snapshot(mut rt, v, rt.packet[1].to_u32(), n, k) { rt.kernels[id].heat = 128; return }
+            if !snapshot(mut rt, v, rt.packet[1].to_u32(), n, k) { rt.kernels[id].heat = 128; return false }
         } else {
-            if !v.is_int() { rt.kernels[id].heat = 128; return }
+            if !v.is_int() { rt.kernels[id].heat = 128; return false }
             rt.packet[3+i] = v.ix().to_u64()
         }
     }
-    if !execute_kernel(mut rt, id, n, if k.descending { 1 } else { 0 })? { return }
-    pay_backedges(mut rt, n*(k.calls+1))?
+    if !execute_kernel(mut rt, id, n, if k.descending { 1 } else { 0 })? { return false }
+    pay_backedges(mut rt, n*(k.calls+1)-1)?
     rt.stack[frame.base+k.acc] = Value.int(rt.packet[0].to_i32())
-    rt.stack[frame.base+k.counter] = Value.int(index.as_int() + step*n.to_i32())
+    rt.stack[frame.base+k.counter] = Value.int(index.as_int() + step*(n.to_i32()-1))
+    true
 }
 
 priv fn execute_kernel(mut rt: Runtime, id: u32, n: u32, mode: u32) -> bool fails { Throw } {
