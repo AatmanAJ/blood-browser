@@ -32,8 +32,10 @@ These are cumulative page-assignment counters. `enabled` means a worker was
 attached, not that any code ran. `pages` counts successfully published
 kernels, `batches` requests reaching generated code, `exits` rejected batches,
 `iterations` iterations in successful native batches, `refused` compilation
-or capacity refusals. `firstBatchNs` includes the first handoff and
-execution, not just compilation. CLI trace reports worker counters including
+or capacity refusals. `compileBatchNsTotal` is the sum of
+the first round trip of **each** published kernel, including handoff
+and execution, not just compilation. These counters stay with the
+assignment across document swaps and checkpoint restoration. CLI trace reports worker counters including
 `build_ns` (compilation and publication). CDP also counts `folded` turns in
 local exact reductions / dense transforms and `fused` short string predicates.
 Neither is reported as native execution. A fast program may have no native
