@@ -63,4 +63,3 @@ for disabled in (False, True):
             with concurrent.futures.ThreadPoolExecutor(4) as pool:
                 list(pool.map(probe, range(16)))
         print(worker, 'off' if disabled else 'automatic', '16 isolated assignments')
-

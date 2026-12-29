@@ -110,10 +110,10 @@ batch is ready, or keep the default.
 
 `blood-browser --help` lists the command-line options.
 
-For trusted local workloads on Linux x86-64, try the [experimental JS
-JIT](docs/JS-JIT.md) with `BLOOD_JS_JIT=1` on a single-page CLI run or the
-CDP browser process. It is off by default. Use `BLOOD_JS_JIT=trace` on the
-CLI to see whether generated code actually ran.
+Hot JavaScript can use a [native execution tier](docs/JS-JIT.md)
+automatically on supported Linux x86-64 hosts. No flags or extra downloads
+are needed. Other environments use the interpreter. Set `BLOOD_JS_JIT=0`
+to opt out or use `--timings` to see which paths actually ran.
 
 ## Use it with your tools
 

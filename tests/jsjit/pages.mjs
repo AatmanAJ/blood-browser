@@ -58,4 +58,3 @@ for(const [mode,width] of [[undefined],['0'],['1',2]]) {
     }
   }finally{await b.close()}
 }
-

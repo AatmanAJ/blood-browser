@@ -1,27 +1,46 @@
-# Experimental JavaScript tiers
+# Automatic JavaScript tiers
 
-**Off by default.** Try this on trusted local workloads. This adds native code
-generation, not a sandbox for running hostile pages. Enabled only for Linux
-x86-64, 4 KiB pages and a task pool of width at least two. No separate
-compiler, runtime download, daemon or build step. Other targets use the
-interpreter. To try it from the shell:
+Cold code starts in the interpreter. On eligible hosts hot arithmetic loops
+and array callbacks can automatically run generated machine code. No new
+compiler, runtime download, daemon, setup or page-side switch. For example:
 
 ```sh
-BLOOD_JS_JIT=trace blood-browser eval --html '<p>local</p>' --json \
+blood-browser eval --timings --html '<p>local</p>' \
   --script '(()=>{let s=0;for(let i=0;i<10000;i++){s+=(i^31)}return s})()'
-BLOOD_JS_JIT=1 blood-browser serve --cdp
 ```
 
-The example returns 49995256. On a supporting host, CLI stderr should report
-nonzero `pages`, `batches` and `iterations`. Unset the variable or set
-`BLOOD_JS_JIT=0` to use only the interpreter and its built-ins. The switch
-is a process setting, not a page or remote command. It applies to single
-CLI jobs and CDP pages, **not** to regular HTTP service workers or batch
-CLI pools. Environments that don't pass the opt-in to a child leave it off.
-Don't enable it where process policy forbids executable mappings.
+The example returns 49995256. On a supporting host look for a nonzero
+`js native iterations #n` in the timings. CLI and HTTP JSON timings also
+distinguish pages, exits, refusals, local folds and fused predicates.
+`js compile batches` is the first round trip of each new kernel, summed
+in microseconds, not just compilation. No extra output on ordinary runs.
 
-Set the variable in the environment of the launched browser, not the web
-page. With Playwright and a CDP session attached to a page:
+* Supported: Linux x86-64, 4 KiB pages, executable publication allowed.
+  Single and multi-URL CLI jobs and both HTTP service pools use one
+  assignment per job. Playwright, CDP and WebDriver use page assignments.
+  A warm service may retain a network task but **not** native code between
+  jobs. The launcher never starts a compiler worker before forking.
+* The host checks task width and probes a private W→RX transition on an
+  empty page before attaching a worker. No code runs in the probe. Require
+  at least four task slots for CDP (reader, writer and network crew), three
+  for render jobs with an I/O task, two in standalone JS drivers. Each
+  page process has its own pool. Channel waits yield the task slot, including
+  during WebGL work. On supported pages one scoped mailbox task may wait
+  for work; there is no process-wide JIT thread. Only hot eligible requests
+  cause compilation. Script-disabled render jobs and environment-isolated
+  tool workers stay on the interpreter.
+* Other platforms, narrow pools, builds with `BB_NO_JIT` and ordinary
+  mapping/protection failures fall back. The browser does not relax OS
+  policy or add page permissions. As with other syscalls, a policy that
+  **kills** the process instead of returning an error cannot be recovered
+  from: disable the tier before launch in that environment. Native code
+  generation does not make untrusted content safe.
+* Local override only: set `BLOOD_JS_JIT=0` for interpreter-only mode;
+  `trace` prints worker counters to stderr; legacy `1` is the same as
+  automatic, not a way to force an unsupported host. Unrecognized nonempty
+  values turn it off. No page, HTTP request or CDP command can enable it.
+
+With Playwright and a CDP session attached to a page:
 
 ```js
 const cdp = await page.context().newCDPSession(page);
@@ -88,12 +107,17 @@ are still faster in Chromium.
 ```sh
 tests/jsjit/check.sh
 node tests/jsjit/execution.mjs "$BROWSER" --require-native
+python3 -B tests/jsjit/assignments.py "$BROWSER" --require-native
 npm ci --prefix tests/cdp
+node tests/jsjit/checkpoint.mjs "$BROWSER"
+node tests/jsjit/pages.mjs "$BROWSER" --require-native
 taskset -c 0-3 node bench/js/jit.mjs "$BEFORE" "$BROWSER" "$FULL_CHROME" 8
 ```
 
-The first two commands are also run by Linux integration CI. Omit
-`--require-native` on unsupported systems. The benchmark checks the result
+The first three commands also run in Linux integration CI. Use
+`--expect-fallback` instead of `--require-native` on unsupported Linux
+hosts, and omit the native checkpoint test there. The benchmark requires
+a supported host and runs with the setting absent for the automatic arm. The benchmark checks the result
 of each measured batch, including pilots, and prints JSON lines. Compare
 per-input medians within a run. First-use wall clocks can quantize to zero.
 `tests/test262/run.py` and `bench/js`'s native driver accept the same
