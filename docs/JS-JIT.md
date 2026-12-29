@@ -63,7 +63,10 @@ or general improvements to built-ins.
   once into a private non-executable mapping and published read/execute only,
   never RWX. A failed allocation/protection change leaves the interpreter
   available. At most 64 pages (256 KiB) per assignment; no eviction of live
-  code. Pages are released on worker shutdown before the next assignment.
+  code. Identical instruction words and mode in one live runtime and realm
+  can reuse a compiled page. Captures, array data and property slots are
+  never cached in those pages. Pages are released on worker shutdown before
+  the next assignment.
   Tickets are tied to the worker and cleared on checkpoint copy.
 * Native work is speculative. The worker checks the absolute deadline between
   tiles of at most 256 iterations, with at most 4,096 iterations per request.
