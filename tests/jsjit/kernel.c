@@ -92,6 +92,26 @@ int main(void) {
         assert(!bb_kernel_run(p, data, 4128, 1, 0));
     }
     bb_kernel_free(p);
+    // A small literal product followed by explicit int32 narrowing
+    // can wrap. The corresponding untruncated operation must exit.
+    ops[0] = op(2, 0, 145);
+    ops[1] = op(0, 11, 1);
+    ops[2] = op(10, 12, 128);
+    p = bb_kernel_build(ops, 3, 0);
+    data[0] = INT32_MAX;
+    data[1] = 5;
+    assert(p && bb_kernel_run(p, data, 4128, 1, 0));
+    assert(data[0] == (uint32_t)INT32_MAX * 17u + 5u);
+    bb_kernel_free(p);
+    p = bb_kernel_build(ops, 2, 0);
+    data[0] = INT32_MAX;
+    assert(p && !bb_kernel_run(p, data, 4128, 1, 0));
+    bb_kernel_free(p);
+    ops[0] = op(2, 0, 3); // unbounded product is not necessarily exact
+    data[3] = INT32_MAX;
+    p = bb_kernel_build(ops, 3, 0);
+    assert(p && !bb_kernel_run(p, data, 4128, 1, 0));
+    bb_kernel_free(p);
     puts("native integer kernels passed");
     return 0;
 #endif

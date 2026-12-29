@@ -50,9 +50,30 @@ static void load(Assembler *a, uint8_t src, int right) {
     }
 }
 
+// Truncating arithmetic is safe only when a value has a single
+// consumer chain ending in ToInt32. In particular int32 * int32 in
+// general is NOT exact in binary64, even immediately before a bit op.
+static int truncates(const uint32_t *ops, size_t count, size_t i) {
+    if ((ops[i] & 255) == 2 && !(ops[i] & 0x808000u)) return 0;
+    for (unsigned depth = 0; depth < 2; ++depth, ++i) {
+        if (i + 1 >= count) return 0;
+        unsigned reg = FIRST + i;
+        for (size_t j = i + 1; j < count; ++j) {
+            int reads = ((ops[j] >> 8) & 255) == reg || (ops[j] >> 16) == reg;
+            if (reads != (j == i + 1)) return 0;
+        }
+        unsigned next = ops[i + 1] & 255;
+        if (next == 6 || next == 7 || (next >= 9 && next <= 11)) return 1;
+        // Allow one further add/subtract. Even two copies of a
+        // small-literal product fit within 40 significant bits.
+        if (next > 1) return 0;
+    }
+    return 0;
+}
+
 // JS Number, not C integer arithmetic. Overflow and a possibly signed
 // zero product exit *before* any result can be committed by the caller.
-static int binary(Assembler *a, unsigned op, uint8_t rhs) {
+static int binary(Assembler *a, unsigned op, uint8_t rhs, int truncate) {
     if (op == 6 || op == 7) {
         if (rhs < 128) return 0;
         byte(a, 0xc1); byte(a, op == 6 ? 0xe0 : 0xf8); byte(a, rhs & 31);
@@ -78,6 +99,7 @@ static int binary(Assembler *a, unsigned op, uint8_t rhs) {
     default: return 0;
     }
     byte(a, 0xc1);
+    if (truncate) return 1;
     if (op <= 2) exit_if(a, 0x80); // jo
     if (op == 2) {
         byte(a, 0x85); byte(a, 0xc0); exit_if(a, 0x84); // test eax,eax; jz
@@ -118,7 +140,8 @@ void *bb_kernel_build(const uint32_t *ops, size_t count, uint32_t mode) {
     for (size_t i = 0; i < count; ++i) {
         uint8_t x = ops[i] >> 8, y = ops[i] >> 16;
         if (!i || x != FIRST + i - 1) load(&a, x, 0);
-        if (!binary(&a, ops[i] & 255, y)) return NULL;
+        unsigned op = ops[i] & 255;
+        if (!binary(&a, op, y, op <= 2 && truncates(ops, count, i))) return NULL;
         if (used & (1u << (FIRST + i))) {
             byte(&a, 0x89); byte(&a, 0x87); word(&a, (FIRST + i) * 8);
         }
