@@ -802,6 +802,7 @@ priv fn batch_callback(mut rt: Runtime, f: Value, array: Value, result: Value, m
         rt.kernels[id].heat = k.heat.saturating_sub(n)
         return EMPTY
     }
+    let ready = k.ticket.ready(port)
     let list = rt.elems(array.ix())
     if n > rt.list_cap(list) { return EMPTY }
     if rt.packet.is_empty() {
@@ -823,7 +824,7 @@ priv fn batch_callback(mut rt: Runtime, f: Value, array: Value, result: Value, m
     let start = list.to_u64()+1
     let local = false
     let small = n < 128
-    if (small || k.ticket.ready(port)) && map && k.length == 1 && (k.ops[0] & 255) == 0 {
+    if (small || ready) && map && k.length == 1 && (k.ops[0] & 255) == 0 {
         let a = (k.ops[0] >> 8) & 255
         let b = k.ops[0] >> 16
         let other = if a == 2 { b } else { a }
@@ -844,13 +845,13 @@ priv fn batch_callback(mut rt: Runtime, f: Value, array: Value, result: Value, m
                 rt.packet[jsjit.LANES+i] = y.bits
             }
             local = true
-        } else if small || k.ticket.ready(port) {
+        } else if small || ready {
             if !map_integers(k, rt.heap[start..start+n.to_u64()], mut rt.packet[..]) { return EMPTY }
             local = true
         }
     }
     let reduced = EMPTY
-    if (small || k.ticket.ready(port)) && !map && k.sum {
+    if (small || ready) && !map && k.sum {
         let sums: [i64; 11] = [0; 11]
         sums[2] = sum_words(rt.heap[start..start+n.to_u64()])
         if sums[2] == std.i64.MAX { return EMPTY }
@@ -858,7 +859,7 @@ priv fn batch_callback(mut rt: Runtime, f: Value, array: Value, result: Value, m
         reduced = total_sum(k, sums, n.to_i64(), receiver.as_int().to_i64())
         local = true
     }
-    if filter && (small || k.ticket.ready(port)) && k.length == 2 && k.ops[0] & 65535 == (2 << 8) &&
+    if filter && (small || ready) && k.length == 2 && k.ops[0] & 65535 == (2 << 8) &&
         (k.ops[1] >> 8) & 255 == 11 {
         let add = k.ops[0] >> 16
         let rhs = k.ops[1] >> 16
