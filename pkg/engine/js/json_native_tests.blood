@@ -42,3 +42,19 @@ test "the compact writer rechecks prototype hooks after intervening array getter
         JSON.stringify(a)
         """, "[{\"x\":1},7,null]")?
 }
+
+test "decimal boundaries and every Latin-1 byte across JSON word boundaries" {
+    verify_script("""
+        const nums=[-2147483648,-1,0,9,10,19,99,100,101,999,1000,1001,9999,10000,2147483647];
+        JSON.stringify(nums) === '['+nums.join()+']'
+        """, "true")?
+    verify_script("""
+        let rows=[];
+        for(let i=0;i<256;i++)for(let j=7;j<17;j++){
+            let s='a'.repeat(j)+String.fromCharCode(i)+'b'.repeat(16);
+            rows.push({s,n:rows.length});
+        }
+        let v=JSON.parse(JSON.stringify(rows));
+        v.every((r,i)=>r.s===rows[i].s && r.n===i)
+        """, "true")?
+}

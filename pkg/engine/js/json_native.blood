@@ -234,7 +234,7 @@ priv fn json_write(mut rt: Runtime, mut w: JsonWriter, obj: Value, k: Key, slot:
         if c.len > 1_048_576 { rt.room(quoted_size(rt, c))? }
         json_quote(mut rt, mut w, v)
     }
-    else if v.is_int() { w.out.push_i64(v.as_int().to_i64()) }
+    else if v.is_int() { json_integer(mut w.out, v.as_int()) }
     else if v.is_number() {
         if v.as_num().is_finite() { w.out.push_str(js.num.to_text(v.as_num())) } else { w.out.push_str("null") }
     } else if v.is_null() { w.out.push_str("null") }
@@ -284,6 +284,7 @@ priv fn compact_row(mut rt: Runtime, mut w: JsonWriter, obj: Value) -> bool fail
             if p.key >> 48 != TAG_STRING || p.slot != i || p.flags & (ENUMERABLE | ACCESSOR) != ENUMERABLE { return false }
             let name = rt.chars(Value { bits: p.key })
             if name.wide || name.len > 64 { return false }
+            w.headers.push_byte(if i == 0 { '{' } else { ',' })
             js.json.quote_latin1(mut w.headers, rt.narrow(name))
             w.headers.push_byte(':')
             w.offsets[i+1] = w.headers.len().to_u32()
@@ -307,12 +308,10 @@ priv fn compact_row(mut rt: Runtime, mut w: JsonWriter, obj: Value) -> bool fail
         values[i] = v
     }
     rt.poll()?
-    w.out.push_byte('{')
     for i in 0u32..s.count {
-        if i != 0 { w.out.push_byte(',') }
         w.out.push_bytes(w.headers.view_range(w.offsets[i].to_u64(), w.offsets[i+1].to_u64()))
         let v = values[i]
-        if v.is_int() { w.out.push_i64(v.as_int().to_i64()) }
+        if v.is_int() { json_integer(mut w.out, v.as_int()) }
         else if v.is_string() { json_quote(mut rt, mut w, v) }
         else { w.out.push_str(if v == TRUE { "true" } else if v == FALSE { "false" } else { "null" }) }
         if w.out.len() > std.num.min(MAX_STRING.to_u64(), rt.heap_limit) { fail rt.range_error("JSON output too long") }
@@ -378,4 +377,18 @@ priv fn json_container(mut rt: Runtime, mut w: JsonWriter, v: Value) fails { Thr
     w.path.truncate(w.path.len() - 1)
     if any { json_indent(mut w) }
     w.out.push_byte(if array { ']' } else { '}' })
+}
+
+/// Two to four decimal digits in a single packed little-endian write.
+/// Other integers still use the ordinary signed decimal writer.
+@inline
+priv fn json_integer(mut out: std.bytes.Bytes, x: i32) {
+    let v = x.to_u32()
+    if v < 10 { out.push_byte(48 + v.to_u8()); return }
+    if v >= 10000 { out.push_i64(x.to_i64()); return }
+    let low = 0x3030 + (((v/10)%10) | ((v%10)<<8))
+    if v < 100 { out.push_u16_le(low.to_u16()); return }
+    let high = v/100
+    if high < 10 { out.push_u24_le((48+high) | (low<<8)); return }
+    out.push_u32_le((0x3030 + ((high/10) | ((high%10)<<8))) | (low<<16))
 }
