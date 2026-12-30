@@ -217,15 +217,20 @@ priv fn tokenize(mut p: Parser, mut doc: dom.Document, text: str) {
 
 // ---- Character references -------------------------------------------------------------------
 
-/// Coalesce a `.Data` run containing one or more character references up to `<`, NUL, or an incomplete `&` at EOF.
+const REF_BUF_LIMIT: u64 = 4096
+
+/// Coalesce one bounded batch of ordinary text and references in the data state.
 priv fn data_text_with_refs(mut p: Parser, mut doc: dom.Document, text: str, b: [u8], start: u64, first_amp: u64) -> u64 {
     let n = b.len()
     let out = std.mem.take(mut p.ref_buf)
     out.clear()
     let i = start
     let j = first_amp
-    loop {
+    // Leave room for one reference: at most two scalars, or a literal &name;.
+    while out.len() + (j - i) <= REF_BUF_LIMIT - (MAX_REF_NAME + 2) {
         if j > i { out.push(text[i..j]) }
+        i = j
+        if j == n || b[j] != '&' { break }
         let end = ref_extent(b, j)
         if end == n && b[end - 1] != ';' {
             if out.len() > 0 { on_text(mut p, mut doc, out) }
@@ -243,18 +248,17 @@ priv fn data_text_with_refs(mut p: Parser, mut doc: dom.Document, text: str, b: 
             if r.c2 != 0 { out.push_scalar(r.c2) }
             i = j + r.used
         }
-        if i >= n { break }
         j = scan3_short(b, i, '<', '&', 0)
-        if j >= n || b[j] != '&' {
-            if j > i { out.push(text[i..j]) }
-            i = j
-            break
-        }
     }
     if out.len() > 0 { on_text(mut p, mut doc, out) }
     out.clear()
     p.ref_buf = move out
-    i
+    // The scanned span didn't fit. Borrow it whole rather than copying or splitting UTF-8.
+    if j > i {
+        let span: view str = text[i..j]
+        on_text(mut p, mut doc, span)
+    }
+    j
 }
 
 @inline
