@@ -248,12 +248,18 @@ priv fn ax_say(h: web.Host, l: AxLabels, n: base.NodeId, ask: AxAsk, mut seen: S
     if tag == "slot" && !ask.refer && !ask.inside { return AxName {} }
     let s_id = css.style_id(h.view.styles, n, .None)
     if s_id != css.NO_STYLE && !h.view.styles.pool[s_id].content.is_empty() && h.view.styles.pool[s_id].content[0] is .Url(_) {
-        if layout.alt_text(d, h.view.styles, n, .None) is .Some(t) { return AxName { text: t, from: .Style } }
+        if layout.alt_text(d, h.view.styles, n, .None) is .Some(t) {
+            let _ = seen.insert(n.ix)
+            return AxName { text: t, from: .Style }
+        }
     }
     let role = if known_role != "" { base.own(known_role) } else { ax_role(h, l, n) }
     if tag == "slot" { let _ = seen.insert(n.ix); return AxName { text: ax_content(h, l, n, ask, mut seen), from: .Text } }
     // Reading metadata does not provide a playback decoder.
-    if tag is "video" | "audio" { return AxName { text: "Unable to play media.", from: .Attribute } }
+    if tag is "video" | "audio" {
+        let _ = seen.insert(n.ix)
+        return AxName { text: "Unable to play media.", from: .Attribute }
+    }
     if ask.inside || ask.refer {
         let _ = seen.insert(n.ix)
         let held = ax_held(h, l, n, role, ask, mut seen)

@@ -358,6 +358,7 @@ priv fn is_other_aria(k: str) -> bool {
 priv fn has_global_aria(h: web.Host, n: base.NodeId) -> bool {
     let d: view dom.Document = h.doc
     for a in d.at(n).attrs {
+        if !(a.ns is .None) { continue }
         let k: view str = d.atoms.text(a.name)
         if k.len() >= 5 && k.byte(0) == 'a' && is_global_aria(k) { return true }
     }
@@ -370,6 +371,7 @@ priv fn has_global_aria(h: web.Host, n: base.NodeId) -> bool {
 priv fn has_any_aria(h: web.Host, n: base.NodeId) -> bool {
     let d: view dom.Document = h.doc
     for a in d.at(n).attrs {
+        if !(a.ns is .None) { continue }
         let k: view str = d.atoms.text(a.name)
         if k.len() >= 5 && k.byte(0) == 'a' && (is_global_aria(k) || is_other_aria(k)) { return true }
     }
