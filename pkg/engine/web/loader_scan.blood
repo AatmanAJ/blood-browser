@@ -600,7 +600,7 @@ priv fn add_frame(mut h: Host, n: base.NodeId) {
     v.asleep = asleep
     v.refused = refused
     // What has no address of its own keeps to the rules of the page that made it.
-    if text is .Some(_) || url == "about:blank" || url.starts_with("data:") || url.starts_with("blob:") {
+    if text is .Some(_) || url.starts_with("data:") || url.starts_with("blob:") {
         v.csp = h.view.csp.clone()
         v.referer_policy = h.view.referer_policy.clone()
     }

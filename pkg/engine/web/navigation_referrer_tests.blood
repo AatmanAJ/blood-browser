@@ -104,6 +104,11 @@ test "referrer: DevTools receives the original source and policy for delayed and
     send_to(mut p.host, 1, "https://frame.test/next", "origin")
     let frame = p.take_refresh(1)?
     assert frame.2.url == meta.2.url && frame.2.policy == "origin"
+    p.host.view.referer_policy = "unsafe-url"
+    let _ = p.evaluate("window.open('/quiet', '_self', 'noreferrer'); 1")?
+    assert run_script_urls(mut p)
+    let quiet = p.take_refresh(0)?
+    assert quiet.2.policy == "no-referrer"
 }
 
 test "referrer: inline documents filter before scripts and blob documents retain creator policy" {

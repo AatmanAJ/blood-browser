@@ -207,11 +207,14 @@ priv fn read_features(text: str) -> Features {
 /// With `alone` clients don't hear who opened it either: a person did, with a key held.
 priv fn open_apart(mut h: Host, url: str, quiet: bool, name: str, alone: bool = false, referer_policy: str = "") {
     if is_script_url(url) { return }
-    let referrer = if quiet { "" } else { h.doc.url.clone() }
-    if h.tools.on { h.tools.popups.push(Detached { window: h.window_of(h.at), url: base.own(url), referrer, alone }); return }
+    let policy = if quiet { "no-referrer" } else { referer_policy }
+    if h.tools.on {
+        let referrer = document_referrer_policy(h.doc.url, url, policy)
+        h.tools.popups.push(Detached { window: h.window_of(h.at), url: base.own(url), referrer, alone })
+        return
+    }
     if h.tops.len() >= MAX_WINDOWS { return }
     let size = h.view.size
-    let policy = if quiet { "no-referrer" } else { referer_policy }
     let c = open_top(mut h, false, name, size)
     if url != "about:blank" { send_to(mut h, c, url, policy) }
 }
@@ -223,11 +226,12 @@ pub fn Window_open(mut rt: js.Runtime, url: str, target: str, features: str) -> 
         let .Some(u) = rt.host.resolve(url) else { fail dom_error(mut rt, "SyntaxError", "Unable to open a window with invalid URL '$url'.\n") }
         to = u.clone()
     }
+    let policy = if f.quiet { "no-referrer" } else { rt.host.view.referer_policy.clone() }
     let blank = target.is_empty() || target.ascii_lower_str() == "_blank"
     if !blank {
         let doc = find_window(rt.host, target)
         if doc != NO_SLOT {
-            if is_script_url(to) { send_script_url(mut rt.host, doc, to) } else if !to.is_empty() { send_to(mut rt.host, doc, to, rt.host.view.referer_policy.clone()) }
+            if is_script_url(to) { send_script_url(mut rt.host, doc, to) } else if !to.is_empty() { send_to(mut rt.host, doc, to, policy.clone()) }
             if f.apart { return js.NULL }
             return peer_window(mut rt, doc)?
         }
@@ -237,7 +241,6 @@ pub fn Window_open(mut rt: js.Runtime, url: str, target: str, features: str) -> 
     // window rather than freezing two windows without a safe independent clock.
     if rt.host.scheduler.virtual_ns != 0 { rt.host.note("window.open blocked while virtual time is paused"); return js.NULL }
     let name = if blank { "" } else { base.own(target) }
-    let policy = rt.host.view.referer_policy.clone()
     if f.apart { open_apart(mut rt.host, if to.is_empty() { "about:blank" } else { to }, f.quiet, name, false, policy.clone()); return js.NULL }
     if rt.host.tops.len() >= MAX_WINDOWS { rt.host.note("window.open blocked: too many windows"); return js.NULL }
     let page = frame_view(rt.host, frame_top(rt.host, rt.host.at)).size
