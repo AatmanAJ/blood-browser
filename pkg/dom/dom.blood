@@ -185,6 +185,7 @@ pub struct Document {
 }
 
 priv struct ClassCache {
+    seen: u64 = 0
     key: str = ""
     atoms: Vec<base.Atom> = []
 }
@@ -383,12 +384,19 @@ priv fn cached_tokens(mut d: Document, s: str) -> Vec<base.Atom> {
         d.class_cache = Vec.with_capacity(CLASS_CACHE_SLOTS)
         for _ in 0..CLASS_CACHE_SLOTS { d.class_cache.push(ClassCache {}) }
     }
-    let slot = (hash_class_key(b) ^ b.len()) & (CLASS_CACHE_SLOTS - 1)
+    let hash = hash_class_key(b) ^ b.len()
+    let slot = hash & (CLASS_CACHE_SLOTS - 1)
     if d.class_cache[slot].key == s {
         return d.class_cache[slot].atoms.clone()
     }
+    // Avoid copying one-off class lists. A hash hit only admits an entry;
+    // a cached result still requires an exact key match above.
+    if d.class_cache[slot].seen != hash {
+        d.class_cache[slot].seen = hash
+        return tokens(mut d.atoms, s)
+    }
     let list = tokens(mut d.atoms, s)
-    d.class_cache[slot] = ClassCache { key: base.own(s), atoms: list.clone() }
+    d.class_cache[slot] = ClassCache { seen: hash, key: base.own(s), atoms: list.clone() }
     list
 }
 
@@ -417,17 +425,12 @@ pub fn Document.set_attr_in_owned(mut d: Document, n: base.NodeId, name: base.At
     for i in 0..attrs_len {
         if d.nodes[n.ix].attrs[i].name == name && d.nodes[n.ix].attrs[i].ns == ns && d.nodes[n.ix].attrs[i].uri == space.uri { at = .Some(i); break }
     }
-    let idx = if at is .Some(i) {
+    if ns is .None { index_attr(mut d, n, name, value) }
+    if at is .Some(i) {
         let was = std.mem.replace(mut d.nodes[n.ix].attrs[i].value, move value)
         if d.log_mutations { old = .Some(move was) }
-        i
     } else {
         d.nodes[n.ix].attrs.push(Attr { name, value: move value, ns, prefix, uri: space.uri })
-        attrs_len
-    }
-    if ns is .None && (name == base.atom.CLASS || name == base.atom.ID || name == base.atom.NAME) {
-        let val = base.own(d.nodes[n.ix].attrs[idx].value)
-        index_attr(mut d, n, name, val)
     }
     d.version += 1
     if name == base.atom.STYLE && ns is .None {
@@ -452,18 +455,13 @@ pub fn Document.set_attr_plain_owned(mut d: Document, n: base.NodeId, name: base
         }
     }
     if name == base.atom.FORM && ns is .None && !d.parser_forms.is_empty() { let _ = d.parser_forms.remove(n.ix) }
-    let idx = if at is .Some(i) {
+    let plain = ns is .None
+    if plain { index_attr(mut d, n, name, value) }
+    if at is .Some(i) {
         let was = std.mem.replace(mut d.nodes[n.ix].attrs[i].value, move value)
         if d.log_mutations { old = .Some(move was) }
-        i
     } else {
         d.nodes[n.ix].attrs.push(Attr { name, value: move value })
-        attrs_len
-    }
-    let plain = ns is .None
-    if plain && (name == base.atom.CLASS || name == base.atom.ID || name == base.atom.NAME) {
-        let val = base.own(d.nodes[n.ix].attrs[idx].value)
-        index_attr(mut d, n, name, val)
     }
     d.version += 1
     if name == base.atom.STYLE && plain {
