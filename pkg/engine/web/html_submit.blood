@@ -241,7 +241,6 @@ priv fn submit_form(mut rt: js.Runtime, form: base.NodeId, button: base.NodeId, 
         if rt.host.view.no_popups || !rt.host.o.scripts || rt.host.tops.len() >= MAX_WINDOWS { return }
         let rel = lower(ha(rt.host.doc, form, "rel"))
         let quiet = has_word(rel, "noreferrer")
-        if quiet { req.referer_policy = "no-referrer" }
         let linked = has_word(rel, "opener") && !quiet && !has_word(rel, "noopener")
         let size = frame_view(rt.host, frame_top(rt.host, rt.host.at)).size
         let context = open_top(mut rt.host, linked, "", size)

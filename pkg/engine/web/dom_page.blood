@@ -160,58 +160,31 @@ pub fn Document_set_dir(mut rt: js.Runtime, this: base.NodeId, v: str) {
     if e.is_some() { change_attribute(mut rt, e, base.atom.DIR, .Some(base.own(v))) }
 }
 
-/// The full referrer without a password or fragment, or its origin past 4096 bytes.
-priv fn referrer_source_text(source: std.url.Url) -> str {
-    let origin = source.origin()
-    let s = "$origin${source.path}"
-    if source.query is .Some(q) { s.push("?"); s.push(q) }
-    if s.len() <= 4096 { s } else { "$origin/" }
-}
-
-/// What `document.referrer` and a `Referer` header say for one policy. The
-/// empty policy is strict-origin-when-cross-origin.
-priv fn document_referrer_policy(from: str, to: str, policy: str) -> str {
+/// Local documents have no transport. Blank documents inherit their
+/// creator's origin, so filter them as a same-origin navigation.
+pub fn document_referrer_policy(from: str, to: str, policy: str) -> str {
     if from.is_empty() { return "" }
     let source = std.url.parse(from) ?? return ""
-    if source.scheme != "http" && source.scheme != "https" { return "" }
+    if to == "about:blank" || to == "about:srcdoc" { return net.policy_referer(policy, source, source) }
     let target = std.url.parse(to) ?? return ""
-    let inherited = to == "about:blank" || to == "about:srcdoc"
-    let origin = source.origin()
-    let same = inherited || origin == target.origin()
-    let downgrade = !inherited && target.scheme != "https" && (source.scheme == "https" || target.scheme != "http")
-    if policy is "no-referrer" { return "" }
-    if policy is "origin" || policy is "strict-origin" {
-        if policy is "strict-origin" && downgrade { return "" }
-        return "$origin/"
-    }
-    if policy is "same-origin" { return if same { referrer_source_text(source) } else { "" } }
-    if policy is "origin-when-cross-origin" { return if same { referrer_source_text(source) } else { "$origin/" } }
-    if policy is "no-referrer-when-downgrade" { return if downgrade { "" } else { referrer_source_text(source) } }
-    if policy is "unsafe-url" { return referrer_source_text(source) }
-    if same { referrer_source_text(source) } else if downgrade { "" } else { "$origin/" }
+    net.policy_referer(policy, source, target)
 }
 
 priv fn document_referrer_text(from: str, to: str) -> str { document_referrer_policy(from, to, "") }
-
-/// A valid `referrerpolicy` content attribute, lowercase, else "".
-pub fn element_referrer_policy(d: dom.Document, n: base.NodeId) -> str {
-    if n.is_none() { return "" }
-    let rule = lower(attr_or_empty(d, n, base.atom.REFERRERPOLICY))
-    if rule is "no-referrer" | "no-referrer-when-downgrade" | "same-origin" | "origin" | "strict-origin" | "origin-when-cross-origin" | "strict-origin-when-cross-origin" | "unsafe-url" { rule } else { "" }
-}
 
 /// The policy a navigation started by `n` uses: `rel=noreferrer`, then the
 /// element's `referrerpolicy`, then the document's policy.
 pub fn navigation_referrer_policy(d: dom.Document, n: base.NodeId, doc_policy: str) -> str {
     if n.is_some() && has_word(lower(attr_or_empty(d, n, base.atom.REL)), "noreferrer") { return "no-referrer" }
-    let own = element_referrer_policy(d, n)
+    let own = if n.is_some() { referrer_rule(d, n) } else { "" }
     if own != "" { own } else { doc_policy }
 }
 
-/// A form submission's policy: the submitter's `referrerpolicy`, then the form's.
+/// A form's noreferrer applies even when a submitter supplies its own policy.
 pub fn form_navigation_referrer_policy(d: dom.Document, form: base.NodeId, button: base.NodeId, doc_policy: str) -> str {
+    if has_word(lower(attr_or_empty(d, form, base.atom.REL)), "noreferrer") { return "no-referrer" }
     if button.is_some() {
-        let own = element_referrer_policy(d, button)
+        let own = referrer_rule(d, button)
         if own != "" { return own }
     }
     navigation_referrer_policy(d, form, doc_policy)
@@ -219,5 +192,5 @@ pub fn form_navigation_referrer_policy(d: dom.Document, form: base.NodeId, butto
 
 pub fn Document_referrer(rt: js.Runtime, this: base.NodeId) -> str {
     if this != dom.PAGE { return "" }
-    document_referrer_policy(rt.host.view.referrer, rt.host.doc.url, rt.host.view.referer_policy_used)
+    rt.host.view.referrer.clone()
 }

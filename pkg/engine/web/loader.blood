@@ -186,8 +186,7 @@ pub fn Host.navigate(mut h: Host, url: str, referrer: str, frame_blob: bool = fa
     h.clock.start()
     if h.at == 0 { h.quiet_two_since = now() }
     h.view.phase = .Requested
-    h.view.referrer = base.own(referrer)
-    h.view.referer_policy_used = base.own(referer_policy.clone())
+    h.view.referrer = document_referrer_policy(referrer, if url.is_empty() { "about:blank" } else { url }, referer_policy)
     h.doc.url = base.own(url)
     if url == "about:blank" || url.is_empty() {
         h.view.referer_policy = base.own(referer_policy)
@@ -202,7 +201,9 @@ pub fn Host.navigate(mut h: Host, url: str, referrer: str, frame_blob: bool = fa
         return
     }
     let dest: net.Dest = if h.view.parent == NO_SLOT { .Document } else { .Frame }
-    h.view.referer_policy = ""
+    // A blob or data frame already has its creator's policy. An element
+    // override governs the navigation, not the new document's subrequests.
+    if !url.starts_with("blob:") && !url.starts_with("data:") { h.view.referer_policy = "" }
     let _ = h.request(net.Request { url: base.own(url), dest, mode: .Navigate, stream: true, referrer: base.own(referrer), referer_policy: base.own(referer_policy) }, .Document, frame_blob)
 }
 

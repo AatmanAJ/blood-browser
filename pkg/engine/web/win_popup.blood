@@ -109,15 +109,19 @@ priv fn decides_itself(h: Host, doc: u32) -> bool {
     let v: view View = frame_view(h, doc)
     h.o.scripts && v.scripts.realm != NO_SLOT && !v.sandbox_scripts && !v.retired && !v.blank
 }
-priv fn send_to(mut h: Host, doc: u32, url: str, referer_policy: str = "") {
+priv fn send_to(mut h: Host, doc: u32, url: str, referer_policy: str) {
     if is_unloading(h, doc) { return }
-    let from = h.at
+    let source = NavigationSource { doc: h.at, url: h.doc.url.clone(), policy: base.own(referer_policy) }
     let itself = decides_itself(h, doc)
     h.view_at(doc) { v =>
         v.script_urls.clear()
-        v.initiator = from
-        v.refresh_policy = .Some(base.own(referer_policy.clone()))
-        if itself { v.script_urls.push(base.own(url)) } else { v.refresh = .Some((0.0, base.own(url))); v.arrival = .Auto }
+        if itself {
+            v.script_urls.push((base.own(url), source.clone()))
+        } else {
+            v.initiator = source.doc
+            v.refresh = .Some((0.0, base.own(url), source.clone()))
+            v.arrival = .Auto
+        }
     }
 }
 
