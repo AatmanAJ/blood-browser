@@ -367,6 +367,13 @@ priv fn study_ascii(d: [u8], mut face: Face, mut buf: Buf, p: u64) {
         nominal.push(nom)
         if nom != 0 && (!plain || nom != buf.items[0].id) { ids.push(nom) }
     }
+    // A lookup that skips space can match nonadjacent ASCII glyphs. Neither
+    // independent pairs nor splitting at spaces can reproduce that. A mark
+    // can also be skipped by an attachment filter or the legacy kern table.
+    let space_props = glyph_props(face.font, nominal[32], 0)
+    if (space_props & G_MARK) != 0 { return }
+    for l in face.plans[p].subs { if (l.look.flag & space_props & 0xE) != 0 { return } }
+    for l in face.plans[p].pos { if (l.look.flag & space_props & 0xE) != 0 { return } }
     let (ok_sub, sub_pairs) = mark_deep(d, face.plans[p].subs, ids, nominal, mut glyph, false)
     if !ok_sub { return }
     let (ok_pos, pos_pairs) = mark_deep(d, face.plans[p].pos, ids, nominal, mut glyph, true)
@@ -388,8 +395,11 @@ priv fn study_ascii(d: [u8], mut face: Face, mut buf: Buf, p: u64) {
 priv fn is_space_barrier(d: [u8], p: Plan, sp: u32, ids: Vec<u32>) -> bool {
     let alphabet = Digest {}
     for g in ids { digest_add(mut alphabet, g) }
+    let budget: u64 = 16384
+    // A prior substitution can introduce glyphs outside the ASCII alphabet
+    // (e.g. an fi ligature). Check context coverage for space even then.
     for l in p.subs {
-        if (l.mask & GLOBAL) == 0 || !may_meet(l.dig, alphabet) { continue }
+        if (l.mask & GLOBAL) == 0 { continue }
         if may_have(l.dig, sp) {
             for s in 0..l.look.subs {
                 let (kind, at) = subtable(d, l.look, s, false)
@@ -399,15 +409,16 @@ priv fn is_space_barrier(d: [u8], p: Plan, sp: u32, ids: Vec<u32>) -> bool {
         for s in 0..l.look.subs {
             let (kind, at) = subtable(d, l.look, s, false)
             if kind == 4 {
-                let cov = at + off16(d, at + 2)
-                let nset = rd16(d, at + 4)
-                for g in ids {
-                    if !may_have(l.dig, g) { continue }
-                    let ci = cover(d, cov, g)
-                    if ci < 0 || ci.to_u32() >= nset { continue }
-                    let set = at + off16(d, at + 6 + ci.to_u32().to_u64() * 2)
+                // Check every set, including ones whose first glyph has no
+                // character mapping. Bound work even for aliased tables.
+                let nset = off16(d, at + 4)
+                if nset > budget { return false }
+                budget -= nset
+                for ci in 0..nset {
+                    let set = at + off16(d, at + 6 + ci * 2)
                     let nr = off16(d, set)
-                    if nr > 1024 { return false }
+                    if nr > budget { return false }
+                    budget -= nr
                     for r in 0..nr {
                         let q = set + off16(d, set + 2 + r * 2)
                         let comps = off16(d, q + 2)
@@ -416,19 +427,19 @@ priv fn is_space_barrier(d: [u8], p: Plan, sp: u32, ids: Vec<u32>) -> bool {
                     }
                 }
             } else if kind == 5 || kind == 6 || kind == 8 {
-                if !space_free_context(d, kind, at, false, sp, ids) { return false }
+                if !space_free_context(d, kind, at, false, sp) { return false }
             }
         }
     }
     for l in p.pos {
-        if (l.mask & GLOBAL) == 0 || !may_meet(l.dig, alphabet) { continue }
+        if (l.mask & GLOBAL) == 0 { continue }
         for s in 0..l.look.subs {
             let (kind, at) = subtable(d, l.look, s, true)
             if kind <= 2 { continue }
             if may_have(l.dig, sp) && cover(d, first_cover(d, kind, at, true), sp) >= 0 { return false }
             if kind == 7 || kind == 8 {
-                if !space_free_context(d, kind, at, true, sp, ids) { return false }
-            } else {
+                if !space_free_context(d, kind, at, true, sp) { return false }
+            } else if may_meet(l.dig, alphabet) {
                 // Cursive or mark-to-base/lig/mark can look back across glyphs to a base.
                 return false
             }
@@ -437,11 +448,10 @@ priv fn is_space_barrier(d: [u8], p: Plan, sp: u32, ids: Vec<u32>) -> bool {
     true
 }
 
-priv fn space_free_context(d: [u8], kind: u32, at: u64, pos: bool, sp: u32, ids: Vec<u32>) -> bool {
+priv fn space_free_context(d: [u8], kind: u32, at: u64, pos: bool, sp: u32) -> bool {
     let is_chain = if pos { kind == 8 } else { kind == 6 }
     let fmt = rd16(d, at)
     if fmt == 3 {
-        if !ascii_context_fmt3(d, at, is_chain, ids) { return true }
         if !is_chain {
             let n = off16(d, at + 2)
             if n > 64 { return false }
@@ -508,6 +518,9 @@ priv fn mark_deep(d: [u8], ls: Vec<PlanLookup>, ids: Vec<u32>, nominal: Vec<u32>
             if pos && kind == 1 { continue }
             let c = first_cover(d, kind, at, pos)
             if pos && kind == 2 {
+                // A second value record consumes the second glyph even when
+                // all deltas are zero. Restarting there would kern it twice.
+                if rd16(d, at + 6) != 0 { return (false, false) }
                 if !has_pairs {
                     for g in ids {
                         if may_have(l.dig, g) && cover(d, c, g) >= 0 { has_pairs = true; break }

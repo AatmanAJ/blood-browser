@@ -105,3 +105,35 @@ test "language tag mapping matches BCP 47 subtags without allocation" {
     assert lang_tag("zh-Hant") == 0x5A485420 && lang_tag("zh-TW") == 0x5A485420
     assert lang_tag("zh-HK") == 0x5A484820 && lang_tag("zh-MO") == 0x5A484820
 }
+
+test "space boundary: context can see a ligature across a space" {
+    let db = fix_db(FIX_BOUNDARY)
+    let id = db.select(Query { families: ["Fix Boundary"] }, 'A')
+    let run = db.shape("A fi", id, with_feature("ss01"))
+    assert run.width == 1350.0
+    assert run.glyphs.len() == 3 && run.glyphs[0].id == 3 && run.glyphs[2].id == 9
+}
+
+test "space boundary: an unmapped ligature starts another ligature" {
+    let db = fix_db(FIX_BOUNDARY)
+    let id = db.select(Query { families: ["Fix Boundary"] }, 'A')
+    let run = db.shape("fi A", id, with_feature("ss02"))
+    assert run.width == 620.0
+    assert run.glyphs.len() == 1 && run.glyphs[0].id == 3
+}
+
+test "space boundary: a contextual lookup skips a base-class space" {
+    let db = fix_db(FIX_BOUNDARY)
+    let id = db.select(Query { families: ["Fix Boundary"] }, 'A')
+    let run = db.shape("f i", id, with_feature("ss03"))
+    assert run.width == 1070.0
+    assert run.glyphs.len() == 3 && run.glyphs[0].id == 3
+}
+
+test "space boundary: pair positioning consumes a zero-adjustment second glyph" {
+    let db = fix_db(FIX_BOUNDARY)
+    let id = db.select(Query { families: ["Fix Boundary"] }, 'A')
+    let run = db.shape("fi A", id, with_feature("ss04"))
+    assert run.width == 1330.0
+    assert run.glyphs.len() == 3 && run.glyphs[0].id == 9 && run.glyphs[1].advance == 250.0
+}
