@@ -68,8 +68,8 @@ priv fn table_parts(c:Ctx,b:u32) -> Table {
             if c.t.boxes[x].kind is .TableCell {
                 while col < busy.len() && busy[col] > i { col += 1 }
                 col = std.num.min(col,TRACK_LIMIT - 1)
-                let cols = std.num.min(c.t.boxes[x].col_span,TRACK_LIMIT - col)
-                let rows = std.num.min(c.t.boxes[x].row_span,end - i)
+                let cols = std.num.min(c.w[x].requested_cols,TRACK_LIMIT - col)
+                let rows = std.num.min(c.w[x].requested_rows,end - i)
                 t.cells.push(Cell { b:x,col,row:i,cols,rows })
                 while busy.len() < col + cols { busy.push(0) }
                 for j in col..col + cols { busy[j] = i + rows }

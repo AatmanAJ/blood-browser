@@ -332,6 +332,8 @@ priv fn enter(mut c: Ctx, mut b: Builder, doc: dom.Document, s: css.Styles, repl
         if c.t.boxes[x].kind is .TableCell {
             c.t.boxes[x].col_span = positive(doc,n,base.atom.COLSPAN,1)
             c.t.boxes[x].row_span = if int_attr(doc,n,base.atom.ROWSPAN) is .Some(0) { NONE } else { positive(doc,n,base.atom.ROWSPAN,1) }
+            c.w[x].requested_rows = c.t.boxes[x].row_span
+            c.w[x].requested_cols = c.t.boxes[x].col_span
         }
         if c.t.boxes[x].kind is .TableColumn { c.t.boxes[x].col_span = positive(doc,n,base.atom.SPAN,1) }
         if lone_image(s.pool[pool].content) {
