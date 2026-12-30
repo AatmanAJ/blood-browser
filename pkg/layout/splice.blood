@@ -264,7 +264,7 @@ priv fn splice(mut c:Ctx,mut p:Plan,d:dom.Document,s:css.Styles,mut db:fonts.Fon
         if c.has(i,W_INLINE) { prepare_box(mut c,mut prep,d,s,mut db,b.texts,i) }
         dirty.push((i,c.st(i).to_owned()))
     }
-    // Tables are only ever made as a whole.
+    // Collapsed-border tables are only ever made as a whole.
     for i in old..c.w.len().to_u32() {
         if c.t.boxes[i].kind is .Table && c.t.boxes[i].parent != NONE && c.tx(i).collapse_borders { collapse_edges(mut c,s,i) }
     }
