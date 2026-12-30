@@ -590,6 +590,10 @@ priv fn add_frame(mut h: Host, n: base.NodeId) {
     }
     let refused = ""
     if text is .None && !object && !csp_url(mut h, "frame-src", url, n, true, false) { refused = url; text = .Some(""); url = "about:blank" }
+    // Explicit about:blank is an inline document too. Filter its own
+    // referrer with the element policy, but inherit the creator's policy
+    // for later requests just like a frame without a src attribute.
+    if url == "about:blank" && text.is_none() { text = .Some("") }
     let size = base.Size { w: number_attr(h.doc, n, base.atom.WIDTH, 300.0), h: number_attr(h.doc, n, base.atom.HEIGHT, 150.0) }
     let v = View.new(h.o, size)
     frame_sandbox(mut v, h.view, h.doc, n)

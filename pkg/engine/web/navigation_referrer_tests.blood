@@ -50,6 +50,24 @@ test "referrer: frame navigations use the embedder policy and iframe attribute, 
     assert h2.view.referer_policy == "no-referrer"
 }
 
+test "referrer: explicit about:blank keeps the creator policy for subsequent requests" {
+    let h = Host.offline()?
+    defer h.close()
+    h.o.scripts = true
+    let page = "https://events.test/dir/page?q"
+    h.view.referer_policy = "no-referrer"
+    h.set_content("<iframe src='about:blank' referrerpolicy='unsafe-url'></iframe>", page)
+    h.enter(1)
+    assert h.view.referrer == page
+    assert h.view.referer_policy == "no-referrer"
+    h.io.tap.mode = .Hold
+    let req = net.Request { url: "https://other.test/data", dest: .Fetch, mode: .Cors, referrer: h.doc.url.clone() }
+    let _ = h.fetch(move req, 0, 0)
+    assert h.io.tap.held.len() == 1
+    assert h.io.tap.held[0].1.referrer == page
+    assert h.io.tap.held[0].1.referer_policy == "no-referrer"
+}
+
 test "referrer: document.referrer and policy rules are computed per policy" {
     assert document_referrer_policy("https://user:pw@news.test/dir/page?x=1#f", "https://news.test/other", "same-origin") == "https://news.test/dir/page?x=1"
     assert document_referrer_policy("https://news.test/dir/page?x=1#f", "https://other.test/", "") == "https://news.test/"
@@ -96,18 +114,18 @@ test "referrer: DevTools receives the original source and policy for delayed and
     p.host.view.referer_policy = "no-referrer"
     let _ = p.set_content("<meta http-equiv=refresh content='60; url=/later'><iframe></iframe>", "https://events.test/start")
     p.wait(.Load, 2000)?
-    let meta = p.take_refresh(0)?
+    let .Some(meta) = p.take_refresh(0) else { assert false; return }
     assert meta.2.url == "https://events.test/start" && meta.2.policy == "no-referrer"
     let _ = p.evaluate("location.href='/next'; 1")?
-    let here = p.take_refresh(0)?
+    let .Some(here) = p.take_refresh(0) else { assert false; return }
     assert here.2.url == meta.2.url && here.2.policy == "no-referrer"
     send_to(mut p.host, 1, "https://frame.test/next", "origin")
-    let frame = p.take_refresh(1)?
+    let .Some(frame) = p.take_refresh(1) else { assert false; return }
     assert frame.2.url == meta.2.url && frame.2.policy == "origin"
     p.host.view.referer_policy = "unsafe-url"
     let _ = p.evaluate("window.open('/quiet', '_self', 'noreferrer'); 1")?
     assert run_script_urls(mut p)
-    let quiet = p.take_refresh(0)?
+    let .Some(quiet) = p.take_refresh(0) else { assert false; return }
     assert quiet.2.policy == "no-referrer"
 }
 
