@@ -108,6 +108,7 @@ priv fn bury(mut c:Ctx,b:u32) {
     let n = c.t.boxes[b].node
     if n.is_some() && n.ix < c.t.of_node.len() && c.t.of_node[n.ix] == b { c.t.of_node[n.ix] = NONE }
     c.t.boxes[b] = LBox { kind:.Text,inline_level:true,style:NONE }
+    let _ = c.clipped_spans.remove(b)
     let _ = c.wide_tables.remove(b)
     let _ = c.placed_heights.remove(b)
     let _ = c.subgrid.remove(b)

@@ -208,10 +208,6 @@ pub struct Work {
     /// YIELDS for a replaced box that gives up its percentage width in a narrow flex row: `svg`, form fields and the like.
     /// SOLID for a picture that failed and has both sides given.
     priv sign: u8 = 0
-    /// Requested table cell spans (NONE for rowspan=0). LBox publishes the
-    /// spans used by the last layout, clipped to the group and track limit.
-    priv requested_rows: u32 = 1
-    priv requested_cols: u32 = 1
     /// Relative offset already added to `x` and `y`.
     pub rx: f32 = 0.0
     pub ry: f32 = 0.0
@@ -325,6 +321,9 @@ pub struct Ctx {
     priv line_styles: Map<(u32,u32,u32),u32> = Map.new()
     /// The first-line style and its block's text style while such a line is prepared or placed.
     priv leading: Leading = Leading {}
+    /// Requested (rows, columns) only for cells whose published spans were
+    /// clipped to their row group or the track limit in an earlier solve.
+    priv clipped_spans: Map<u32,(u32,u32)> = Map.new()
     priv measured_tables: Map<u32,Table> = Map.new()
     /// The widest content of tables that ask less of their container: see `table_widest`.
     priv wide_tables: Map<u32,f32> = Map.new()
