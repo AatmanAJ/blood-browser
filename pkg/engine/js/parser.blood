@@ -228,11 +228,16 @@ priv fn finish(move p: Parser) -> js.ast.Program {
     let lazy = p.options.lazy
     let Parser { src, names, extra, nodes, lists, nums, funcs, classes, members, scopes, bindings, refs, requests, imports, exports, spans, copies, .. } = move p
     let strs = std.mem.take(mut names.strs)
+    // A large array literal has plenty of punctuation but may have no declarations.
+    funcs = fitted(move funcs)
+    scopes = fitted(move scopes)
+    bindings = fitted(move bindings)
     if lazy {
         // Room was made for everything. What was never touched costs nothing, but what is left is small.
         nodes = fitted(move nodes)
         lists = fitted(move lists)
         nums = fitted(move nums)
+        spans = fitted(move spans)
         copies.sort_by { a, b => a.0.cmp(b.0) }
     } else {
         names = Names {}
