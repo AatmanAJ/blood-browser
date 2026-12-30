@@ -137,3 +137,23 @@ test "space boundary: pair positioning consumes a zero-adjustment second glyph" 
     assert run.width == 1330.0
     assert run.glyphs.len() == 3 && run.glyphs[0].id == 9 && run.glyphs[1].advance == 250.0
 }
+
+test "space boundary: shared rows and rules spend the same budget across lookups" {
+    // Chained format 2: two rows share a set, and both records share a
+    // rule with one backtrack, two input glyphs and one lookahead.
+    let d: [u8] = [
+        0,2, 0,0, 0,36, 0,36, 0,36, 0,2, 0,16, 0,16
+        0,2, 0,6, 0,6
+        0,1, 0,1, 0,2, 0,1, 0,1, 0,1, 0,0
+        0,2, 0,0
+    ]
+    // One subtable, two rows, four rules and sixteen glyph positions.
+    let budget: u64 = 46
+    assert space_free_context(d, 6, 0, false, 1, mut budget)
+    assert budget == 23
+    assert space_free_context(d, 8, 0, true, 1, mut budget)
+    assert budget == 0
+    assert !space_free_context(d, 6, 0, false, 1, mut budget)
+    budget = 22
+    assert !space_free_context(d, 6, 0, false, 1, mut budget)
+}
