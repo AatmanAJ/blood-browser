@@ -296,3 +296,17 @@ test "CDP detach drops only its own wait before a shared promise resolves" {
     assert c.waits.is_empty() && c.objects.len() == 1
     assert c.objects.get_view(c.next_object) is .Some(r) && r.session == 2
 }
+
+test "CDP: the page settling budget comes from the launch command" {
+    let defaults = cdp_config(["serve", "--cdp"], "")?
+    assert page_options_of(defaults.page).settle_ms == 5000
+    let c = cdp_config(["serve", "--cdp", "--settle-ms", "12000"], "")?
+    let restored = std.json.decode<CdpPageConfig>(std.json.encode(c.page))?
+    assert page_options_of(restored).settle_ms == 12000
+    let pipe = cdp_config(["--remote-debugging-pipe", "--settle-ms=9000"], "")?
+    assert page_options_of(pipe.page).settle_ms == 9000
+    assert (try cdp_config(["serve", "--cdp", "--settle-ms=0"], "")).is_err()
+    assert (try cdp_config(["serve", "--cdp", "--settle-ms=3600001"], "")).is_err()
+    assert (try cdp_config(["serve", "--cdp", "--settle-ms=no"], "")).is_err()
+    assert (try cdp_config(["serve", "--cdp", "--webdriver", "--settle-ms=9000"], "")).is_err()
+}
