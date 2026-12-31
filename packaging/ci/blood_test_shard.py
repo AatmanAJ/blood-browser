@@ -39,7 +39,16 @@ def plan(rows, heavy_count, light_count):
     for row in rows:
         pool = heavy if row["file"].startswith(BROWSER_PATHS) else light
         pool.append(row["name"])
-    return split(heavy, heavy_count) + split(light, light_count)
+    lanes = split(heavy, heavy_count)
+    # pkg/app sorts first and brings its own native compilation batch. Avoid
+    # starting a web test batch on that lane too when the boundary is close.
+    # Limit the transfer to 10% of lane 2 and leave all later cuts unchanged.
+    app_count = sum(row["file"].startswith("pkg/app/") for row in rows)
+    transfer = len(lanes[0]) - app_count
+    if heavy_count > 1 and app_count and 0 < transfer <= len(lanes[1]) // 10:
+        lanes[1] = lanes[0][app_count:] + lanes[1]
+        lanes[0] = lanes[0][:app_count]
+    return lanes + split(light, light_count)
 
 
 def shard_index(label, heavy_count, light_count):
