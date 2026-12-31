@@ -81,3 +81,13 @@ test "array indexed fast paths preserve holes, frozen elements and prototype acc
         [frozen_ok, a[0], g, has1, set_log, 1 in b].join(',')
     """, "true,1,77,true,88,false")?
 }
+
+test "dense searches leave identical and different-length rope keys unflattened" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let s = rt.eval_script("var s='a'.repeat(2048)+'b'.repeat(2048); s", "rope")?
+    assert rt.heap[s.ix()] & HF_ROPE != 0
+    assert rt.eval_script("[s].includes(s) && ['x'].indexOf(s) === -1 && [s].lastIndexOf(s) === 0", "identity")? == TRUE
+    assert rt.heap[s.ix()] & HF_ROPE != 0
+    assert rt.eval_script("['a'.repeat(2048)+'b'.repeat(2048)].includes(s)", "equal")? == TRUE
+}

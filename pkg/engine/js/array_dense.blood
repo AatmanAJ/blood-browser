@@ -79,7 +79,6 @@ priv fn find_dense(mut rt: Runtime, o: Value, n: u64, id: u32, x: Value, lo: u64
         return if id == 12 { FALSE } else { Value.int(-1) }
     }
     if x.is_string() {
-        let _ = rt.chars(x)
         let xlen = rt.str_len(x)
         let xatom = rt.heap[x.ix()] & HF_ATOM != 0
         for j in lo..hi {
