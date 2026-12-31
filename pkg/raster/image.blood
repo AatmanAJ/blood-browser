@@ -239,10 +239,13 @@ priv fn bilinear_row(s: Shader, t: Texture, b: Bitmap, u0: f32, v0: f32, n: u64,
     if inv_a > 0.0 && i < n {
         let last_u = (u0 + (n - 1).to_f32() * inv_a) - 0.5
         if to_px(last_u.floor()) >= x_hi {
-            while mid_end > i {
-                let u = (u0 + (mid_end - 1).to_f32() * inv_a) - 0.5
-                if to_px(u.floor()) < x_hi { break }
-                mid_end -= 1
+            // Search with the same rounded coordinate used for sampling.
+            let lo = i
+            while lo < mid_end {
+                let mid = lo + (mid_end - lo) / 2
+                let u = (u0 + mid.to_f32() * inv_a) - 0.5
+                if to_px(u.floor()) < x_hi { lo = mid + 1 }
+                else { mid_end = mid }
             }
         }
     } else if i < n {
