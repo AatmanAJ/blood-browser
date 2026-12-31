@@ -10,7 +10,7 @@ pub enum TapNote {
     ProxyPrompt { id: ReqId, challenge: str }
     Pause(ReqId)
     Buffered(ReqId)
-    /// A request the page made. `held` ones wait in `Tap.held` until someone sends or answers them.
+    /// `held` records the decision at start. A synchronous wait can empty `Tap.held` before delivery.
     Start { id: ReqId, req: Request, held: bool, at: f64 }
     Head { id: ReqId, head: Head, at: f64 }
     Data { id: ReqId, bytes: Vec<u8>, at: f64 }
@@ -59,14 +59,6 @@ priv fn tapped_next(mut h: Handle, timeout_ns: u64) -> Option<Event> {
     if h.tap.patient || h.tap.held.is_empty() || timeout_ns <= TAP_PATIENCE { return plain_next(h, timeout_ns) }
     if plain_next(h, TAP_PATIENCE) is .Some(ev) { return .Some(ev.clone()) }
     if h.tap.strict_interception {
-        // The controller may not have seen these starts yet. Don't offer an expired pause.
-        let notes = std.mem.take(mut h.tap.notes)
-        for note in move notes {
-            match move note {
-                .Start { id, req, at, .. } => h.tap.notes.push(.Start { id, req: move req, held: false, at })
-                other => h.tap.notes.push(move other)
-            }
-        }
         for r in std.mem.take(mut h.tap.held) {
             h.tap.gate.ready.push(.Failed { id: r.0, kind: .Timeout, message: "request interception timed out" })
         }

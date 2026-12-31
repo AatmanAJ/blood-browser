@@ -103,7 +103,7 @@ test "a synchronous wait sends held requests by default and fails them under str
         assert !h.release(expected, .None)
     }
     assert commands.try_recv().is_err() && h.next(0).is_none()
-    assert h.tap.notes.len() == 4 && !h.tap.notes.any({ n => n is .Start { held: true, .. } })
+    assert h.tap.notes.len() == 4 && h.tap.held.is_empty()
 }
 
 test "cancel retires an unsent pause without waiting for a nonexistent I/O job" {
