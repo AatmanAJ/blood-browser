@@ -106,6 +106,12 @@ priv fn svg_stroke(mut p:Painter,mut db:fonts.FontDb,g:Svg,n:base.NodeId,a:Pen,q
     if fixed && a.host is .Some(host) { p.c.stroke_fixed(q,st,ink,.SrcOver,host,p.m) } else { p.c.stroke(q,st,ink,.SrcOver) }
 }
 
+/// Whether the edges of a shape stay hard, as in a QR code. A list for print leaves that to its reader.
+priv fn svg_crisp(g:Svg,n:base.NodeId) -> bool {
+    let v = svg_property(g,n,css.prop.SHAPE_RENDERING,"shape-rendering")
+    std.text.eq_ignore_ascii_case(v,"crispedges") || std.text.eq_ignore_ascii_case(v,"optimizespeed")
+}
+
 /// The most that a transform makes anything longer.
 priv fn stretch(m:base.Affine) -> f32 { std.f32.sqrt(std.f32.max(m.a*m.a+m.b*m.b,m.c*m.c+m.d*m.d)) }
 
