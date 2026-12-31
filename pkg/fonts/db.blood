@@ -452,6 +452,8 @@ priv fn field_span(average: f32, widest: f32, columns: f32) -> f32 {
 /// system index and already-loaded system font bytes intact. False if non-web entries
 /// were added after web entries and a full rebuild is required.
 pub fn FontDb.clear_web(mut db: FontDb) -> bool {
+    // Rebuilding the index allows retrying failed reads of installed faces.
+    for f in db.files { if !f.web && f.bad { return false } }
     if db.web.is_empty() && db.last_resort.is_none() { return true }
     let n_files: u64 = 0
     while n_files < db.files.len() && !db.files[n_files].web { n_files += 1 }
