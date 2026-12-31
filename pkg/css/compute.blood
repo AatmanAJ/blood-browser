@@ -25,7 +25,7 @@ priv fn starting_value(p: u16) -> Val {
 priv fn cached_starting_value(mut st: Styles, p: u16) -> Val {
     if st.initial_cache.get_view(p) is .Some(v) { return v.to_owned() }
     let v = starting_value(p)
-    st.initial_cache.insert(p, v.clone())
+    write_field(mut st.initial_cache, p, v.clone())
     v
 }
 priv fn line_px(t: TextStyle) -> f32 {

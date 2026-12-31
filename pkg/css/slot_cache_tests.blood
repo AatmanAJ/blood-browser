@@ -1,0 +1,21 @@
+namespace css
+
+test "initial values survive repeated resets and reversed declaration order" {
+    let d = dom.Document.new()
+    let root = d.create_element("div")
+    d.append(d.root, root)
+    let a = d.create_element("p")
+    let b = d.create_element("p")
+    d.append(root, a)
+    d.append(root, b)
+    d.set_attr(root, base.atom.STYLE, "font-size:20px; font-weight:700")
+    d.set_attr(a, base.atom.STYLE, "all:initial; margin-left:2em; font-weight:inherit; font-size:50%")
+    d.set_attr(b, base.atom.STYLE, "all:initial; font-size:50%; font-weight:inherit; margin-left:2em; opacity:.5")
+    let e = Engine.new(Media {})
+    let st = e.style_all(mut d)
+    for n in [a, b] {
+        assert computed_text(st, n, .None, "font-size") == "10px"
+        assert computed_text(st, n, .None, "font-weight") == "700"
+        assert computed_text(st, n, .None, "margin-left") == "20px"
+    }
+}
