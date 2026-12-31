@@ -368,6 +368,8 @@ priv fn prepare_words(mut c:Ctx,mut p:Prep,doc:dom.Document,s:css.Styles,mut db:
     if tx != c.st(x).text || tx >= p.group.len() { return false }
     let t = c.ts[tx]
     if t.rtl || !(t.ws is .Normal | .NoWrap) || text_at(c,s,tx).small_caps || !(t.transform is .None) || !(t.word_break is .Normal) || c.st(b).bidi is .Plaintext { return false }
+    // Upright Latin needs stand() in finish() to replace horizontal advances.
+    if text_at(c,s,tx).orientation is .Upright && vertical_mode(text_at(c,s,tx).writing_mode) { return false }
     let group = p.group[tx]
     let text: view str = doc.nodes[c.t.boxes[x].node.ix].text
     let bytes:[u8] = text
