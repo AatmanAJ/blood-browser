@@ -564,6 +564,7 @@ priv fn compute(mut st: Styles, mut atoms: base.Atoms, move data: Resolved, engi
     } else if !root { b.decoration.offset = st.pool[parent].decoration.offset }
     let grid = false
     let id = next_slot(st)
+    let font_start = st.font_lengths.len()
     let has_wk_bdb = has_field(data.props, prop.WEBKIT_BOX_DECORATION_BREAK)
     for i in 0..nkeys {
         let p = data.props.keys[i]
@@ -594,6 +595,13 @@ priv fn compute(mut st: Styles, mut atoms: base.Atoms, move data: Resolved, engi
         let v = computed_range(p, normalized(raw, basis))
         if box_length(p) && uses_font_length(raw) {
             st.font_lengths.push(FontLength { id, prop_id:p, raw:raw.to_owned(), units:basis })
+            // Layout addresses deferred lengths by index. Keep this style's
+            // entries in property order without sorting all declarations.
+            let j = st.font_lengths.len() - 1
+            while j > font_start && st.font_lengths[j - 1].prop_id > p {
+                st.font_lengths.swap(j - 1, j)
+                j -= 1
+            }
         }
         // currentColor inside a paint expression must survive inheritance.
         // Resolve its pixels in apply_box, not in the inherited value.
