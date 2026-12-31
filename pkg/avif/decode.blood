@@ -111,7 +111,8 @@ pub fn planar(b:[u8]) -> Option<Vec<u8>> {
     let img = result.1
     let out = std.bytes.Bytes.new()
     for p in 0..img.px.len() {
-        let chroma = p==1 || p==2
+        // In monochrome with alpha, plane 1 is full-resolution A, not U.
+        let chroma = img.px.len() >= 3 && (p==1 || p==2)
         let pw = if chroma { (img.w+img.sx)>>img.sx } else { img.w }
         let ph = if chroma { (img.h+img.sy)>>img.sy } else { img.h }
         let stride = plane_stride(img,p)
