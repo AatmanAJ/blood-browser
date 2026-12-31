@@ -104,8 +104,6 @@ priv fn wedge_into(k: Kernel, mut row: [f32], origin: i32, y: i32, x0: f32, y0: 
         sparse.clear()
         for _ in 0..need { sparse.push(0.0) }
     }
-    let kmax = 2 * k.r + 1
-    let sum = k.sum.view_of()
     let from = lo
     for _ in 0..34 {
         if from >= hi { break }
@@ -126,28 +124,10 @@ priv fn wedge_into(k: Kernel, mut row: [f32], origin: i32, y: i32, x0: f32, y0: 
             let xlo = imax(a, to_px(l.floor()) - k.r - 1)
             let xhi = imin(b, to_px(r.ceil()) + k.r + 1)
             if xlo < xhi {
-                let rf = r + reach
-                let lf = l + reach
-                let rfl = rf.floor()
-                let lfl = lf.floor()
-                let ir = to_px(rfl)
-                let il = to_px(lfl)
-                let fr = rf - rfl
-                let fl = lf - lfl
                 let x = xlo
                 let at = (x - origin).to_u64()
                 while x < xhi {
-                    let dr = ir - x
-                    let cr = if dr < 0 { 0.0f32 } else if dr >= kmax { 1.0f32 } else {
-                        let idx = dr.to_u64()
-                        sum[idx] + (sum[idx + 1] - sum[idx]) * fr
-                    }
-                    let dl = il - x
-                    let cl = if dl < 0 { 0.0f32 } else if dl >= kmax { 1.0f32 } else {
-                        let idx = dl.to_u64()
-                        sum[idx] + (sum[idx + 1] - sum[idx]) * fl
-                    }
-                    row[at] -= weight * (cr - cl)
+                    row[at] -= weight * (k.cdf(r - x.to_f32()) - k.cdf(l - x.to_f32()))
                     x += 1
                     at += 1
                 }
@@ -156,10 +136,9 @@ priv fn wedge_into(k: Kernel, mut row: [f32], origin: i32, y: i32, x0: f32, y0: 
         from = to
     }
     if stride > 1 {
-        let inv_s = 1.0 / stride.to_f32()
         for i in 0..(b - a).to_u64() {
             let at = i / stride.to_u64()
-            let part = (i % stride.to_u64()).to_f32() * inv_s
+            let part = (i % stride.to_u64()).to_f32() / stride.to_f32()
             row[(a - origin).to_u64() + i] -= sparse[at] + (sparse[at + 1] - sparse[at]) * part
         }
     }
@@ -214,20 +193,19 @@ priv fn build_corner(k: Kernel, x0_clip: i32, x1_clip: i32, y0_clip: i32, y1_cli
     let y_hi = imin(y1_clip, to_px(chi.ceil()) + k.r + 1)
     if y_lo >= y_hi { return CornerSlices {} }
     let span = min32(chi - clo, 2.0 * reach + 1.0)
-    let step = max32(0.25, span / (if k.r <= 8 { 64.0 } else { 32.0 }))
+    let step = max32(0.25, span / 32.0)
     let est = ((chi - clo) / step).ceil().to_u64()
     let pw = ((b - a).to_u64() + 7) & ~7
-    if est == 0 || est * pw > 32768 {
+    if est == 0 || std.num.max(est,34) * pw > 32768 {
         return CornerSlices { active: true, fallback: true, y_lo, y_hi }
     }
     let sy0: Vec<f32> = Vec.with_capacity(est + 1)
     let sy1: Vec<f32> = Vec.with_capacity(est + 1)
-    let buf: Vec<f32> = Vec.filled((est + 1) * pw, 0.0)
-    let kmax = 2 * k.r + 1
-    let sum = k.sum.view_of()
+    let buf: Vec<f32> = Vec.filled(std.num.max(est + 1,34) * pw, 0.0)
     let from = clo
     let s: u64 = 0
-    while from < chi && s <= est {
+    for _ in 0..std.num.max(est + 1,34) {
+        if from >= chi { break }
         let to = min32(chi, from + step)
         let v = 1.0 - ((from + to) * 0.5 - y0) / h
         let edge = x0 + w * (1.0 - max32(0.0, 1.0 - v * v).sqrt())
@@ -239,29 +217,11 @@ priv fn build_corner(k: Kernel, x0_clip: i32, x1_clip: i32, y0_clip: i32, y1_cli
             if xlo < xhi {
                 sy0.push(from)
                 sy1.push(to)
-                let rf = r + reach
-                let lf = l + reach
-                let rfl = rf.floor()
-                let lfl = lf.floor()
-                let ir = to_px(rfl)
-                let il = to_px(lfl)
-                let fr = rf - rfl
-                let fl = lf - lfl
                 let base = s * pw
                 let x = xlo
                 let at = base + (x - a).to_u64()
                 while x < xhi {
-                    let dr = ir - x
-                    let cr = if dr < 0 { 0.0f32 } else if dr >= kmax { 1.0f32 } else {
-                        let idx = dr.to_u64()
-                        sum[idx] + (sum[idx + 1] - sum[idx]) * fr
-                    }
-                    let dl = il - x
-                    let cl = if dl < 0 { 0.0f32 } else if dl >= kmax { 1.0f32 } else {
-                        let idx = dl.to_u64()
-                        sum[idx] + (sum[idx + 1] - sum[idx]) * fl
-                    }
-                    buf[at] = 255.0 * (cr - cl)
+                    buf[at] = k.cdf(r - x.to_f32()) - k.cdf(l - x.to_f32())
                     x += 1
                     at += 1
                 }
@@ -270,13 +230,19 @@ priv fn build_corner(k: Kernel, x0_clip: i32, x1_clip: i32, y0_clip: i32, y1_cli
         }
         from = to
     }
+    if from < chi { return CornerSlices { active: true, fallback: true, y_lo, y_hi } }
     if s == 0 { return CornerSlices {} }
     CornerSlices { active: true, fallback: false, y_lo, y_hi, a, pw, n_slices: s, sy0: move sy0, sy1: move sy1, buf: move buf }
 }
 
 priv fn apply_corner(cs: CornerSlices, k: Kernel, mut row: [f32], origin: i32, y: i32, x0: f32, y0: f32, sx: f32, sy: f32, rad: base.Size, stride: i32, mut sparse: Vec<f32>) {
     if !cs.active || y < cs.y_lo || y >= cs.y_hi { return }
-    if cs.fallback {
+    // A clipped integration interval changes the slice step and sample
+    // positions. Reuse profiles only for whole corners at unit stride.
+    let end_y = y0 + rad.h * sy
+    let reach_y = k.r.to_f32()
+    if cs.fallback || stride > 1 || y.to_f32() - reach_y > min32(y0, end_y)
+        || y.to_f32() + reach_y + 1.0 < max32(y0, end_y) {
         wedge_into(k, mut row, origin, y, x0, y0, sx, sy, rad, stride, mut sparse)
         return
     }
@@ -291,7 +257,7 @@ priv fn apply_corner(cs: CornerSlices, k: Kernel, mut row: [f32], origin: i32, y
         if s1 <= lo_y { continue }
         let s0 = cs.sy0[s]
         if s0 >= hi_y { break }
-        let wt = k.cdf(s1 - fy) - k.cdf(s0 - fy)
+        let wt = 255.0 * (k.cdf(s1 - fy) - k.cdf(s0 - fy))
         if wt == 0.0 { continue }
         let ws = std.simd.f32x8.splat(wt)
         let base = s * pw
