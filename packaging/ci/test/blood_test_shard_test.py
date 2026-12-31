@@ -71,6 +71,19 @@ class ShardTest(unittest.TestCase):
         self.assertEqual(plan(rows, 2, 1), expected)
         self.assertEqual(plan(list(reversed(rows)), 2, 1), expected)
 
+    def test_nearby_app_boundary_only_changes_first_two_lanes(self):
+        app = [{"file": "pkg/app/a.blood", "name": f"a{i}"} for i in range(9)]
+        web = [{"file": "pkg/engine/web/b.blood", "name": f"w{i:02}"} for i in range(21)]
+        light = [{"file": "pkg/dom/c.blood", "name": "light"}]
+        rows = web + light + app
+        names = [row["name"] for row in app + web]
+        self.assertEqual(plan(rows, 3, 1),
+                         [names[:9], names[9:20], names[20:], ["light"]])
+        self.assertEqual(plan(rows, 1, 1), [names, ["light"]])
+        # Future web tests can move the balanced split too far from app.
+        rows += [{"file": "pkg/engine/web/new.blood", "name": f"z{i}"} for i in range(3)]
+        self.assertEqual([len(lane) for lane in plan(rows, 3, 1)], [11, 11, 11, 1])
+
     def test_splits_heavy_and_light_pools_independently(self):
         rows = [{"file": "pkg/paint/suite.blood", "name": f"paint{i}"} for i in range(5)]
         rows += [{"file": "pkg/css/suite.blood", "name": f"css{i}"} for i in range(9)]
