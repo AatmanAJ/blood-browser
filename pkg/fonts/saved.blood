@@ -116,7 +116,7 @@ priv fn load_index_impl(mut db: FontDb, borrowed: [u8], now: Map<str, (u64, i64)
     if at != bytes.len() { return 0 }
     if !legacy && bytes.len() > trailer_start {
         if keep_owned {
-            if move owned is .Some(v) { db.saved_cov = move v }
+            if move owned is .Some(v) { db.saved_cov = std.bytes.Bytes.from_vec(move v) }
         } else {
             db.saved_cov.push_bytes(bytes[trailer_start..])
         }
