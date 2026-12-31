@@ -294,7 +294,9 @@ priv fn array_callback(mut rt: Runtime, o: Value, n: u64, id: u32, a: Args) -> V
     // For `call_rooted`. The callback, its receiver and what `acc` was are arguments.
     let _ = rt.push(o)
     let _ = rt.push(result)
-    if dense && n <= 0x7FFF_FFFF && species.is_undefined() {
+    // At 16 elements the regular dispatch can batch numeric callbacks.
+    // Keep that path available, including its string predicate specialization.
+    if dense && n < 16 && species.is_undefined() {
         let o_ix = o.ix()
         let n32 = n.to_u32()
         if id == 20 && list_out != 0 {
