@@ -264,6 +264,11 @@ test "id queries handle unique, duplicate, scoped, detached and quirks cases" {
     let det = d.create_element("div")
     d.set_attr(det, base.atom.ID, "detached-only")
     assert query(d, d.root, parse_selector("#detached-only")?, true).is_empty()
+    let child = d.create_element("i")
+    d.set_attr(child, base.atom.ID, "detached-only")
+    d.append(det, child)
+    assert query(d, det, parse_selector("*#detached-only")?, true) == [child]
+    assert query(d, det, parse_selector("*#detached-only")?, false) == [child]
 
     d.quirks = .Yes
     assert query(d, d.root, parse_selector("#UNIQ")?, true) == [u1]
