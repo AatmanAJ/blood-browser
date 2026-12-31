@@ -99,6 +99,73 @@ priv fn blend_vert_row(r0: [u8], r1: [u8], wy: u32, mut out: [u8]) {
     }
 }
 
+@overflow(wrap)
+priv fn expand_wide_row(src_row: [u8], mut out: [u8], sw: u64, k: u32, x0: u32, x1: u32) {
+    let half = k / 2
+    let step_w = 128 / k
+    let max_x = (sw.to_u32() - 1) * k + half
+    let left_end = std.num.min(x1, half)
+    let mid_start = std.num.max(x0, half)
+    let mid_end = std.num.min(x1, max_x)
+    if x0 < left_end {
+        let p0 = std.bytes.load_u32_le(src_row, 0)
+        for x in x0..left_end { std.bytes.store_u32_le_slice(mut out, x.to_u64() * 4, p0) }
+    }
+    let x = mid_start
+    // Leading partial k-block
+    if x < mid_end {
+        let dx = x - half
+        let rem = dx % k
+        if rem != 0 {
+            let ix = (dx / k).to_u64()
+            let p0 = std.bytes.load_u32_le(src_row, ix * 4)
+            let p1 = std.bytes.load_u32_le(src_row, (ix + 1) * 4)
+            let end = std.num.min(mid_end, x + (k - rem))
+            while x < end {
+                let wx = (2 * ((x - half) % k) + 1) * step_w
+                std.bytes.store_u32_le_slice(mut out, x.to_u64() * 4, mix_px(p0, p1, wx))
+                x += 1
+            }
+        }
+    }
+    // Full k-pixel blocks
+    while x + k <= mid_end {
+        let ix = ((x - half) / k).to_u64()
+        let p0 = std.bytes.load_u32_le(src_row, ix * 4)
+        let p1 = std.bytes.load_u32_le(src_row, (ix + 1) * 4)
+        let at = x.to_u64() * 4
+        if p0 == p1 {
+            for j in 0..k.to_u64() { std.bytes.store_u32_le_slice(mut out, at + j * 4, p0) }
+        } else {
+            let wx = step_w
+            let dw = step_w * 2
+            for j in 0..k.to_u64() {
+                std.bytes.store_u32_le_slice(mut out, at + j * 4, mix_px(p0, p1, wx))
+                wx += dw
+            }
+        }
+        x += k
+    }
+    // Trailing partial k-block
+    if x < mid_end {
+        let ix = ((x - half) / k).to_u64()
+        let p0 = std.bytes.load_u32_le(src_row, ix * 4)
+        let p1 = std.bytes.load_u32_le(src_row, (ix + 1) * 4)
+        let wx = step_w
+        let dw = step_w * 2
+        while x < mid_end {
+            std.bytes.store_u32_le_slice(mut out, x.to_u64() * 4, mix_px(p0, p1, wx))
+            wx += dw
+            x += 1
+        }
+    }
+    let right_start = std.num.max(x0, max_x)
+    if right_start < x1 {
+        let plast = std.bytes.load_u32_le(src_row, (sw - 1) * 4)
+        for rx in right_start..x1 { std.bytes.store_u32_le_slice(mut out, rx.to_u64() * 4, plast) }
+    }
+}
+
 /// Bilinearly upscale `sm` by exact power-of-two factor `k` into `b` within `cx0..cx1`, `cy0..cy1`.
 @overflow(wrap)
 priv fn upscale_wide(sm: Bitmap, mut b: Bitmap, k: u32, cx0: u32, cy0: u32, cx1: u32, cy1: u32) {
@@ -108,17 +175,19 @@ priv fn upscale_wide(sm: Bitmap, mut b: Bitmap, k: u32, cx0: u32, cy0: u32, cx1:
     let half = k / 2
     let step_w = 128 / k
     let sm_stride = sw * 4
-    let vert: Vec<u8> = Vec.filled(sm_stride, 0)
-    let max_x = if sm.w > 0 { (sm.w - 1) * k + half } else { 0 }
     let max_y = if sm.h > 0 { (sm.h - 1) * k + half } else { 0 }
     let x0 = std.num.min(cx0, b.w)
     let x1 = std.num.min(cx1, b.w)
     let y0 = std.num.min(cy0, b.h)
     let y1 = std.num.min(cy1, b.h)
     if x0 >= x1 || y0 >= y1 { return }
-    let left_end = std.num.min(x1, half)
-    let mid_start = std.num.max(x0, half)
-    let mid_end = std.num.min(x1, max_x)
+    // Smooth rounds horizontal taps first. Reuse those rows across the vertical span.
+    let start = x0.to_u64() * 4
+    let end = x1.to_u64() * 4
+    let upper = Vec.zeroed_u8(end)
+    let lower = Vec.zeroed_u8(end)
+    let first = sh
+    let second = sh
     for y in y0..y1 {
         let ry0: u64 = 0
         let ry1: u64 = 0
@@ -133,69 +202,24 @@ priv fn upscale_wide(sm: Bitmap, mut b: Bitmap, k: u32, cx0: u32, cy0: u32, cx1:
             ry1 = ry0 + 1
             wy = (2 * (dy % k) + 1) * step_w
         }
-        let src_row: [u8] = if wy == 0 {
-            sm.px[ry0 * sm_stride..ry0 * sm_stride + sm_stride]
-        } else {
-            blend_vert_row(sm.px[ry0 * sm_stride..ry0 * sm_stride + sm_stride], sm.px[ry1 * sm_stride..ry1 * sm_stride + sm_stride], wy, mut vert)
-            vert[0..sm_stride]
-        }
-        let dst_row = y.to_u64() * bw * 4
-        if x0 < left_end {
-            let p0 = std.bytes.load_u32_le(src_row, 0)
-            for x in x0..left_end { std.bytes.store_u32_le_slice(mut b.px, dst_row + x.to_u64() * 4, p0) }
-        }
-        let x = mid_start
-        // Leading partial k-block
-        if x < mid_end {
-            let dx = x - half
-            let rem = dx % k
-            if rem != 0 {
-                let ix = (dx / k).to_u64()
-                let p0 = std.bytes.load_u32_le(src_row, ix * 4)
-                let p1 = std.bytes.load_u32_le(src_row, (ix + 1) * 4)
-                let end = std.num.min(mid_end, x + (k - rem))
-                while x < end {
-                    let wx = (2 * ((x - half) % k) + 1) * step_w
-                    std.bytes.store_u32_le_slice(mut b.px, dst_row + x.to_u64() * 4, mix_px(p0, p1, wx))
-                    x += 1
-                }
-            }
-        }
-        // Full k-pixel blocks
-        while x + k <= mid_end {
-            let ix = ((x - half) / k).to_u64()
-            let p0 = std.bytes.load_u32_le(src_row, ix * 4)
-            let p1 = std.bytes.load_u32_le(src_row, (ix + 1) * 4)
-            let at = dst_row + x.to_u64() * 4
-            if p0 == p1 {
-                for j in 0..k.to_u64() { std.bytes.store_u32_le_slice(mut b.px, at + j * 4, p0) }
+        if first != ry0 {
+            if second == ry0 {
+                std.mem.swap(mut upper, mut lower)
+                second = first
             } else {
-                let wx = step_w
-                let dw = step_w * 2
-                for j in 0..k.to_u64() {
-                    std.bytes.store_u32_le_slice(mut b.px, at + j * 4, mix_px(p0, p1, wx))
-                    wx += dw
-                }
+                expand_wide_row(sm.px[ry0 * sm_stride..(ry0 + 1) * sm_stride], mut upper, sw, k, x0, x1)
             }
-            x += k
+            first = ry0
         }
-        // Trailing partial k-block
-        if x < mid_end {
-            let ix = ((x - half) / k).to_u64()
-            let p0 = std.bytes.load_u32_le(src_row, ix * 4)
-            let p1 = std.bytes.load_u32_le(src_row, (ix + 1) * 4)
-            let wx = step_w
-            let dw = step_w * 2
-            while x < mid_end {
-                std.bytes.store_u32_le_slice(mut b.px, dst_row + x.to_u64() * 4, mix_px(p0, p1, wx))
-                wx += dw
-                x += 1
+        let dst = y.to_u64() * bw * 4
+        if ry0 == ry1 {
+            let _ = std.slice.copy_from(mut b.px[dst + start..dst + end], upper[start..end])
+        } else {
+            if second != ry1 {
+                expand_wide_row(sm.px[ry1 * sm_stride..(ry1 + 1) * sm_stride], mut lower, sw, k, x0, x1)
+                second = ry1
             }
-        }
-        let right_start = std.num.max(x0, max_x)
-        if right_start < x1 {
-            let plast = std.bytes.load_u32_le(src_row, (sw - 1) * 4)
-            for rx in right_start..x1 { std.bytes.store_u32_le_slice(mut b.px, dst_row + rx.to_u64() * 4, plast) }
+            blend_vert_row(upper[start..end], lower[start..end], wy, mut b.px[dst + start..dst + end])
         }
     }
 }
