@@ -71,3 +71,46 @@ test "PDF Catalog emits HTML language only when present" {
         else { assert !text.contains("/Lang") }
     }
 }
+
+priv fn decoded_image_stream(w: Writer, id: u64) -> Vec<u8> {
+    let b = w.data.view_of()
+    let start = w.offsets[id]
+    let end = if id + 1 < w.offsets.len() { w.offsets[id + 1] } else { b.len() }
+    let marker = b"\nstream\n"
+    let suffix = b"\nendstream\nendobj\n"
+    for i in start..end - marker.len() {
+        if std.bytes.eq(b[i..i + marker.len()], marker) {
+            let opts = std.compress.deflate.Options { max_out: 4096, max_blocks: 64 }
+            return std.compress.deflate.inflate_zlib(b[i + marker.len()..end - suffix.len()], opts) ?? []
+        }
+    }
+    []
+}
+
+test "PDF image streams preserve RGB and the alpha mask across vector tails" {
+    for n in [1u32, 5, 6, 7, 8, 9, 15, 16, 17] {
+        for partial in [n, 0, n - 1] {
+            let bm = raster.Bitmap.new(n, 1)
+            let rgb: Vec<u8> = []
+            let mask: Vec<u8> = []
+            for i in 0u32..n {
+                let a: u32 = if i == partial { 137 } else { 255 }
+                mask.push(a.to_u8())
+                bm.px[i * 4 + 3] = a.to_u8()
+                for k in 0u32..3 {
+                    let v = (i * 13 + k * 53) % (a + 1)
+                    bm.px[i * 4 + k] = v.to_u8()
+                    rgb.push(((v * 255 + a / 2) / a).to_u8())
+                }
+            }
+            let w = writer()
+            let id = pixels(mut w, bm)
+            if partial == n { assert id == 1 }
+            else {
+                assert id == 2
+                assert decoded_image_stream(w, 1) == mask
+            }
+            assert decoded_image_stream(w, id) == rgb
+        }
+    }
+}
