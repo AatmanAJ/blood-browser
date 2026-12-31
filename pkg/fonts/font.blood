@@ -42,6 +42,9 @@ priv struct Font {
     shapeable: bool = false
     norm: Vec<f32> = []
     varied: bool = false
+    /// Precomputed region scalars for HVAR and GDEF ItemVariationStores.
+    hvar_scalars: Vec<f32> = []
+    gdef_scalars: Vec<f32> = []
     /// Cached glyph top of `'x'` and `'H'` in font units (`< 0` until computed).
     x_top: f32 = -1.0
     cap_top: f32 = -1.0
