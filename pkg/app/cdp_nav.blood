@@ -31,6 +31,10 @@ priv fn navigate(mut c: Cdp, mut p: web.Page, frame: u32, url: str, referrer: st
         let loader = c.fresh_id()
         cancel_frame_request(mut c, mut p, frame)
         c.frames[frame].refused = ""
+        if cmd == 0 && c.requested != "" && (force_load || !same_but_fragment(c.frames[frame].url, target)) {
+            let reason = c.requested.clone()
+            c.emit_in(frame, .Page, "Page.frameRequestedNavigation", "{\"frameId\":\"$fid\",\"reason\":\"$reason\",\"url\":${q(target)},\"disposition\":\"currentTab\"}")
+        }
         c.started(frame, target, loader)
         if !p.frame_may_go(c.frames[frame].doc, target) {
             c.refused_frame(frame, target, loader)
@@ -60,6 +64,11 @@ priv fn navigate(mut c: Cdp, mut p: web.Page, frame: u32, url: str, referrer: st
     if said {
         if cmd == 0 && c.form is .Some(req) {
             let reason = if req.method == "POST" { "formSubmissionPost" } else { "anchorClick" }
+            c.emit(.Page, "Page.frameRequestedNavigation", "{\"frameId\":\"$fid\",\"reason\":\"$reason\",\"url\":${q(target)},\"disposition\":\"currentTab\"}")
+        } else if cmd == 0 && c.requested != "" {
+            // As Chrome does for `location` and a refresh: a client waiting on the action that ran
+            // the script learns that a navigation follows.
+            let reason = c.requested.clone()
             c.emit(.Page, "Page.frameRequestedNavigation", "{\"frameId\":\"$fid\",\"reason\":\"$reason\",\"url\":${q(target)},\"disposition\":\"currentTab\"}")
         }
         c.started(0, target, loader)
@@ -489,7 +498,9 @@ priv fn page_wishes(mut c: Cdp, mut p: web.Page) {
             c.frames[i].go = .None
             if i == 0 && c.nav is .Some(active) && active.cmd != 0 { continue }
             let repeat = url == c.frames[i].url
+            c.requested = "scriptInitiated"
             let _ = try navigate(mut c, mut p, i.to_u32(), url, source.url, 0, 0, repeat, source.policy)
+            c.requested = ""
         }
     }
 }
