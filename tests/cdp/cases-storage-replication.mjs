@@ -33,7 +33,7 @@ t('BroadcastChannel reaches the other tabs of its context and origin only', asyn
 
 t('localStorage retains a peer write while another tab is blocked in script', async ({ page, context, eq }) => {
   let entered, release;
-  const waiting = new Promise(resolve => { entered = resolve; });
+  let waiting = new Promise(resolve => { entered = resolve; });
   const site = createServer((req, res) => {
     if (req.url === '/gate') { release = () => { if (!res.writableEnded) res.end('go'); }; entered(); return; }
     res.setHeader('content-type', 'text/html');
@@ -85,6 +85,69 @@ t('localStorage retains a peer write while another tab is blocked in script', as
     await beforeClear.waitForFunction(() => localStorage.length === 0);
     const fresh = await context.newPage(); await fresh.goto(origin);
     eq(await fresh.evaluate(() => localStorage.length), 0);
+
+    // The peer insert is ordered before the clear at the front, but the
+    // blocked page won't receive it until after its own clear and write.
+    await page.evaluate(() => { localStorage.seed = 'present'; });
+    await peer.waitForFunction(() => localStorage.seed === 'present');
+    waiting = new Promise(resolve => { entered = resolve; });
+    const clearing = page.evaluate(() => {
+      const request = new XMLHttpRequest();
+      request.open('GET', '/gate', false); request.send();
+      localStorage.clear();
+      localStorage.mine = '1';
+    });
+    await waiting;
+    await peer.evaluate(() => { localStorage.peer = 'old'; });
+    release(); await clearing;
+    await peer.waitForFunction(() => localStorage.mine === '1');
+    for (const p of [page, peer]) {
+      eq(await p.evaluate(() => Object.entries(localStorage)), [['mine', '1']]);
+    }
+  } finally {
+    release?.();
+    site.closeAllConnections();
+    await new Promise(resolve => site.close(resolve));
+  }
+});
+
+t('a queued peer cookie snapshot cannot erase a newer local cookie', async ({ page, context, eq }) => {
+  let entered, release;
+  const waiting = new Promise(resolve => { entered = resolve; });
+  const site = createServer((req, res) => {
+    if (req.url === '/gate') { release = () => res.end('go'); entered(); return; }
+    res.setHeader('content-type', 'text/html');
+    res.end('<title>cookies</title>');
+  });
+  await new Promise(resolve => site.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${site.address().port}`;
+  try {
+    const peer = await context.newPage();
+    await page.goto(origin); await peer.goto(origin);
+    const writing = page.evaluate(async () => {
+      window.transitions = [];
+      cookieStore.addEventListener('change', e => {
+        for (const c of e.changed) if (c.name === 'temp') transitions.push('+' + c.name);
+        for (const c of e.deleted) transitions.push('-' + c.name);
+      });
+      const request = new XMLHttpRequest();
+      request.open('GET', '/gate', false); request.send();
+      document.cookie = 'mine=1';
+      await new Promise(done => setTimeout(done, 0));
+      return document.cookie.includes('mine=1');
+    });
+    await waiting;
+    // Separate tasks force separate snapshots while the writer is blocked.
+    await peer.evaluate(() => { document.cookie = 'temp=1'; });
+    await peer.evaluate(() => { document.cookie = 'temp=; Max-Age=0'; });
+    await peer.evaluate(() => { document.cookie = 'peer=2'; });
+    release(); release = null;
+    eq(await writing, true);
+    for (const p of [page, peer]) {
+      await p.waitForFunction(() => document.cookie.includes('mine=1') && document.cookie.includes('peer=2'));
+    }
+    await page.waitForFunction(() => transitions.length >= 2, null, { timeout: 2000 });
+    eq(await page.evaluate(() => transitions), ['+temp', '-temp']);
   } finally {
     release?.();
     site.closeAllConnections();
