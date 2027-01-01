@@ -162,7 +162,7 @@ priv fn build(tree: layout.Tree, doc: dom.Document, st: css.Styles) -> Scene {
     stack_items(tree, doc, st, mut sc)
     index_inline_items(tree, mut sc)
     plan_depth(mut sc,tree,st)
-    measure_ink(tree, st, mut sc)
+    measure_ink(tree, doc, st, mut sc)
     sc
 }
 
@@ -338,7 +338,7 @@ priv fn text_ink(ts: css.TextStyle, r: base.Rect) -> base.Rect {
     out
 }
 
-priv fn measure_ink(tree: layout.Tree, st: css.Styles, mut sc: Scene) {
+priv fn measure_ink(tree: layout.Tree, doc: dom.Document, st: css.Styles, mut sc: Scene) {
     let i = sc.order.len()
     while i > 0 {
         i -= 1
@@ -372,6 +372,13 @@ priv fn measure_ink(tree: layout.Tree, st: css.Styles, mut sc: Scene) {
         let anonymous = tree.boxes[b].node.is_none() && tree.boxes[b].pseudo is .None
         if boxed && !anonymous && !part && b != 0 && (b != sc.viewport_overflow || s.contain & 4 != 0) { inner = clip_axes(s, inner, r) }
         if tree.boxes[b].kind is .Marker | .Replaced { inner = inner.union(grow(r, st.texts[s.text].size)) }
+        let node = tree.boxes[b].node
+        if tree.boxes[b].kind is .Replaced && (s.overflow_x is .Visible || s.overflow_y is .Visible) &&
+            node.is_some() && node.ix < doc.nodes.len() && doc.nodes[node.ix].ns is .Svg && doc.nodes[node.ix].name == base.atom.SVG {
+            let e = tree.boxes[b]
+            let area = rect(r.x+e.border.l+e.padding.l,r.y+e.border.t+e.padding.t,r.w-e.border.l-e.border.r-e.padding.l-e.padding.r,r.h-e.border.t-e.border.b-e.padding.t-e.padding.b)
+            inner = inner.union(svg_ink(doc,st,node,area,tree.page))
+        }
         let own = if boxed { own_ink(s, r) } else { EMPTY }
         sc.ink[b] = sc.ink[b].union(own).union(inner)
     }
