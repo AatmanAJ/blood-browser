@@ -196,6 +196,63 @@ if (process.argv.includes('--js')) {
   check('js: timer before networkidle', (await run('markdown', `${base}/js`, '--wait-until', 'networkidle')).out.toString().includes('from a timer'));
   const v = await run('eval', `${base}/js`, '--script', 'document.title + document.querySelectorAll("li").length');
   check('js: eval', v.out.toString().trim() === '"After3"', v.out + v.err);
+  const display = await run('eval', '--html',
+    '<select><button><selectedcontent></selectedcontent></button><option>A<option>B</select>', '--script', `
+    const s = document.querySelector('select');
+    s.value = 'B';
+    const copy = s.cloneNode(true);
+    const live = [s.value, s.querySelector('selectedcontent').textContent];
+    s.value = 'A';
+    s.options[0].textContent = 'Updated';
+    const edited = s.cloneNode(true);
+    [live, edited.value, edited.querySelector('selectedcontent').textContent,
+     copy.value, copy.querySelector('selectedcontent').textContent]
+  `);
+  check('js: cloned selectedcontent reflects the default, not the live choice',
+    display.out.toString().trim() === '[["B","B"],"Updated","Updated","A","A"]', display.out + display.err);
+  const labels = await run('eval', '--html',
+    '<select><button><selectedcontent></selectedcontent></button><option><x-label>A</x-label><option>B</select>', '--script', `
+    const s = document.querySelector('select'), made = [];
+    customElements.define('x-label', class extends HTMLElement {
+      constructor() { super(); made.push(this); }
+    });
+    function checkClone() {
+      made.length = 0;
+      const copy = s.cloneNode(true), display = copy.querySelector('selectedcontent').firstChild;
+      return [display.textContent, made.includes(display), made.length];
+    }
+    const current = checkClone();
+    s.value = 'B';
+    const changed = checkClone();
+    const other = document.implementation.createHTMLDocument('');
+    const label = other.importNode(s, true).querySelector('selectedcontent').firstChild;
+    [current, changed, label.ownerDocument === other, label.firstChild.ownerDocument === other]
+  `);
+  check('js: cloned displays upgrade the returned labels and respect the import document',
+    labels.out.toString().trim() === '[["A",true,2],["A",true,2],true,true]', labels.out + labels.err);
+  const defaults = await run('eval', '--html', '<form><select><option>A<option>B</select></form>', '--script', `
+    const s = document.querySelector('select');
+    s.value = 'B';
+    const copy = s.cloneNode(true);
+    const original = s.value;
+    s.selectedIndex = -1;
+    const fallback = s.cloneNode(true).value;
+    const b = s.options[1];
+    b.defaultSelected = true;
+    s.value = 'A';
+    b.setAttribute('selected', 'selected');
+    const beforeReset = s.value;
+    const option = b.cloneNode(true);
+    s.form.reset();
+    const reset = s.value;
+    s.options[0].defaultSelected = true;
+    const both = s.cloneNode(true);
+    [copy.value, original, fallback, option.selected, beforeReset, reset,
+      copy.querySelector('option:checked') === copy.options[0],
+      both.querySelectorAll('option:checked').length, both.value]
+  `);
+  check('js: cloned selects and options use defaults, not live selection',
+    defaults.out.toString().trim() === '["A","B","A",true,"A","B",true,1,"B"]', defaults.out + defaults.err);
   const leaf = await run('eval', `${base}/js`, '--script', `let add=(a,b)=>a+b, sub=(a,b)=>a-b; [add(2,3),sub(2,3),add(2147483647,1),sub(-2147483648,1),add(1.5,2),add('x',2),[1,2147483647,1.5,'x'].map(x=>x+1).join(','),[-2147483648,1].map(x=>x-1).join(',')].join('|')`);
   check('js: numeric leaf add/sub, overflow, doubles and fallback', leaf.out.toString().trim() === '"5|-1|2147483648|-2147483649|3.5|x2|2,2147483648,2.5,x1|-2147483649,0"', leaf.out + leaf.err);
   const long = '<p id=p></p><script>for(let i=0;i<200;i++)alert("x");p.innerHTML="<span>1</span> ".repeat(100000);p.offsetHeight</script>';
