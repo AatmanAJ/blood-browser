@@ -553,6 +553,8 @@ pub fn Page.screenshot_clip(mut p:Page,o:ShotOptions) -> base.Rect fails { LoadE
     }
     wake_sections(mut p.host)
     p.host.layout_for("output")
+    // Scroll using the same animation sample as the clip and paint.
+    if target is .Some(n) { scroll_for_shot(mut p.host, n) }
     // Painting would lay a spliced tree out again, by then with the animations running.
     tree_in_order(mut p.host)
     let vw = p.host.view.size.w
