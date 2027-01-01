@@ -77,7 +77,8 @@ priv fn open_top(mut h: Host, opener: bool, name: str, size: base.Size, alone: b
     if h.view.boxed && !h.view.free_popups {
         popup_sandbox(mut v, PopupSandbox { boxed: true, scripts: h.view.sandbox_scripts,
             no_top: h.view.no_top, no_top_active: h.view.no_top_active, opaque: h.view.opaque_origin,
-            no_popups: h.view.no_popups, no_forms: h.view.no_forms, no_modals: h.view.no_modals })
+            no_popups: h.view.no_popups, no_forms: h.view.no_forms, no_modals: h.view.no_modals,
+            no_downloads: h.view.no_downloads })
     }
     let base_url = if h.doc.base_url.is_empty() { h.doc.url.clone() } else { h.doc.base_url.clone() }
     let ix = h.add_document(move v)

@@ -66,6 +66,8 @@ All notable changes to Blood Browser are documented in this file.
 
 ### Fixed
 
+- A file sent to an iframe, by its `src`, a form or a blob URL, is now a download that
+  DevTools clients hear of, instead of being dropped.
 - A `::before` that appears or goes in front of a first letter no longer leaves
   the old letter behind, and every upright word of vertical text gets its line
   height, not only the first.
