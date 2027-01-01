@@ -44,6 +44,8 @@ All notable changes to Blood Browser are documented in this file.
   hidden samples are not shaded, so more of a scene fits the unchanged draw limits.
 - Made WebGL draws of small triangles faster on machines with four or more cores: they no longer
   move to a worker thread that has nothing to split.
+- Made indexed WebGL draws faster: a vertex shared by several triangles is usually
+  shaded once instead of once per triangle.
 
 ### Added
 
