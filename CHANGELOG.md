@@ -6,6 +6,15 @@ All notable changes to Blood Browser are documented in this file.
 
 ### Changed
 
+- Made ordinary JavaScript run with about a quarter fewer instructions on a React
+  application: the interpreter executes frequent instructions in a loop of their own.
+- Made scripts called by built-ins and browser functions start with less work:
+  callbacks of `forEach`, `sort` and `replace`, event listeners and accessors.
+- Made `slice`, `concat` and spreading of short arrays cheaper, and reading `id`
+  and `className` of elements.
+- Made garbage collection cheaper on pages with many weak maps or DOM wrappers.
+- Functions of another window or realm make objects of their own realm also when
+  that realm's first call comes from outside.
 - Made the first layout of a page run once, by loading the fonts its text uses
   before solving it, and made a continued layout pass over blocks that did not
   change. A small change to a large page costs up to eight times less.
