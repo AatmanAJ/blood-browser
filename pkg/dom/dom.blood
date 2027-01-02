@@ -252,6 +252,8 @@ priv fn add(mut d: Document, move n: Node) -> base.NodeId {
 
 /// From here on `n` is one of `form_parts`, in the tree or not.
 pub fn Document.add_form_part(mut d: Document, n: base.NodeId) {
+    // A reused slot (or custom element upgrade) does not grow the arena.
+    if d.form_nodes == d.nodes.len() { d.form_nodes = 0 }
     d.nodes[n.ix].form |= FORM_PART
     if d.form_end == 0 || n.ix < d.form_first { d.form_first = n.ix }
     d.form_end = std.num.max(d.form_end, n.ix + 1)

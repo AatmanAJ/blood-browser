@@ -116,6 +116,49 @@ def run(sock):
           return true;
         })()
     """)
+    # Deep serialization can continue past DOM.getDocument's depth cap.
+    # Detach the leaf from its published ancestors and drop its remote object.
+    remote = call("Runtime.evaluate", expression="""
+        (() => {
+          const branch = document.createElement("section");
+          let end = branch;
+          for (let i = 0; i < 132; i++) end = end.appendChild(document.createElement("div"));
+          end.id = "deep-leaf";
+          document.body.append(branch);
+          return branch;
+        })()
+    """, serializationOptions={"serialization": "deep",
+                               "additionalParameters": {"maxNodeDepth": 132}})["result"]
+    leaf = remote["deepSerializedValue"]["value"]
+    for _ in range(132):
+        leaf = leaf["children"][0]["value"]
+    deep_id = leaf["backendNodeId"]
+    if "objectId" in remote:
+        call("Runtime.releaseObject", objectId=remote["objectId"])
+    assert evaluate("document.getElementById('deep-leaf').remove();true")
+
+    # The relationship names an element omitted from the AX tree itself.
+    assert evaluate("""
+        document.body.insertAdjacentHTML("beforeend",
+          '<button aria-controls="excluded">Open</button><div aria-hidden="true" id="excluded">hidden</div>');
+        true
+    """)
+    ax = call("Accessibility.getFullAXTree")["nodes"]
+    related = [rel for item in ax for prop in item.get("properties", [])
+               if prop["name"] == "controls" for rel in prop["value"]["relatedNodes"]
+               if rel.get("idref") == "excluded"]
+    assert len(related) == 1, related
+    hidden_id = related[0]["backendDOMNodeId"]
+    assert all(item.get("backendDOMNodeId") != hidden_id for item in ax)
+    assert evaluate("document.getElementById('excluded').remove();document.body.offsetWidth;true")
+    assert evaluate("""
+        (() => {
+          const f = document.body.appendChild(document.createElement('iframe'));
+          const active = !!f.contentWindow;
+          f.remove();
+          return active;
+        })()
+    """)
     search = call("DOM.performSearch", query="#inspect")["searchId"]
     doc = call("DOM.getDocument", depth=1)["root"]["nodeId"]
     old = call("DOM.querySelector", nodeId=doc, selector="#inspect")["nodeId"]
@@ -128,6 +171,9 @@ def run(sock):
         assert evaluate("for(let k=0;k<20;k++)main.innerHTML=row;main.childElementCount") == 100
     assert evaluate("for(let k=0;k<300000;k++)document.createElement('div'); true")
     call("Runtime.collectGarbage")
+    assert call("DOM.getOuterHTML", backendNodeId=deep_id)["outerHTML"] == '<div id="deep-leaf"></div>'
+    assert call("DOM.getOuterHTML", backendNodeId=hidden_id)["outerHTML"] == (
+        '<div aria-hidden="true" id="excluded">hidden</div>')
     assert call("DOM.getOuterHTML", backendNodeId=old)["outerHTML"] == '<aside id="inspect">old</aside>'
     assert call("DOM.getSearchResults", searchId=search, fromIndex=0, toIndex=1)["nodeIds"] == [old]
     assert evaluate("finish();pending.dispatchEvent(new Event('check'));true")

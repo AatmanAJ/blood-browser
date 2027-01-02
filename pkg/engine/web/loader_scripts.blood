@@ -250,22 +250,34 @@ priv fn script_tasks(mut p: Page) -> bool needs { jsjit.RunGenerated } {
             let _ = dispatch(mut p, .HtmlResources)
             changed = true
         }
-        let media_events = std.mem.take(mut p.host.view.scripts.media_events)
+        // A callback can collect between deliveries. Keep this batch visible
+        // to the tracer, leaving newly appended events for the next turn.
+        let media = p.host.view.scripts.media_events.len()
         let opened = p.host.view.scripts.opens
-        for (ix, generation, n, kind) in media_events {
+        for j in 0..media {
             if p.host.view.scripts.opens != opened { break }
+            let (ix, generation, n, kind) = p.host.view.scripts.media_events[j].clone()
             // A durationchange handler can start a different load before loadedmetadata.
             if ix >= p.host.html_api.media.len() || p.host.html_api.media[ix].generation != generation { continue }
             fire(mut p, kind, n)
             changed = true
         }
-        let finished = std.mem.take(mut p.host.view.scripts.resources)
+        if media > 0 && p.host.view.scripts.opens == opened {
+            let queue = std.mem.take(mut p.host.view.scripts.media_events)
+            for j in media..queue.len() { p.host.view.scripts.media_events.push(queue[j].clone()) }
+        }
+        let finished = p.host.view.scripts.resources.len()
         let before = p.host.view.scripts.opens
-        for r in finished {
+        for j in 0..finished {
             // A listener opened the document again: the others are for nodes that are gone.
             if p.host.view.scripts.opens != before { break }
+            let r = p.host.view.scripts.resources[j]
             fire(mut p, if r.1 { "load" } else { "error" }, r.0)
             changed = true
+        }
+        if finished > 0 && p.host.view.scripts.opens == before {
+            let queue = std.mem.take(mut p.host.view.scripts.resources)
+            for j in finished..queue.len() { p.host.view.scripts.resources.push(queue[j]) }
         }
         while p.host.view.scripts.blocking != NO_SLOT && !blocked(p.host) {
             let ix = p.host.view.scripts.blocking

@@ -1,23 +1,6 @@
 /// The `DOM` domain: nodes by number, their boxes, and files for inputs.
 namespace app
 
-/// A protocol ID can outlive its remote object, including in another
-/// session's search results. Keep every published slot for this document.
-/// Bound recursion like node_json, including its shallow only-text child.
-priv fn publish_nodes(mut d: dom.Document, n: base.NodeId, depth: i64) {
-    d.publish(n)
-    let next = if depth < 0 || depth > 128 { 127 } else { depth - 1 }
-    let k = d.at(n).first
-    while k.is_some() {
-        if depth != 0 || (d.at(n).kids == 1 && d.at(k).kind is .Text) {
-            publish_nodes(mut d, k, if depth == 0 { 0 } else { next })
-        }
-        k = d.at(k).next
-    }
-    let shadow = d.at(n).shadow
-    if shadow.is_some() { publish_nodes(mut d, shadow, if depth == 0 { 0 } else { next }) }
-}
-
 /// A node's number for clients: its document and its place there.
 priv fn node_number(doc: u32, n: base.NodeId) -> u64 { doc.to_u64() * 0x1000_0000 + n.ix.to_u64() + 1 }
 
@@ -87,7 +70,8 @@ priv fn remember_children(mut s: PageSess, h: web.Host, n: base.NodeId, depth: i
 }
 
 /// A `DOM.Node` of the document the host is in, with children down to `depth`, -1 for all.
-priv fn node_json(c: Cdp, h: web.Host, n: base.NodeId, depth: i64, whitespace: bool) -> str {
+priv fn node_json(c: Cdp, mut h: web.Host, n: base.NodeId, depth: i64, whitespace: bool) -> str {
+    h.doc.publish(n)
     let x: view dom.Node = h.doc.at(n)
     let number = node_number(h.at, n)
     let kind: u32 = match x.kind { .Element => 1, .Text => 3, .CData => 4, .ProcessingInstruction => 7, .Comment => 8, .Document => 9, .Doctype => 10, .Fragment => 11, .Attribute => 2 }
@@ -103,24 +87,26 @@ priv fn node_json(c: Cdp, h: web.Host, n: base.NodeId, depth: i64, whitespace: b
     // editing the text needs its ID, not just the parent's child count.
     let next_depth: i64 = if depth < 0 || depth > 128 { 127 } else if depth > 0 { depth - 1 } else { 0 }
     let count: u64 = 0
+    let only = x.kids == 1
     let k = x.first
     while k.is_some() {
         if tree_child(h, k, whitespace) {
             count += 1
-            if depth != 0 || (x.kids == 1 && h.doc.at(k).kind is .Text) {
-                kids.push(node_json(c, h, k, next_depth, whitespace))
+            if depth != 0 || (only && h.doc.at(k).kind is .Text) {
+                kids.push(node_json(c, mut h, k, next_depth, whitespace))
             }
         }
         k = h.doc.at(k).next
     }
+    let entry: view dom.Node = h.doc.at(n)
     let t = "{\"nodeId\":$number,\"backendNodeId\":$number,\"nodeType\":$kind,\"nodeName\":${q(name)},\"localName\":${q(local)},\"nodeValue\":${q(value)}"
-    if x.kind is .Element | .Document | .Fragment { t.push(",\"childNodeCount\":$count") }
+    if entry.kind is .Element | .Document | .Fragment { t.push(",\"childNodeCount\":$count") }
     if kids.len() > 0 { t.push(",\"children\":[${std.text.join(kids, ",")}]") }
-    if x.kind is .Element {
+    if entry.kind is .Element {
         let at: Vec<str> = []
-        for a in x.attrs { at.push(q(h.doc.atoms.text(a.name))); at.push(q(a.value)) }
+        for a in entry.attrs { at.push(q(h.doc.atoms.text(a.name))); at.push(q(a.value)) }
         t.push(",\"attributes\":[${std.text.join(at, ",")}]")
-        if x.ns is .Svg { t.push(",\"isSVG\":true") }
+        if entry.ns is .Svg { t.push(",\"isSVG\":true") }
         if h.view.frames.lookup(n.ix) is .Some(d) {
             let f = c.frame_of_doc(d)
             if f != 0 && d < h.documents() {
@@ -130,10 +116,11 @@ priv fn node_json(c: Cdp, h: web.Host, n: base.NodeId, depth: i64, whitespace: b
                 t.push(",\"frameId\":\"${c.frames[f].id}\",\"contentDocument\":{\"nodeId\":$root,\"backendNodeId\":$root,\"nodeType\":9,\"nodeName\":\"#document\",\"localName\":\"\",\"nodeValue\":\"\",\"documentURL\":${q(c.frames[f].url)}}")
             }
         }
-        if x.parent == h.doc.root && x.name == base.atom.HTML { t.push(",\"frameId\":\"${frame_id_of(c, h, h.at)}\"") }
-        if x.shadow.is_some() && depth != 0 { t.push(",\"shadowRoots\":[${node_json(c, h, x.shadow, next_depth, whitespace)}]") }
+        if entry.parent == h.doc.root && entry.name == base.atom.HTML { t.push(",\"frameId\":\"${frame_id_of(c, h, h.at)}\"") }
+        let shadow = entry.shadow
+        if shadow.is_some() && depth != 0 { t.push(",\"shadowRoots\":[${node_json(c, mut h, shadow, next_depth, whitespace)}]") }
     }
-    if x.kind is .Document {
+    if h.doc.at(n).kind is .Document {
         t.push(",\"documentURL\":${q(h.doc.url)},\"baseURL\":${q(if h.doc.base_url == "" { h.doc.url } else { h.doc.base_url })},\"xmlVersion\":\"\",\"compatibilityMode\":\"${if h.doc.quirks is .Yes { "QuirksMode" } else { "NoQuirksMode" }}\"")
         if h.view.parent != web.NO_SLOT { t.push(",\"frameId\":\"${frame_id_of(c, h, h.at)}\"") }
     }
@@ -173,7 +160,7 @@ priv fn reveal(mut c: Cdp, mut h: web.Host, session: u32, matches: [base.NodeId]
             // XPath and remote handles can explicitly name a filtered text
             // node. Publish it separately, not as a child of the visible tree.
             if !tree_child(h, n, c.sess[i].dom_whitespace) {
-                let text = node_json(c, h, n, 0, true)
+                let text = node_json(c, mut h, n, 0, true)
                 c.emit_to(session, "DOM.setChildNodes", "{\"parentId\":0,\"nodes\":[$text]}")
                 continue
             }
@@ -202,13 +189,13 @@ priv fn reveal(mut c: Cdp, mut h: web.Host, session: u32, matches: [base.NodeId]
 }
 
 priv fn send_children(mut c: Cdp, mut h: web.Host, session: u32, up: base.NodeId, depth: i64) {
-    publish_nodes(mut h.doc, up, depth)
+    h.doc.publish(up)
     let nodes: Vec<str> = []
     for s in mut c.sess { if s.ix == session { remember_children(mut s, h, up, depth) } }
     let whitespace = include_whitespace(c, session)
     let k = h.doc.at(up).first
     while k.is_some() {
-        if tree_child(h, k, whitespace) { nodes.push(node_json(c, h, k, depth - 1, whitespace)) }
+        if tree_child(h, k, whitespace) { nodes.push(node_json(c, mut h, k, depth - 1, whitespace)) }
         k = h.doc.at(k).next
     }
     let data = "{\"parentId\":${node_number(h.at, up)},\"nodes\":[${std.text.join(nodes, ",")}]}"
@@ -328,7 +315,7 @@ priv fn edit_attributes(mut c: Cdp, mut rt: js.Runtime, a: NodeAt, method: str, 
 
 /// A text edit can change membership in one inspector's tree while
 /// remaining a plain character-data change for another.
-priv fn text_edited(mut c: Cdp, h: web.Host, n: base.NodeId, was_visible: bool) {
+priv fn text_edited(mut c: Cdp, mut h: web.Host, n: base.NodeId, was_visible: bool) {
     let visible = tree_child(h, n, false)
     let id = node_number(h.at, n)
     let parent = h.doc.at(n).parent
@@ -355,8 +342,9 @@ priv fn text_edited(mut c: Cdp, h: web.Host, n: base.NodeId, was_visible: bool) 
             } else if visible {
                 let prev = h.doc.at(n).prev
                 while prev.is_some() && !tree_child(h, prev, false) { prev = h.doc.at(prev).prev }
+                if prev.is_some() { h.doc.publish(prev) }
                 let before = if prev.is_some() { node_number(h.at, prev) } else { 0 }
-                let node = node_json(c, h, n, 0, false)
+                let node = node_json(c, mut h, n, 0, false)
                 c.emit_to(session, "DOM.childNodeInserted", "{\"parentNodeId\":$up,\"previousNodeId\":$before,\"node\":$node}")
             } else {
                 c.emit_to(session, "DOM.childNodeRemoved", "{\"parentNodeId\":$up,\"nodeId\":$id}")
@@ -396,8 +384,7 @@ priv fn dom_command(mut c: Cdp, mut p: web.Page, session: u32, method: str, v: s
         "DOM.describeNode" => {
             let a = node_param(c, mut p, v)?
             p.host.enter(a.doc)
-            publish_nodes(mut p.host.doc, a.node, j_num(v, "depth", 0.0).to_i64())
-            let t = node_json(c, p.host, a.node, j_num(v, "depth", 0.0).to_i64(), include_whitespace(c, session))
+            let t = node_json(c, mut p.host, a.node, j_num(v, "depth", 0.0).to_i64(), include_whitespace(c, session))
             return .Some("{\"node\":$t}")
         }
         "DOM.getDocument" => {
@@ -413,8 +400,7 @@ priv fn dom_command(mut c: Cdp, mut p: web.Page, session: u32, method: str, v: s
                 }
             }
             let root = p.host.doc.root
-            publish_nodes(mut p.host.doc, root, depth)
-            let t = node_json(c, p.host, p.host.doc.root, depth, include_whitespace(c, session))
+            let t = node_json(c, mut p.host, root, depth, include_whitespace(c, session))
             return .Some("{\"root\":$t}")
         }
         "DOM.getFlattenedDocument" => {
@@ -429,8 +415,7 @@ priv fn dom_command(mut c: Cdp, mut p: web.Page, session: u32, method: str, v: s
             for i in 0..p.host.doc.nodes.len() {
                 let n = base.NodeId { ix: i.to_u32() }
                 if in_document(p.host.doc, n) && tree_child(p.host, n, whitespace) {
-                    p.host.doc.publish(n)
-                    all.push(node_json(c, p.host, n, 0, whitespace))
+                    all.push(node_json(c, mut p.host, n, 0, whitespace))
                 }
             }
             return .Some("{\"nodes\":[${std.text.join(all, ",")}]}")
@@ -469,7 +454,7 @@ priv fn dom_command(mut c: Cdp, mut p: web.Page, session: u32, method: str, v: s
             web.CharacterData_set_data(mut p.runtimes[h.ix], a.node, value)
             p.close_heap(h)
             p.host.enter(a.doc)
-            text_edited(mut c, p.host, a.node, visible)
+            text_edited(mut c, mut p.host, a.node, visible)
         }
         "DOM.setAttributeValue" | "DOM.setAttributesAsText" | "DOM.removeAttribute" => {
             let a = node_param(c, mut p, v)?
@@ -505,7 +490,12 @@ priv fn dom_command(mut c: Cdp, mut p: web.Page, session: u32, method: str, v: s
             let f = c.frame_of(j_str(v, "frameId")) ?? fail cdp_fail("Frame with the given id was not found.")
             if f == 0 { fail cdp_fail("Frame with the given id does not belong to the target.") }
             let up = c.frames[c.frames[f].parent].doc
-            let n = node_number(up, c.frames[f].owner)
+            let owner = c.frames[f].owner
+            p.host.enter(up)
+            if !p.host.doc.occupied(owner) { p.host.enter(p.top); fail cdp_fail("Missing frame owner") }
+            p.host.doc.publish(owner)
+            p.host.enter(p.top)
+            let n = node_number(up, owner)
             return .Some("{\"backendNodeId\":$n,\"nodeId\":$n}")
         }
         "DOM.getContentQuads" => {

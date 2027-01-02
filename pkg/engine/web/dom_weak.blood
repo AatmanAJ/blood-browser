@@ -13,7 +13,15 @@ namespace web
 /// `known` holds the root of every node asked about and of those above it, `NO_SLOT` for the others: climbing from
 /// each node of a deep tree again took a second for 20,000 levels. `live` says of each root whether its tree lives.
 /// `left` has the wrappers that weren't reached yet, as world and node, once all were looked at.
-pub struct Alive { live: Vec<bool> = [], known: Vec<u32> = [], left: Vec<(u32, u32)> = [], begun: bool = false }
+pub struct Alive {
+    live: Vec<bool> = []
+    known: Vec<u32> = []
+    left: Vec<(u32, u32)> = []
+    begun: bool = false
+    // Cross-tree field references become strong when the owner tree lives.
+    links: Map<u32, Vec<base.NodeId>> = Map.new()
+    follow: Vec<u32> = []
+}
 
 /// The root of a node's tree, out of shadow trees and templates into their hosts'.
 @inline
@@ -50,7 +58,10 @@ pub fn Alive.pin(mut a: Alive, d: dom.Document, n: base.NodeId) {
 }
 priv fn Alive.hold(mut a: Alive, d: dom.Document, root: u32) {
     if a.live.is_empty() { a.live = Vec.filled(d.nodes.len(), false) }
-    if root < a.live.len() { a.live[root] = true }
+    if root < a.live.len() && !a.live[root] {
+        a.live[root] = true
+        if !a.links.is_empty() && a.links.contains(root) { a.follow.push(root) }
+    }
 }
 pub fn Alive.lives(mut a: Alive, d: dom.Document, n: base.NodeId) -> bool {
     let r = a.root(d, n)
@@ -75,7 +86,6 @@ priv fn pin_held(mut a: Alive, rt: js.Runtime) {
     for r in h.view.scripts.resources { a.pin(d, r.0) }
     for x in h.view.undecided { a.pin(d, x.0) }
     for s in h.view.scripts.items { a.pin(d, s.node) }
-    h.html_api.media_ix.for_each { key, _ => if (key >> 32).to_u32() == h.at { a.pin(d, base.NodeId { ix: key.to_u32() }) } }
     for w in h.html_api.decodes { if w.doc == h.at { a.pin(d, w.owner) } }
     // So do reactions and records on their way.
     for n in h.dom.custom.queue { a.pin(d, n) }
@@ -159,6 +169,9 @@ pub fn mark_trees(mut rt: js.Runtime, mut a: Alive) -> bool {
 /// Mark what `left` has of trees that live and take it out.
 priv fn Alive.revive(mut a: Alive, mut rt: js.Runtime) -> bool {
     let new = false
+    while (try a.follow.pop()).ok() is .Some(root) {
+        if a.links.remove(root) is .Some(nodes) { for n in nodes { a.pin(rt.host.doc, n) } }
+    }
     let left = std.mem.take(mut a.left)
     for x in left {
         let o = table(rt, x.0.to_u64())[x.1]
@@ -277,10 +290,18 @@ priv fn pin_input(mut a: Alive, h: Host) {
     for n in api.screen.full { a.pin(d, n) }
     for x in api.screen.asked { a.pin(d, x.node) }
     api.fields.for_each { key, ix => if (key >> 32).to_u32() == h.at {
-        a.pin(d, base.NodeId { ix: key.to_u32() })
         let f: view FieldState = api.data[ix]
-        a.pin(d, f.restore_focus); a.pin(d, f.pop_target); a.pin(d, f.command_target)
+        // A queued toggle has an independent lifetime until dispatch.
         a.pin(d, f.toggle.node); a.pin(d, f.toggle.source)
+        if f.restore_focus.is_some() || f.pop_target.is_some() || f.command_target.is_some() {
+            let root = a.root(d, base.NodeId { ix: key.to_u32() })
+            let edges = a.links.remove(root) ?? []
+            if edges.is_empty() && a.live[root] { a.follow.push(root) }
+            if f.restore_focus.is_some() { edges.push(f.restore_focus) }
+            if f.pop_target.is_some() { edges.push(f.pop_target) }
+            if f.command_target.is_some() { edges.push(f.command_target) }
+            a.links.insert(root, move edges)
+        }
     } }
     api.refs.for_each { k, list => { a.pin(d, base.NodeId { ix: (k >> 32).to_u32() }); for n in list { a.pin(d, n) } } }
     api.ref_arrays.for_each { k, list => { a.pin(d, base.NodeId { ix: (k >> 32).to_u32() }); for n in list.0 { a.pin(d, n) } } }
@@ -310,7 +331,16 @@ priv fn pin_loader(mut a: Alive, h: Host) {
     for k in h.canvases.placeholders.keys_view() { a.pin(d, base.NodeId { ix: k.to_u32() }) }
     for k in h.canvases.pictures.keys_view() { a.pin(d, base.NodeId { ix: k.to_u32() }) }
     for k in h.html_api.trusted_scripts.keys_view() { a.pin(d, base.NodeId { ix: k }) }
-    for x in h.html_api.media { a.pin(d, x.node); a.pin(d, x.candidate) }
+    h.html_api.media_ix.for_each { key, ix => if (key >> 32).to_u32() == h.at {
+        let x: view HtmlMedia = h.html_api.media[ix]
+        a.pin(d, x.node); a.pin(d, x.candidate)
+        for candidate in x.candidates { a.pin(d, candidate.0) }
+    } }
+    // Retired views can still be reached through their WindowProxy.
+    for doc in 1..h.documents() {
+        let peer: view View = frame_view(h, doc)
+        if !peer.gone && peer.parent == h.at { a.pin(d, peer.owner) }
+    }
     let s: view Scripts = v.scripts
     a.pin(d, s.due); a.pin(d, s.current)
     for n in s.drawings { a.pin(d, n) }
@@ -324,14 +354,38 @@ priv fn pin_loader(mut a: Alive, h: Host) {
     }
 }
 
-/// Streaming parser cursors and borrowed frame heaps can hold raw IDs
-/// outside this heap. Wait for a full trace with no such users suspended.
+/// peer_export roots every exported wrapper in its owning heap. Only
+/// a suspended crossing can hold additional bare IDs in native locals.
+/// The document count includes retired and even hollowed frame slots.
 priv fn can_sweep(h: Host) -> bool {
-    h.documents() == 1 && h.view.parser.is_empty() && h.view.written.is_empty() &&
+    h.html_api.bridge.depth == 0 && h.view.parser.is_empty() && h.view.written.is_empty() &&
         h.view.scripts.parser_edits.is_empty() && h.events.depth == 0 && !h.observe
 }
 
 pub fn dom_pressure(h: Host) -> bool { h.doc.sweep_due() && can_sweep(h) }
+
+/// The field map is page-wide. Release roots only in the owning heap
+/// and update indices for all documents when compacting its dense vector.
+priv fn sweep_fields(mut rt: js.Runtime, keep: [bool]) {
+    let doc = rt.host.at
+    let dead: Vec<u64> = []
+    for key in rt.host.html_api.fields.keys_view() {
+        if (key >> 32).to_u32() == doc && !keep[key.to_u32()] { dead.push(key) }
+    }
+    if dead.is_empty() { return }
+    for key in dead {
+        let ix = rt.host.html_api.fields.remove(key) ?? continue
+        if rt.host.html_api.data[ix].files is .Some(r) { rt.unroot(r) }
+        if rt.host.html_api.data[ix].form_value is .Some(r) { rt.unroot(r) }
+    }
+    let old = std.mem.take(mut rt.host.html_api.data)
+    for key in rt.host.html_api.fields.keys() {
+        let ix = rt.host.html_api.fields.lookup(key) ?? continue
+        let next = rt.host.html_api.data.len().to_u32()
+        rt.host.html_api.data.push(std.mem.replace(mut old[ix], FieldState {}))
+        rt.host.html_api.fields.insert(key, next)
+    }
+}
 
 pub fn sweep_trees(mut rt: js.Runtime, mut a: Alive) {
     if !a.begun || !can_sweep(rt.host) { return }
@@ -339,6 +393,7 @@ pub fn sweep_trees(mut rt: js.Runtime, mut a: Alive) {
     for i in 0..rt.host.doc.nodes.len() {
         keep.push(a.lives(rt.host.doc, base.NodeId { ix: i.to_u32() }))
     }
+    sweep_fields(mut rt, keep)
     // Attached Attr objects climb to their owner, just like shadow roots.
     // Detached attributes have their own wrapper and are independent.
     for k in rt.host.dom.attr_nodes.keys() {

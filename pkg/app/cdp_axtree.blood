@@ -24,6 +24,8 @@ priv struct AxControl { value: str = "", bad: bool = false }
 
 priv struct AxMaker {
     items: Vec<AxItem> = []
+    /// Backend IDs emitted in properties may have no AX item of their own.
+    related: Vec<base.NodeId> = []
     labels: AxLabels
     controls: Map<u32, AxControl>
     /// Elements that name or describe others.
@@ -74,11 +76,11 @@ priv fn dots(text: str) -> str {
     out
 }
 
-priv fn ax_related(h: web.Host, n: base.NodeId, name: str, attr: str) -> str {
+priv fn ax_related(mut related: Vec<base.NodeId>, h: web.Host, n: base.NodeId, name: str, attr: str) -> str {
     let list = ax_refs(h, n, attr)
     if list.is_empty() { return "" }
     let parts: Vec<str> = []
-    for m in list { parts.push("{\"backendDOMNodeId\":${node_number(h.at, m)},\"idref\":${q(attr_text(h.doc, m, "id"))}}") }
+    for m in list { related.push(m); parts.push("{\"backendDOMNodeId\":${node_number(h.at, m)},\"idref\":${q(attr_text(h.doc, m, "id"))}}") }
     let value = if name == "labelledby" { "" } else { ",\"value\":${q(aria_text(h, n, attr).trim())}" }
     "{\"name\":\"$name\",\"value\":{\"type\":\"${if name == "labelledby" { "nodeList" } else { "idrefList" }}\"$value,\"relatedNodes\":[${std.text.join(parts, ",")}]}}"
 }
@@ -207,12 +209,12 @@ priv fn AxMaker.describe(mut m: AxMaker, h: web.Host, n: base.NodeId, role: str,
         // The option chosen.
         for i in 0..web.HTMLSelectElement_length(d, n) {
             let o = web.HTMLSelectElement_item(d, n, i)
-            if web.HTMLOptionElement_selected(d, o) { out.push("{\"name\":\"activedescendant\",\"value\":{\"type\":\"idref\",\"relatedNodes\":[{\"backendDOMNodeId\":${node_number(h.at, o)}}]}}"); break }
+            if web.HTMLOptionElement_selected(d, o) { m.related.push(o); out.push("{\"name\":\"activedescendant\",\"value\":{\"type\":\"idref\",\"relatedNodes\":[{\"backendDOMNodeId\":${node_number(h.at, o)}}]}}"); break }
         }
     }
     for r in [("activedescendant", "aria-activedescendant"), ("controls", "aria-controls"), ("describedby", "aria-describedby"), ("errormessage", "aria-errormessage"), ("details", "aria-details"), ("labelledby", "aria-labelledby"), ("owns", "aria-owns"), ("flowto", "aria-flowto")] {
         // Nothing is named by what says nothing.
-        let one = if r.0 == "labelledby" && !named { "" } else { ax_related(h, n, r.0, r.1) }
+        let one = if r.0 == "labelledby" && !named { "" } else { ax_related(mut m.related, h, n, r.0, r.1) }
         if one != "" { out.push(one) }
         else if r.0 == "labelledby" && aria_text(h, n, "aria-label") == "" {
             let list: Vec<base.NodeId> = []
@@ -220,7 +222,7 @@ priv fn AxMaker.describe(mut m: AxMaker, h: web.Host, n: base.NodeId, role: str,
             if tag is "fieldset" | "table" { let k = ax_part(d, n, if tag == "table" { "caption" } else { "legend" }); if k.is_some() && !ax_hidden_up(h, k) && editable == 0 { list.push(k) } }
             if list.is_empty() { continue }
             let parts: Vec<str> = []
-            for k in list { let own = attr_text(d, k, "id"); parts.push("{\"backendDOMNodeId\":${node_number(h.at, k)}${if own != "" { ",\"idref\":${q(own)}" } else { "" }}}") }
+            for k in list { m.related.push(k); let own = attr_text(d, k, "id"); parts.push("{\"backendDOMNodeId\":${node_number(h.at, k)}${if own != "" { ",\"idref\":${q(own)}" } else { "" }}}") }
             out.push("{\"name\":\"labelledby\",\"value\":{\"type\":\"nodeList\",\"relatedNodes\":[${std.text.join(parts, ",")}]}}")
         }
     }
@@ -474,6 +476,7 @@ priv fn accessibility_command(mut c: Cdp, mut p: web.Page, session: u32, method:
     let frame = c.frames[c.frame_of_doc(at.doc)].id.clone()
     let m = ax_make(p.host, move controls)
     // AX relationships also publish backend IDs outside the requested path.
+    for n in m.related { p.host.doc.publish(n) }
     for item in m.items { if item.node.is_some() { p.host.doc.publish(item.node) } }
     let nodes: Vec<str> = []
     let count = m.items.len().to_u32()
@@ -516,7 +519,7 @@ priv fn accessibility_command(mut c: Cdp, mut p: web.Page, session: u32, method:
                     while k.is_some() && k != up && k != at.node { k = web.shown_parent(p.host, k) }
                     if k == at.node { kids.push("\"${x.id}\"") }
                 }
-                nodes.push("{\"nodeId\":\"$id\",\"ignored\":true,\"ignoredReasons\":[${ax_why(p.host, m.labels, at.node)}],\"role\":{\"type\":\"role\",\"value\":\"none\"}$parent,\"childIds\":[${std.text.join(kids, ",")}],\"backendDOMNodeId\":$id}")
+                nodes.push("{\"nodeId\":\"$id\",\"ignored\":true,\"ignoredReasons\":[${ax_why(mut p.host, m.labels, at.node)}],\"role\":{\"type\":\"role\",\"value\":\"none\"}$parent,\"childIds\":[${std.text.join(kids, ",")}],\"backendDOMNodeId\":$id}")
             }
         }
     }

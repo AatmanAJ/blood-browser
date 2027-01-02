@@ -102,3 +102,147 @@ test "a published detached node keeps its wrapper until the document goes" {
     assert wrap_node(mut rt, n).bits == o.bits
     }
 }
+
+test "field state follows live owners and releases clicked subtrees" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, "<!doctype html><body></body>")
+    let _ = run(mut rt, "var keep=document.createElement('input');keep.value='unchanged'")
+    for _i in 0..6 {
+        assert in_world(mut rt, "", """
+            (() => {
+              for(let i=0;i<60;i++){
+                const e=document.createElement('div');
+                e.innerHTML='<b>gone</b>';
+                e.click();
+              }
+              return keep.value;
+            })()
+            """) == "unchanged"
+        rt.collect()
+        assert rt.host.html_api.fields.len() == 1
+        assert rt.host.html_api.data.len() == 1
+        assert rt.host.doc.nodes.len() < 400
+    }
+    // Two cross-tree links, with no wrappers rooting either target.
+    let a = rt.host.doc.create_element("button")
+    let b = rt.host.doc.create_element("button")
+    let c = rt.host.doc.create_element("button")
+    let i = field_ix(mut rt.host, a)
+    let j = field_ix(mut rt.host, b)
+    rt.host.html_api.data[i].pop_target = b
+    rt.host.html_api.data[j].command_target = c
+    let body = rt.host.doc.find(dom.PAGE, base.atom.BODY)
+    rt.host.doc.append(body, a)
+    rt.collect()
+    assert rt.host.doc.occupied(c)
+    rt.host.doc.remove(a)
+    rt.collect()
+    assert !rt.host.doc.occupied(c) && rt.host.html_api.data.len() == 1
+    }
+}
+
+test "a reused detached form refreshes validity without growing the arena" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, "<!doctype html><body></body>")
+    let hole = rt.host.doc.create_element("div")
+    rt.collect()
+    assert !rt.host.doc.occupied(hole)
+    rt.host.refresh_forms()
+    let size = rt.host.doc.nodes.len()
+    assert run(mut rt, "document.createElement('form').matches(':valid')") == "true"
+    assert rt.host.doc.nodes.len() == size
+    }
+}
+
+test "media fallback survives removal and reuse until its error event" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<div id=t></div>")?
+    defer p.close()
+    let _ = p.evaluate("""
+        var fallback='', player=document.createElement('audio');
+        player.innerHTML='<source src="a.wav"><source id="second">';
+        player.lastChild.saved=42;
+        player.lastChild.addEventListener('error',e=>fallback=e.target.id+e.target.saved);
+        """)?
+    let _ = p.evaluate("t.append(player);player.load();true")?
+    let audio = p.host.doc.find(dom.PAGE, base.atom.AUDIO)
+    let ix = media_ix(mut p.host, audio)
+    let generation = p.host.html_api.media[ix].generation
+    assert p.host.html_api.media[ix].candidates.len() == 1
+    let next = p.host.doc.at(audio).last
+    let _ = p.evaluate("player.lastChild.remove();true")?
+    let hole = p.host.doc.create_element("em")
+    p.collect_garbage(0)
+    assert !p.host.doc.occupied(hole) && p.host.doc.occupied(next)
+    let _ = p.evaluate("for(let i=0;i<100;i++)document.createElement('div')")?
+    assert p.host.doc.occupied(hole)
+    media_arrived(mut p.host, ix, generation, .None)
+    let _ = script_tasks(mut p)
+    assert p.evaluate("fallback==='second42'")? == "true"
+    }
+}
+
+test "resource and media batches trace detached targets during earlier callbacks" {
+    provide { jsjit.RunGenerated.Off } {
+    for media in [false, true] {
+        let p = input_page("<audio></audio><div id=first></div><span id=second></span>")?
+        defer p.close()
+        let first = p.host.doc.find(dom.PAGE, base.atom.DIV)
+        let second = p.host.doc.find(dom.PAGE, base.atom.SPAN)
+        let _ = p.evaluate("""
+            var delivered='';
+            first.addEventListener('error',()=>{
+              for(let i=0;i<20;i++)document.createElement('i');
+              delivered+='first';
+            });
+            second.saved='second';
+            second.addEventListener('error',e=>delivered+=e.target.saved);
+            second.remove();
+            true
+            """)?
+        if media {
+            let audio = p.host.doc.find(dom.PAGE, base.atom.AUDIO)
+            let ix = media_ix(mut p.host, audio)
+            let gen = p.host.html_api.media[ix].generation
+            for n in [first, second] { p.host.view.scripts.media_events.push((ix, gen, n, "error")) }
+        } else {
+            for n in [first, second] { p.host.view.scripts.resources.push((n, false)) }
+        }
+        let realm = p.host.view.scripts.realm
+        p.runtimes[realm].gc_stress = true
+        let _ = script_tasks(mut p)
+        p.runtimes[realm].gc_stress = false
+        assert p.evaluate("delivered==='firstsecond'")? == "true"
+    }
+    }
+}
+
+test "frame exports remain live while active and retired frames allow slot reuse" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<iframe id=frame></iframe>")?
+    defer p.close()
+    assert p.evaluate("""
+        (() => {
+          const x=document.createElement('div');
+          x.id='exported'; x.saved=42;
+          frame.contentWindow.kept=x;
+          return frame.contentWindow.kept===x;
+        })()
+        """)? == "true"
+    assert p.host.documents() > 1
+    for round in 0..5 {
+        if round == 1 {
+            assert p.evaluate("frame.contentWindow.kept.saved===42 && frame.contentWindow.kept.id==='exported'")? == "true"
+            let _ = p.evaluate("frame.remove()")?
+        }
+        let _ = p.evaluate("for(let i=0;i<500;i++)document.createElement('section')")?
+        p.collect_garbage(0)
+        assert p.host.doc.allocated() < 40
+        assert p.host.doc.nodes.len() < 600
+    }
+    }
+}
