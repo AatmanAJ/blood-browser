@@ -79,10 +79,10 @@ await withPage('data:text/html,initial', async ({ page, send, sessionId, event, 
   assert.equal((await evaluate('PublicKeyCredential.getClientCapabilities()')).userVerifyingPlatformAuthenticator, true);
   const helpers = `
     var bytes = b => Array.from(new Uint8Array(b)), challenge = new Uint8Array([1, 2, 255]);
-    var register = async alg => {
+    var register = async (alg, name = "alice") => {
       const c = await navigator.credentials.create({publicKey:{
-        rp:{id:'example.co.uk', name:'Example'}, user:{name:'alice', displayName:'Alice', id:new Uint8Array([255])},
-        challenge, pubKeyCredParams:[{type:'public-key',alg}],
+        rp:{id:'example.co.uk', name:'Example'}, user:{name, displayName:'Alice', id:new Uint8Array([255])},
+        challenge, pubKeyCredParams:alg === undefined ? [] : [{type:'public-key',alg}],
         authenticatorSelection:{residentKey:'required',userVerification:'required'}, extensions:{credProps:true}
       }});
       const r = c.response;
@@ -145,6 +145,39 @@ await withPage('data:text/html,initial', async ({ page, send, sessionId, event, 
   assert.deepEqual(pair.map(e => e.method), ['WebAuthn.credentialAsserted', 'WebAuthn.credentialAdded']);
   sameCredential(pair[0].params.credential, { ...current, signCount: current.signCount + 1 });
   sameCredential(pair[1].params.credential, latest);
+  await command('clearCredentials');
+
+  const start = log.length;
+  assert.equal(await evaluate('register(12345).catch(e => e.name)'), 'NotSupportedError');
+  assert.equal(notices(start).length, 0);
+  assert.equal((await evaluate('register()'))[3], -7);
+  const [original] = await credentials();
+  const beforeGet = log.length;
+  assert.equal(await evaluate(`navigator.credentials.get({mediation:'conditional',
+    publicKey:{rpId:'example.co.uk',challenge}}).then(()=>'signed', e=>e.name)`), 'NotSupportedError');
+  sameCredential((await credentials())[0], original);
+  assert.equal(notices(beforeGet).length, 0);
+  await evaluate('login()');
+  const normal = { ...original, signCount: original.signCount + 1 };
+  checkEvent('credentialAsserted', normal);
+
+  // Reject oversized replacement metadata without replacing the resident key.
+  const full = log.length;
+  assert.equal(await evaluate("register(-7,'x'.repeat(65537)).catch(e=>e.name)"), 'NotAllowedError');
+  sameCredential((await credentials())[0], normal);
+  assert.equal(notices(full).length, 0);
+  const batch = await evaluate(`Promise.all(Array.from({length:33}, () =>
+    login().then(()=>'ok', e=>e.name)))`);
+  assert.deepEqual(batch, [...Array(32).fill('ok'), 'NotAllowedError']);
+  const snapshots = notices(full);
+  assert.equal(snapshots.length, 32);
+  snapshots.forEach((event, i) => {
+    assert.equal(event.method, 'WebAuthn.credentialAsserted');
+    sameCredential(event.params.credential, { ...normal, signCount: normal.signCount + i + 1 });
+  });
+  assert.equal((await credentials())[0].signCount, normal.signCount + 32);
+  await evaluate('login()');
+  checkEvent('credentialAsserted', { ...normal, signCount: normal.signCount + 33 });
   await command('clearCredentials');
 
   for (const alg of [-7, -257]) {

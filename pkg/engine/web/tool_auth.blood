@@ -145,6 +145,7 @@ priv fn registration_request(mut rt: js.Runtime, options: js.Value, rp: str, cli
     let params = rt.get_str(options,"pubKeyCredParams")?
     if rt.class_of(params) != js.CLASS_ARRAY || rt.array_len(params.ix()) > 256 { fail rt.type_error("Expected credential parameters") }
     let algorithms: Vec<str> = []
+    if rt.array_len(params.ix()) == 0 { algorithms = ["P-256","RSA"] }
     for i in 0..rt.array_len(params.ix()) {
         let pair = rt.get(params,js.Key.index(i))?
         let alg = rt.get_str(pair,"alg")?
@@ -225,16 +226,28 @@ priv fn create_test_key(mut rt: js.Runtime, at: u64, req: AuthRequest) -> js.Val
     rt.set_hidden(reply,2,spki)
     rt.set_hidden(reply,3,js.Value.int(if rsa { -257 } else { -7 }))
     let output = credential_object(mut rt,record,raw,req.client,reply,transport == "internal",req.props)?
-    auth_notice(mut rt.host.tools,at,record,true)
+    if !auth_notice(mut rt.host.tools,at,record,true) { fail auth_error(mut rt,"NotAllowedError") }
     if replace is .Some(index) { rt.host.tools.test_devices[at].records[index] = move record }
     else { rt.host.tools.test_devices[at].records.push(move record) }
     output
 }
 
-priv fn auth_notice(mut tools: Tools, at: u64, r: TestRegistration, added: bool) {
+priv fn auth_snapshot_bytes(device: str, r: TestRegistration) -> u64 {
+    device.len() + r.id.len() + r.rp.len() + r.key.len() + r.algorithm.len() +
+        r.user.len() + r.blob.len() + r.name.len() + r.display_name.len()
+}
+
+/// Keep at most 32 snapshots and 64 KiB of variable payload across windows.
+/// Reject the new ceremony before committing it; never evict earlier events.
+priv fn auth_notice(mut tools: Tools, at: u64, r: TestRegistration, added: bool) -> bool {
     let d: view TestAuthenticator = tools.test_devices[at]
-    if d.owner == web.NO_SLOT { return }
+    if d.owner == web.NO_SLOT { return true }
+    if tools.auth_events.len() >= 32 { return false }
+    let bytes = auth_snapshot_bytes(d.id,r)
+    for e in tools.auth_events { bytes += auth_snapshot_bytes(e.device,e.credential) }
+    if bytes > 65536 { return false }
     tools.auth_events.push(AuthEvent { window: d.window, owner: d.owner, device: d.id.clone(), credential: r.clone(), added })
+    true
 }
 
 priv fn matching_credential(d: TestAuthenticator, req: AuthRequest) -> Option<u64> {
@@ -292,7 +305,7 @@ priv fn finish_auth(mut rt: js.Runtime, i: u64, req: AuthRequest) -> js.Value ne
     auth_field(mut rt,reply,"signature",sig)
     auth_field(mut rt,reply,"userHandle",user)
     let result = credential_object(mut rt,record,raw,req.client,reply,platform,false)?
-    auth_notice(mut rt.host.tools,i,record,false)
+    if !auth_notice(mut rt.host.tools,i,record,false) { fail auth_error(mut rt,"NotAllowedError") }
     rt.host.tools.test_devices[i].records[at].counter = record.counter
     result
 }
@@ -419,6 +432,10 @@ priv fn test_credentials(mut rt: js.Runtime, create: bool, opts: js.Value, optio
     if !local && (url.scheme != "https" || rt.host.view.opaque_origin || rt.host.view.parent != NO_SLOT ||
         !rt.host.tools.auth_windows.contains(win)) { fail auth_error(mut rt,"SecurityError") }
     if !opts.is_object() { fail rt.type_error("Expected publicKey options") }
+    if !create {
+        let mediation = rt.get_str(options,"mediation")?
+        if mediation.is_string() && rt.to_utf8(mediation) == "conditional" { fail auth_error(mut rt,"NotSupportedError") }
+    }
     let rp = if create {
         let entity = rt.get_str(opts,"rp")?
         rt.get_str(entity,"id")?
