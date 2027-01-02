@@ -59,9 +59,11 @@ priv fn mse_list(mut rt: js.Runtime) -> js.Value needs { jsjit.RunGenerated } {
 pub fn SourceBufferList_length(rt: js.Runtime, this: Handle) -> u32 {
     mse_slot(rt, this, MS_LIST_LENGTH).ix()
 }
-pub fn SourceBufferList_indexed_get(rt: js.Runtime, this: Handle, index: u32) -> js.Value {
-    if index >= SourceBufferList_length(rt, this) { return js.EMPTY }
-    mse_slot(rt, this, index)
+/// The list traces the original wrapper. The binding wraps its handle in
+/// the caller's world, just as it does for the two lists themselves.
+pub fn SourceBufferList_indexed_get(rt: js.Runtime, this: Handle, index: u32) -> Handle {
+    if index >= SourceBufferList_length(rt, this) { return NO_HANDLE }
+    value_handle(rt, mse_slot(rt, this, index))
 }
 
 priv fn mse_event(mut rt: js.Runtime, target: js.Value, name: str) {
@@ -94,8 +96,7 @@ priv fn mse_require_open(mut rt: js.Runtime, h: Handle, idle: bool) needs { jsji
     if idle {
         let list = MediaSource_source_buffers(rt, h)
         for i in 0u32..SourceBufferList_length(rt, list) {
-            let item = mse_slot(rt, list, i)
-            if SourceBuffer_updating(rt, value_handle(rt, item)) { fail html_error(mut rt, "InvalidStateError") }
+            if SourceBuffer_updating(rt, SourceBufferList_indexed_get(rt, list, i)) { fail html_error(mut rt, "InvalidStateError") }
         }
     }
 }
@@ -146,15 +147,16 @@ priv fn mse_cancel(mut rt: js.Runtime, buffer: js.Value) {
     mse_event(mut rt, buffer, "abort")
     mse_event(mut rt, buffer, "updateend")
 }
-pub fn MediaSource_remove_source_buffer(mut rt: js.Runtime, this: Handle, b: Handle) needs { jsjit.RunGenerated } fails { js.Throw } {
-    let list = MediaSource_source_buffers(rt, this)
-    let item = wrap_event_target(mut rt, b)
+priv fn mse_find_buffer(rt: js.Runtime, list: Handle, b: Handle) -> Option<u32> {
+    for index in 0u32..SourceBufferList_length(rt, list) {
+        if SourceBufferList_indexed_get(rt, list, index) == b { return .Some(index) }
+    }
+    .None
+}
+priv fn mse_remove_at(mut rt: js.Runtime, target: js.Value, at: u32) {
+    let list = value_handle(rt, target)
     let length = SourceBufferList_length(rt, list)
-    let index: u32 = 0
-    while index < length && mse_slot(rt, list, index) != item { index += 1 }
-    if index == length { fail html_error(mut rt, "NotFoundError") }
-    mse_cancel(mut rt, item)
-    mse_set(mut rt, b, SB_OWNER, js.NULL)
+    let index = at
     while index + 1 < length {
         let next = mse_slot(rt, list, index + 1)
         mse_set(mut rt, list, index, next)
@@ -162,8 +164,21 @@ pub fn MediaSource_remove_source_buffer(mut rt: js.Runtime, this: Handle, b: Han
     }
     mse_set(mut rt, list, index, js.EMPTY)
     mse_set(mut rt, list, MS_LIST_LENGTH, js.Value.raw(index.to_u64()))
-    let target = mse_slot(rt, this, MS_BUFFERS)
     mse_event(mut rt, target, "removesourcebuffer")
+}
+pub fn MediaSource_remove_source_buffer(mut rt: js.Runtime, this: Handle, b: Handle) needs { jsjit.RunGenerated } fails { js.Throw } {
+    let list = MediaSource_source_buffers(rt, this)
+    let .Some(index) = mse_find_buffer(rt, list, b) else { fail html_error(mut rt, "NotFoundError") }
+    let item = mse_slot(rt, list, index)
+    mse_cancel(mut rt, item)
+    mse_set(mut rt, b, SB_OWNER, js.NULL)
+    let active = MediaSource_active_source_buffers(rt, this)
+    if mse_find_buffer(rt, active, b) is .Some(i) {
+        let target = mse_slot(rt, this, MS_ACTIVE)
+        mse_remove_at(mut rt, target, i)
+    }
+    let target = mse_slot(rt, this, MS_BUFFERS)
+    mse_remove_at(mut rt, target, index)
 }
 pub fn MediaSource_end_of_stream(mut rt: js.Runtime, this: Handle, error: Option<EndOfStreamError>) needs { jsjit.RunGenerated } fails { js.Throw } {
     mse_require_open(mut rt, this, true)?

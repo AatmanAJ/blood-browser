@@ -176,9 +176,12 @@ pub fn HTMLMediaElement_set_preserves_pitch(mut rt: js.Runtime, this: base.NodeI
     rt.host.html_api.media[i].pitch = value
 }
 
-pub fn HTMLMediaElement_src_object(mut rt: js.Runtime, this: base.NodeId) -> js.Value {
+pub fn HTMLMediaElement_src_object(mut rt: js.Runtime, this: base.NodeId) -> js.Value needs { jsjit.RunGenerated } {
     let i = media_ix(mut rt.host, this)
-    rt.host.html_api.media[i].source
+    let source = rt.host.html_api.media[i].source
+    if !rt.worlds || source == js.NULL { return source }
+    let provider = unwrap(rt, source)
+    wrap(mut rt, provider)
 }
 pub fn HTMLMediaElement_set_src_object(mut rt: js.Runtime, this: base.NodeId, value: js.Value) needs { jsjit.RunGenerated } fails { js.Throw } {
     let r = unwrap(rt, value)

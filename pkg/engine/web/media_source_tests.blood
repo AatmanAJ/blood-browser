@@ -310,7 +310,7 @@ test "MSE document replacement detaches both lists and cancels pending opens" {
     let source = rt.eval_script("m", "html.test")?
     let h = value_handle(rt, source)
     let active = MediaSource_active_source_buffers(rt, h)
-    let item = SourceBufferList_indexed_get(rt, MediaSource_source_buffers(rt, h), 0)
+    let item = mse_slot(rt, MediaSource_source_buffers(rt, h), 0)
     mse_set(mut rt, active, 0, item)
     mse_set(mut rt, active, MS_LIST_LENGTH, js.Value.raw(1))
     document_open(mut rt)
@@ -346,5 +346,76 @@ test "MSE URL selection and revocation are shared across document worlds" {
     assert in_world(mut rt, "util", "URL.revokeObjectURL(video.currentSrc); true") == "true"
     assert in_world(mut rt, "", "v.removeAttribute('src'); v.src=url; true") == "true"
     assert in_world(mut rt, "", "m.readyState") == "closed"
+    }
+}
+
+test "MSE worlds share buffer membership while keeping wrappers and prototypes local" {
+    provide { jsjit.RunGenerated.Off } {
+    for (creator, caller) in [("", "util"), ("util", "")] {
+        let rt = js.Runtime.new()?
+        defer rt.close()
+        html_fixture(mut rt, "<video></video>")
+        assert in_world(mut rt, creator, """
+            var player=document.querySelector('video'), m=new MediaSource();
+            player.srcObject=m; player.srcObject===m
+        """) == "true"
+        assert in_world(mut rt, creator, """
+            var list=m.sourceBuffers, active=m.activeSourceBuffers, b=m.addSourceBuffer('audio/mpeg');
+            m.note=list.note=active.note=b.note='creator';
+            b===list[0] && m.readyState==='open'
+        """) == "true"
+        // Exercise the active subset too, without requiring a decoder.
+        let n = rt.host.doc.find(rt.host.doc.root, base.atom.VIDEO)
+        let i = media_ix(mut rt.host, n)
+        let h = value_handle(rt, rt.host.html_api.media[i].source)
+        let active = MediaSource_active_source_buffers(rt, h)
+        let item = mse_slot(rt, MediaSource_source_buffers(rt, h), 0)
+        mse_set(mut rt, active, 0, item)
+        mse_set(mut rt, active, MS_LIST_LENGTH, js.Value.raw(1))
+        assert in_world(mut rt, caller, """
+            var player=document.querySelector('video'), m=player.srcObject,
+                list=m.sourceBuffers, active=m.activeSourceBuffers, b=list[0];
+            Object.getPrototypeOf(m)===MediaSource.prototype &&
+            Object.getPrototypeOf(list)===SourceBufferList.prototype &&
+            Object.getPrototypeOf(active)===SourceBufferList.prototype &&
+            Object.getPrototypeOf(b)===SourceBuffer.prototype &&
+            Object.getOwnPropertyDescriptor(list,'0').value===b && active[0]===b &&
+            [m,list,active,b].every(x=>x.note===undefined)
+        """) == "true"
+        // Keep only weak references to both wrappers in script. The lists
+        // retain the buffer and each world keeps its own expandos.
+        let both = ["", "util"]
+        for world in both {
+            assert in_world(mut rt, world, "var weak=new WeakRef(b); b=null; true") == "true"
+        }
+        rt.kept_clear()
+        rt.collect()
+        assert in_world(mut rt, caller, """
+            b=weak.deref();
+            m.note=list.note=active.note=b.note='caller'; b.timestampOffset=3;
+            player.srcObject===m && m.sourceBuffers===list && m.activeSourceBuffers===active && list[0]===b
+        """) == "true"
+        assert in_world(mut rt, creator, """
+            b=weak.deref();
+            [m,list,active,b].every(x=>x.note==='creator') && player.srcObject===m &&
+            list[0]===b && active[0]===b && b.timestampOffset===3
+        """) == "true"
+        assert in_world(mut rt, caller, """
+            m.removeSourceBuffer(b);
+            !list.length && !active.length && list[0]===undefined && active[0]===undefined
+        """) == "true"
+        assert in_world(mut rt, creator, """
+            var errorName;
+            try { m.removeSourceBuffer(b) } catch(e) { errorName=e.name }
+            errorName==='NotFoundError' && !list.length && !active.length
+        """) == "true"
+        assert in_world(mut rt, caller, "player.srcObject=null; m.readyState") == "closed"
+        assert in_world(mut rt, creator, "player.srcObject===null && m.readyState==='closed'") == "true"
+        for world in both { assert in_world(mut rt, world, "b=null; true") == "true" }
+        rt.kept_clear()
+        rt.collect()
+        rt.collect()
+        for world in both { assert in_world(mut rt, world, "weak.deref()===undefined") == "true" }
+    }
     }
 }

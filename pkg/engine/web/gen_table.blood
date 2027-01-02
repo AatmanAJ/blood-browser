@@ -8084,8 +8084,8 @@ pub fn indexed_get(mut rt: js.Runtime, cls: u16, ix: u32, i: u32) -> js.Value ne
             r
         }
         CLS_SOURCE_BUFFER_LIST => {
-            let r: js.Value = web.SourceBufferList_indexed_get(rt, web.Handle { ix }, i)
-            r
+            let r = web.SourceBufferList_indexed_get(rt, web.Handle { ix }, i)
+            if r.is_none() { js.EMPTY } else { web.wrap_event_target(mut rt, r) }
         }
         _ => js.EMPTY
     }
