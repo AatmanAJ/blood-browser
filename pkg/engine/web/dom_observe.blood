@@ -241,6 +241,7 @@ priv fn notify_observers(mut rt: js.Runtime) needs { jsjit.RunGenerated } {
     let list = std.mem.take(mut rt.host.dom.notify)
     list.sort_by { a, b => rt.host.slots.mutation_observer.at[a.ix].number.cmp(rt.host.slots.mutation_observer.at[b.ix].number) }
     let signals = std.mem.take(mut rt.host.dom.signals)
+    rt.host.dom.signaled = Set.new()
     // Until parsing finishes, remember which children have already been
     // reported in this realm. The parser can append more between scripts.
     if (!signals.is_empty() || !rt.host.dom.slot_counts.is_empty()) && tracking_parser_slots(rt.host) {

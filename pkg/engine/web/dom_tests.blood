@@ -844,3 +844,24 @@ test "exact units survive TrustedScript direct and indirect eval" {
         """, "55296,55296,55296,true")?
     }
 }
+
+test "named slot batches distribute light children by first exact name in tree order" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<div></div>", """
+        const host=doc.body.firstChild, root=host.attachShadow({mode:'open'});
+        const batch=doc.createDocumentFragment(), slots=[], children=[];
+        for(let i=0;i<128;i++){
+          const c=doc.createElement('span'), s=doc.createElement('slot');
+          c.slot=s.name='n'+i; host.append(c); batch.append(s);
+          children.push(c); slots.push(s);
+        }
+        const events=[];
+        root.addEventListener('slotchange',e=>events.push(e.target));
+        root.append(batch);
+        const first=doc.createElement('slot'); first.name='n63'; root.prepend(first);
+        var out=J(first.assignedNodes()[0]===children[63],slots[63].assignedNodes().length,
+                  slots[127].assignedNodes()[0]===children[127]);
+        Promise.resolve().then(()=>out+=J(events.length,events[0]===slots[0],events[128]===first))
+        """, "true,0,true129,true,true")?
+    }
+}

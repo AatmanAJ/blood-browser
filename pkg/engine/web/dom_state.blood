@@ -19,6 +19,7 @@ pub struct DomState {
     priv transient_floor: u32 = std.u32.MAX
     priv notify: Vec<Handle> = []
     priv signals: Vec<base.NodeId> = []
+    priv signaled: Set<u32> = Set.new()
     priv notify_queued: bool = false
 
     /// Ranges and iterators that must follow changes of the tree. 0 skips that work.

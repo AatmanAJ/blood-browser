@@ -101,7 +101,7 @@ priv fn slot_nodes(h: Host, slot: base.NodeId) -> Vec<base.NodeId> {
 
 /// "Signal a slot change".
 priv fn signal_slot(mut rt: js.Runtime, slot: base.NodeId) {
-    if !rt.host.dom.signals.contains(slot) { rt.host.dom.signals.push(slot) }
+    if rt.host.dom.signaled.insert(slot.ix) { rt.host.dom.signals.push(slot) }
     queue_notify(mut rt)
 }
 priv fn fire_slotchange(mut rt: js.Runtime, n: base.NodeId) needs { jsjit.RunGenerated } { let _ = fire_event(mut rt, node_target(rt.host.doc, n), "slotchange", true, false, false) }
@@ -109,7 +109,13 @@ priv fn fire_slotchange(mut rt: js.Runtime, n: base.NodeId) needs { jsjit.RunGen
 /// Keep ordered assignments only for the duration of a mutation.
 priv struct SlotSnapshot {
     root: base.NodeId = base.NO_NODE
-    slots: Vec<(base.NodeId, Vec<base.NodeId>)> = []
+    slots: Vec<SlotEntry> = []
+    index: Map<u32, u64> = Map.new()
+}
+
+priv struct SlotEntry {
+    slot: base.NodeId
+    nodes: Vec<base.NodeId> = []
 }
 
 priv fn shadow_tree(d: dom.Document, node: base.NodeId) -> base.NodeId {
@@ -118,39 +124,55 @@ priv fn shadow_tree(d: dom.Document, node: base.NodeId) -> base.NodeId {
     if has_flag(d, root, dom.F_SHADOW_ROOT) { root } else { base.NO_NODE }
 }
 
+/// Index the first slot of each exact name in shadow order, then distribute
+/// light children once in sibling order. Duplicate slots retain empty lists.
 priv fn slot_snapshot(h: Host, root: base.NodeId) -> SlotSnapshot {
-    let before = SlotSnapshot { root }
-    if root.is_none() { return before }
+    let snap = SlotSnapshot { root }
+    if root.is_none() { return snap }
+    let manual = has_flag(h.doc, root, dom.F_SHADOW_MANUAL_SLOTS)
+    let first: Map<str, u64> = Map.new()
     let at = h.doc.at(root).first
     while at.is_some() {
-        if is_slot(h.doc, at) { before.slots.push((at, slot_nodes(h, at))) }
+        if is_slot(h.doc, at) {
+            let i = snap.slots.len()
+            snap.index.insert(at.ix, i)
+            if manual {
+                snap.slots.push(SlotEntry { slot: at, nodes: slot_nodes(h, at) })
+            } else {
+                let key = pack_dom(h.doc.dom_attr(at, base.atom.NAME))
+                if !first.contains(key) { first.insert(move key, i) }
+                snap.slots.push(SlotEntry { slot: at })
+            }
+        }
         at = h.doc.next_in(at, root)
     }
-    before
+    if !manual && !snap.slots.is_empty() {
+        let host = h.doc.nodes[root.ix].host
+        let child = h.doc.nodes[host.ix].first
+        while child.is_some() {
+            if is_slottable(h.doc, child) {
+                let key = pack_dom(h.doc.dom_attr(child, base.atom.SLOT))
+                if first.lookup(key) is .Some(i) { snap.slots[i].nodes.push(child) }
+            }
+            child = h.doc.nodes[child.ix].next
+        }
+    }
+    move snap
 }
 
-/// Newly inserted slots previously had no assignments. Slots that left this
-/// root have none here, even when the move took them to another shadow tree.
+/// Match by identity across reorders, preserving notification order.
 priv fn diff_slots(mut rt: js.Runtime, before: SlotSnapshot) {
     if before.root.is_none() { return }
-    let at = rt.host.doc.at(before.root).first
-    let i: u64 = 0
-    while at.is_some() {
-        if is_slot(rt.host.doc, at) {
-            let now = slot_nodes(rt.host, at)
-            // Unchanged tree order is common (attribute writes and assign).
-            if i >= before.slots.len() || before.slots[i].0 != at {
-                i = 0
-                while i < before.slots.len() && before.slots[i].0 != at { i += 1 }
-            }
-            let changed = if i == before.slots.len() { !now.is_empty() } else { before.slots[i].1 != now }
-            if changed { signal_slot(mut rt, at) }
-            i += 1
+    let after = slot_snapshot(rt.host, before.root)
+    for entry in after.slots {
+        let changed = match before.index.lookup(entry.slot.ix) {
+            .Some(i) => before.slots[i].nodes != entry.nodes
+            .None => !entry.nodes.is_empty()
         }
-        at = rt.host.doc.next_in(at, before.root)
+        if changed { signal_slot(mut rt, entry.slot) }
     }
-    for pair in before.slots {
-        if !pair.1.is_empty() && rt.host.doc.root_of(pair.0) != before.root { signal_slot(mut rt, pair.0) }
+    for entry in before.slots {
+        if !entry.nodes.is_empty() && !after.index.contains(entry.slot.ix) { signal_slot(mut rt, entry.slot) }
     }
 }
 
