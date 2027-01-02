@@ -263,3 +263,26 @@ test "history ignores a prepared Forward after pushState truncates its destinati
         assert p.host.page_history(0).1 == 1 && p.host.doc.url.ends_with("#kept")
     }
 }
+
+test "reversing a pending ancestor restores a skipped child's same-URL state" {
+    provide { jsjit.RunGenerated.Off } {
+        let p = input_page("<iframe id=a srcdoc='original'></iframe>")?
+        defer p.close()
+        p.wait(.Load, 2000)?
+        let _ = p.evaluate("a.removeAttribute('srcdoc'); 1")?
+        p.wait(.Function("a.contentDocument.readyState === 'complete'"), 2000)?
+        let _ = p.evaluate("var leaf = a.contentDocument.createElement('iframe'); leaf.srcdoc='child'; a.contentDocument.body.append(leaf); 1")?
+        p.wait(.Function("leaf.contentDocument.readyState === 'complete'"), 2000)?
+        let _ = p.evaluate("leaf.contentWindow.history.pushState(42, ''); 1")?
+        let .Some(back) = p.prepare_journey(0, -2) else { assert false; return }
+        assert back.targets.len() == 1 && back.discarded.len() == 1
+        back.targets[0].entry.text = .None
+        p.apply_journey(back)
+        assert p.evaluate("leaf.contentWindow.history.state")? == "42"
+        let .Some(forward) = p.prepare_journey(0, 1) else { assert false; return }
+        assert forward.targets.len() == 2 && forward.discarded.is_empty()
+        assert forward.targets.any({ t => t.doc == back.discarded[0] && !t.replace })
+        p.apply_journey(forward)
+        assert p.evaluate("leaf.contentWindow.history.state === null")? == "true"
+    }
+}

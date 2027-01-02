@@ -253,6 +253,40 @@ async function exercise(name) {
     const answer = await send('script.evaluate', {target: {context}, expression, awaitPromise: false});
     assert.equal(answer.type, 'success');
   };
+  if (name.startsWith('restore child')) {
+    const x = inline(near, name + ' X');
+    const y = name.endsWith('fragment') ? x + '#Y' : inline(near, name + ' Y');
+    const outer = inline(near, '<iframe src="' + x + '"></iframe>');
+    await navigate(context, inline(near, '<iframe src="' + first + '"></iframe>'));
+    const parent = (await tree()).children[0].context;
+    await navigate(parent, outer);
+    const child = (await tree()).children[0].children[0].context;
+    if (name.endsWith('fragment')) await evaluate(child, "location.hash = 'Y'");
+    else await navigate(child, y);
+    const current = async () => (await tree()).children[0].children[0];
+    assert.equal((await current()).url, y);
+
+    // Back excludes the child because the parent would be replaced. The
+    // partial reversal keeps that parent, so its child must now return to X.
+    const pending = hold(first);
+    events.length = 0;
+    await travel(-2);
+    await pending.started;
+    assert.deepEqual(navigationEvents(child, 'navigationStarted'), []);
+    if (name.endsWith('script')) await evaluate(context, 'history.forward()');
+    else await travel(1);
+    await until(() => navigationEvents(parent, 'navigationAborted').length, 'parent reversal');
+    pending.release();
+    checkAborted(parent, first);
+    await until(async () => (await current()).url === x, 'surviving child to return to X');
+    assert.equal((await current()).context, child);
+    assert.equal((await tree()).children[0].url, outer);
+    await classic('forward');
+    assert.equal((await current()).url, y);
+    await classic('back');
+    assert.equal((await current()).url, x);
+    return;
+  }
   if (name === 'deferred refresh') {
     const outer = inline(near, '<iframe src="/leaf"></iframe>');
     const leaf = inline(near, '<meta http-equiv="refresh" content="0;url=/unexpected"><img src="/slow-leaf">');
@@ -347,6 +381,7 @@ async function exercise(name) {
   if (name.startsWith('consecutive ') || name.startsWith('reverse halfway ')) {
     const consecutive = name.startsWith('consecutive ');
     const forward = name.endsWith('forward');
+    const script = name.includes('script');
     const direction = forward ? 1 : -1;
     const last = inline(near, name + ' C');
     await navigate(frame, last);
@@ -360,9 +395,16 @@ async function exercise(name) {
     const pending = hold(consecutive ? next : end);
     const failing = hold(consecutive ? end : next);
     events.length = 0;
-    await travel(consecutive ? direction : 2 * direction);
-    await pending.started;
-    await travel(consecutive ? direction : -direction);
+    if (script) {
+      await Promise.all([
+        assert.rejects(classic(forward ? 'forward' : 'back'), /unknown error/),
+        pending.started.then(() => evaluate(context, forward ? 'history.forward()' : 'history.back()'))
+      ]);
+    } else {
+      await travel(consecutive ? direction : 2 * direction);
+      await pending.started;
+      await travel(consecutive ? direction : -direction);
+    }
     await failing.started;
     failing.release('disconnect');
     await until(() => navigationEvents(frame, 'navigationFailed').length, 'replacement failure');
@@ -535,6 +577,8 @@ try {
   for (const name of ['reverse child', 'reverse top', 'reverse loading', 'reverse headers', 'reverse script',
     'deferred refresh', 'outgoing refresh', 'late refresh',
     'consecutive back', 'consecutive forward', 'reverse halfway back', 'reverse halfway forward',
+    'consecutive script back', 'consecutive script forward',
+    'restore child', 'restore child script', 'restore child fragment',
     'siblings commit first', 'siblings fail first',
     'siblings forward while pending', 'srcdoc superseded',
     'headers only', 'partial', 'failed', 'detached', 'superseded', 'CSP', 'dismiss', 'beforeunload push', 'eager', 'none']) {

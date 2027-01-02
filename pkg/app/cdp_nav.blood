@@ -44,7 +44,7 @@ priv fn navigate(mut c: Cdp, mut p: web.Page, frame: u32, url: str, referrer: st
         c.start_loading(frame)
         let req = net.Request { url: target, dest: .Frame, mode: .Navigate, stream: true, referrer: if referrer == "" { c.frames[c.frames[frame].parent].url.clone() } else { base.own(referrer) } }
         // A truncated page can render, but cannot satisfy a history traversal.
-        req.require_complete = approved_traversal
+        req.require_complete = p.host.pending_journey(c.frames[frame].doc).is_some()
         req.referer_policy = if cmd != 0 && referrer != "" { "unsafe-url" } else { base.own(policy) }
         if c.form is .Some(f) {
             req.method = f.method.clone()
@@ -569,9 +569,34 @@ priv fn page_wishes(mut c: Cdp, mut p: web.Page) needs { jsjit.RunGenerated } {
             if i == 0 && c.nav is .Some(active) && active.cmd != 0 { continue }
             let repeat = url == c.frames[i].url
             c.requested = "scriptInitiated"
-            let _ = try navigate(mut c, mut p, i.to_u32(), url, source.url, 0, 0, repeat, source.policy)
+            if p.host.pending_journey(c.frames[i].doc) is .Some(revision) {
+                let _ = try start_traversal(mut c, mut p, i.to_u32(), url, source, revision, false)
+            } else {
+                let _ = try navigate(mut c, mut p, i.to_u32(), url, source.url, 0, 0, repeat, source.policy)
+            }
             c.requested = ""
         }
+    }
+}
+
+/// Script and controller traversals own their crossings until the new
+/// document commits. Only the controller has already checked beforeunload.
+priv fn start_traversal(mut c: Cdp, mut p: web.Page, f: u32, url: str, source: web.NavigationSource,
+    revision: u64, approved: bool) needs { jsjit.RunGenerated } fails { CdpError } {
+    let doc = c.frames[f].doc
+    let result = try navigate(mut c, mut p, f, url, source.url, 0, 0, true, source.policy, approved)
+    let error = match result {
+        .Err(e) => e.message.clone()
+        .Ok(.Some(body)) => j_str(std.json.Value.parse(body) ?? .Null, "errorText")
+        .Ok(.None) => ""
+    }
+    if error != "" {
+        p.host.cancel_journey(c.window, doc, revision)
+        p.host.view_at(doc) { v => v.arrival = .Auto }
+        fail cdp_fail(error)
+    }
+    if c.frames[f].pending_request != 0 || f == 0 && c.nav.is_some() {
+        c.frames[f].traversal = .Some(revision)
     }
 }
 
@@ -672,20 +697,7 @@ priv fn history_to(mut c: Cdp, mut p: web.Page, n: u64) -> str needs { jsjit.Run
         c.frames[f].go = .None
         // A restored srcdoc already has its content.
         let .Some(r) = p.take_refresh(doc) else { inline = true; continue }
-        let result = try navigate(mut c, mut p, f, r.1, r.2.url, 0, 0, true, r.2.policy, true)
-        let error = match result {
-            .Err(e) => e.message.clone()
-            .Ok(.Some(body)) => j_str(std.json.Value.parse(body) ?? .Null, "errorText")
-            .Ok(.None) => ""
-        }
-        if error != "" {
-            p.host.cancel_journey(c.window, doc, plan.revision)
-            p.host.view_at(doc) { v => v.arrival = .Auto }
-            fail cdp_fail(error)
-        }
-        if c.frames[f].pending_request != 0 || f == 0 && c.nav.is_some() {
-            c.frames[f].traversal = .Some(plan.revision)
-        }
+        start_traversal(mut c, mut p, f, r.1, r.2, plan.revision, true)?
     }
     // Publish the inline document's loader before the caller starts waiting.
     if inline { sync_frames(mut c, mut p) }
