@@ -721,3 +721,80 @@ test "manual slotchange tracks replacements and order but skips unchanged lists"
         """, "B|I|BI|IB|")?
     }
 }
+
+test "manual slots distinguish both colliding assignment lists and ignore exact repeats" {
+    provide { jsjit.RunGenerated.Off } {
+    // Document, doctype, html, head, body, host, root and slot precede nodes 8 through 16.
+    verify_page("<div></div>", """
+        var out='';
+        const host=doc.body.firstChild, root=host.attachShadow({mode:'open',slotAssignment:'manual'});
+        const slot=doc.createElement('slot'), nodes=[];
+        root.append(slot);
+        for(let i=8;i<=16;i++){
+            const child=doc.createElement('span');
+            nodes[i]=child; host.append(child)
+        }
+        const assign=ids=>slot.assign(...ids.map(i=>nodes[i]));
+        slot.addEventListener('slotchange',()=>out+=slot.assignedNodes().map(n=>nodes.indexOf(n)).join(','));
+        assign([8,12,16,11,13,14,15,10,9]);
+        Promise.resolve().then(()=>{out+='|'; assign([9,12,8,11,10,16,13,14,15])})
+            .then(()=>{out+='|'; assign([8,9,10,11,12,13,14])})
+            .then(()=>{out+='|'; assign([8,15,9,10,11,12,13,14])})
+            .then(()=>{out+='|'; assign([8,15,9,10,11,12,13,14])})
+        """, "8,12,16,11,13,14,15,10,9|9,12,8,11,10,16,13,14,15|8,9,10,11,12,13,14|8,15,9,10,11,12,13,14|")?
+    }
+}
+
+test "named slots signal only changed assignments on subtree insertion, moves and removal" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<div><b></b></div>", """
+        var out='';
+        const host=doc.body.firstChild, root=host.attachShadow({mode:'open'});
+        const a=doc.createElement('slot'), b=doc.createElement('slot'), wrap=doc.createElement('section');
+        a.name=b.name=host.firstChild.slot=String.fromCharCode(0xd800);
+        for(const s of [a,b]) s.addEventListener('slotchange',()=>out+=(s===a?'a':'b')+s.assignedNodes().length);
+        wrap.append(b); root.append(a);
+        Promise.resolve().then(()=>{
+            out+='|';
+            const f=doc.createDocumentFragment();
+            f.append(wrap,doc.createElement('i')); root.prepend(f)
+        }).then(()=>{out+='|'; root.moveBefore(wrap,a)})
+          .then(()=>{out+='|'; root.moveBefore(a,wrap)})
+          .then(()=>{out+='|'; a.remove()})
+          .then(()=>{out+='|'; wrap.remove()})
+        """, "a1|b1a0||a1b0|b1a0|b0")?
+    }
+}
+
+test "moving a host child signals only a change to the ordered assigned nodes" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<div><b></b><i></i><u></u></div>", """
+        var out='';
+        const host=doc.body.firstChild, [a,b,c]=host.children, root=host.attachShadow({mode:'open'});
+        const s=doc.createElement('slot');
+        b.slot='unmatched';
+        s.addEventListener('slotchange',()=>out+=s.assignedNodes().map(n=>n.tagName).join(''));
+        root.append(s);
+        Promise.resolve().then(()=>{out+='|'; host.moveBefore(a,b)})
+            .then(()=>{out+='|'; host.moveBefore(a,c)})
+            .then(()=>{out+='|'; host.moveBefore(c,a)})
+            .then(()=>{out+='|'; host.moveBefore(a,a)})
+        """, "BU|||UB|")?
+    }
+}
+
+test "renaming the first slot transfers duplicate names and removing its name restores the default" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<div><b></b><i></i></div>", """
+        var out='';
+        const host=doc.body.firstChild, root=host.attachShadow({mode:'open'});
+        const a=doc.createElement('slot'), b=doc.createElement('slot');
+        b.name=host.lastChild.slot=String.fromCharCode(0xd801);
+        for(const s of [a,b]) s.addEventListener('slotchange',()=>out+=(s===a?'a':'b')+(s.assignedNodes()[0]?.tagName||'-'));
+        root.append(a,b);
+        Promise.resolve().then(()=>{out+='|'; a.name=b.name})
+            .then(()=>{out+='|'; a.name=b.name})
+            .then(()=>{out+='|'; a.removeAttribute('name')})
+        """, "aBbI|aIb-||aBbI")?
+    }
+}

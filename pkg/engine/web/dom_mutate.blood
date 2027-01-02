@@ -140,9 +140,13 @@ priv fn insert_one(mut rt: js.Runtime, parent: base.NodeId, n: base.NodeId, befo
     let owner = doc_of(rt.host.doc, parent)
     let connected = rt.host.doc.is_connected(parent)
     if rt.host.doc.nodes[n.ix].owner != owner { adopt_tree(mut rt, n, owner) }
+    let slots = tree_slots(rt.host, parent, n)
     rt.host.doc.insert_new(parent, n, before)
     let preferred = inserted_choice(rt.host.doc, n, base.NO_NODE)
-    if rt.host.doc.shadows > 0 { slots_inserted(mut rt, parent, n) }
+    if rt.host.doc.shadows > 0 {
+        slots_inserted(mut rt, parent, n)
+        diff_slots(mut rt, slots)
+    }
     if rt.host.dom.custom.active() { custom_inserted(mut rt, n, connected) }
     if !rt.host.dom.form_customs.is_empty() { check_forms(mut rt) }
     if record && (rt.host.observe || rt.host.dom.watched.len() > 0) { record_children(mut rt, parent, [n], [], prev, before) }
@@ -170,12 +174,24 @@ priv fn insert_all(mut rt: js.Runtime, parent: base.NodeId, list: [base.NodeId],
     let owner = doc_of(rt.host.doc, parent)
     let connected = rt.host.doc.is_connected(parent)
     let preferred = base.NO_NODE
+    let slots = SlotSnapshot {}
+    if rt.host.doc.shadows > 0 {
+        for n in list {
+            if holds_slot(rt.host.doc, n) {
+                slots = slot_snapshot(rt.host, shadow_tree(rt.host.doc, parent))
+                break
+            }
+        }
+    }
     for n in list {
         if rt.host.doc.nodes[n.ix].owner != owner { adopt_tree(mut rt, n, owner) }
         rt.host.doc.insert_new(parent, n, before)
         preferred = inserted_choice(rt.host.doc, n, preferred)
     }
-    if rt.host.doc.shadows > 0 { for n in list { slots_inserted(mut rt, parent, n) } }
+    if rt.host.doc.shadows > 0 {
+        for n in list { slots_inserted(mut rt, parent, n) }
+        diff_slots(mut rt, slots)
+    }
     if rt.host.dom.custom.active() { for n in list { custom_inserted(mut rt, n, connected) } }
     if !rt.host.dom.form_customs.is_empty() { check_forms(mut rt) }
     if record && (rt.host.observe || rt.host.dom.watched.len() > 0) { record_children(mut rt, parent, list, [], prev, before) }
@@ -263,9 +279,14 @@ priv fn take_out(mut rt: js.Runtime, n: base.NodeId, record: bool, known: u32 = 
     let custom = rt.host.dom.custom.active()
     let connected = custom && rt.host.doc.is_connected(n)
     let slot = if rt.host.doc.shadows > 0 { slot_of(rt.host, n) } else { base.NO_NODE }
+    let slots = tree_slots(rt.host, parent, n)
     rt.host.doc.remove(n)
     clear_detached_modals(mut rt.host)
-    if rt.host.doc.shadows > 0 { slots_removed(mut rt, parent, n, slot) }
+    if rt.host.doc.shadows > 0 {
+        if slot.is_some() { signal_slot(mut rt, slot) }
+        fallback_changed(mut rt, parent)
+        diff_slots(mut rt, slots)
+    }
     if connected { custom_removed(mut rt, n) }
     if !rt.host.dom.form_customs.is_empty() { check_forms(mut rt) }
     if (rt.host.observe || rt.host.dom.watched.len() > 0) {
@@ -386,12 +407,27 @@ pub fn move_node(mut rt: js.Runtime, parent: base.NodeId, node: base.NodeId, chi
     if rt.host.dom.live_ranges > 0 { ranges_removing(mut rt, node) }
     if rt.host.dom.live_iterators > 0 { iterators_removing(mut rt, node) }
     let slot = if rt.host.doc.shadows > 0 { slot_of(rt.host, node) } else { base.NO_NODE }
+    let assigned: Vec<base.NodeId> = if from == parent && slot.is_some() { slot_nodes(rt.host, slot) } else { [] }
+    let source = tree_slots(rt.host, from, node)
+    let target = if from != parent && shadow_tree(rt.host.doc, parent) != source.root {
+        tree_slots(rt.host, parent, node)
+    } else { SlotSnapshot {} }
     rt.host.doc.remove(node)
-    if rt.host.doc.shadows > 0 { slots_removed(mut rt, from, node, slot) }
     if rt.host.dom.live_ranges > 0 && before.is_some() { ranges_inserted(mut rt, parent, before, 1) }
     let left = if before.is_some() { rt.host.doc.at(before).prev } else { rt.host.doc.at(parent).last }
     rt.host.doc.insert(parent, node, before)
-    if rt.host.doc.shadows > 0 { slots_inserted(mut rt, parent, node) }
+    if rt.host.doc.shadows > 0 {
+        if from != parent {
+            if slot.is_some() { signal_slot(mut rt, slot) }
+            fallback_changed(mut rt, from)
+            slots_inserted(mut rt, parent, node)
+        } else if before != next {
+            if slot.is_some() && assigned != slot_nodes(rt.host, slot) { signal_slot(mut rt, slot) }
+            fallback_changed(mut rt, parent)
+        }
+        diff_slots(mut rt, source)
+        diff_slots(mut rt, target)
+    }
     if rt.host.dom.custom.active() && rt.host.doc.is_connected(node) { custom_moved(mut rt, node) }
     if !rt.host.dom.form_customs.is_empty() { check_forms(mut rt) }
     if (rt.host.observe || rt.host.dom.watched.len() > 0) {
@@ -477,7 +513,9 @@ pub fn put_attr_owned(mut rt: js.Runtime, n: base.NodeId, name: base.Atom, ns: d
     let old: Option<dom.DomString> = if find_attr_ns(rt.host.doc, n, ns, name) is .Some(i) { .Some(rt.host.doc.attr_data(rt.host.doc.at(n).attrs[i])) } else { .None }
     if rt.host.dom.watched.len() > 0 { record_attr(mut rt, n, name, ns, old) }
     let kept = value.clone()
+    let slots = name_slots(rt.host, n, name, ns)
     rt.host.doc.set_attr_in_owned(n, name, ns, prefix, move value.text, value.raw)
+    diff_slots(mut rt, slots)
     attr_steps(mut rt, n, name, ns, old, .Some(move kept))
 }
 
@@ -492,7 +530,9 @@ pub fn drop_attr(mut rt: js.Runtime, n: base.NodeId, name: base.Atom, ns: dom.Na
     let old: Option<dom.DomString> = .Some(rt.host.doc.attr_data(rt.host.doc.at(n).attrs[i]))
     if rt.host.dom.watched.len() > 0 { record_attr(mut rt, n, name, ns, old) }
     if rt.host.dom.attr_nodes.contains(n.ix) { detach_attr_node(mut rt, n, name, ns) }
+    let slots = name_slots(rt.host, n, name, ns)
     rt.host.doc.remove_attr_in(n, name, ns)
+    diff_slots(mut rt, slots)
     attr_steps(mut rt, n, name, ns, old, .None)
 }
 
@@ -506,7 +546,7 @@ priv fn attr_steps(mut rt: js.Runtime, n: base.NodeId, name: base.Atom, ns: dom.
     if !(ns.ns is .None) { return }
     if !rt.host.dom.form_customs.is_empty() && (name == base.atom.FORM || name == base.atom.ID || name == base.atom.DISABLED) { check_forms(mut rt) }
     event_attribute_changed(mut rt, n, name)
-    if rt.host.doc.shadows > 0 { slots_attr(mut rt, n, name, old, now) }
+    if rt.host.doc.shadows > 0 && name == base.atom.SLOT { slots_attr(mut rt, n, old) }
     rt.host.attr_changed(n, name)
     queue_images(mut rt)
 }

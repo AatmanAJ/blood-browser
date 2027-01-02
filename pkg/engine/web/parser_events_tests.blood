@@ -220,3 +220,9 @@ test "markup: a detached toggle consumes the deferred template toggle" {
         """, 2)? == "\"openopen insert\""
     }
 }
+
+test "markup: parser slot delivery does not replay unrelated script assignments" {
+    provide { jsjit.RunGenerated.Off } {
+    assert heard("<div id=h>x</div><script>let s=document.createElement('slot');s.onslotchange=()=>L.push('script');h.attachShadow({mode:'open'}).append(s)</script><div><template shadowrootmode=open><slot onslotchange='L.push(1)'></slot></template>y</div>", "script 1 ready window")? == "\"script 1 ready window\""
+    }
+}
