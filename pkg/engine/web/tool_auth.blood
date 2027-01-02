@@ -434,7 +434,10 @@ priv fn test_credentials(mut rt: js.Runtime, create: bool, opts: js.Value, optio
     if !opts.is_object() { fail rt.type_error("Expected publicKey options") }
     if !create {
         let mediation = rt.get_str(options,"mediation")?
-        if mediation.is_string() && rt.to_utf8(mediation) == "conditional" { fail auth_error(mut rt,"NotSupportedError") }
+        if !mediation.is_undefined() {
+            let mode = rt.to_string(mediation)?
+            if rt.to_utf8(mode) == "conditional" { fail auth_error(mut rt,"NotSupportedError") }
+        }
     }
     let rp = if create {
         let entity = rt.get_str(opts,"rp")?

@@ -153,10 +153,12 @@ await withPage('data:text/html,initial', async ({ page, send, sessionId, event, 
   assert.equal((await evaluate('register()'))[3], -7);
   const [original] = await credentials();
   const beforeGet = log.length;
-  assert.equal(await evaluate(`navigator.credentials.get({mediation:'conditional',
-    publicKey:{rpId:'example.co.uk',challenge}}).then(()=>'signed', e=>e.name)`), 'NotSupportedError');
-  sameCredential((await credentials())[0], original);
-  assert.equal(notices(beforeGet).length, 0);
+  for (const mediation of ["'conditional'", "new String('conditional')", "({toString: () => 'conditional'})"]) {
+    assert.equal(await evaluate(`navigator.credentials.get({mediation:${mediation},
+      publicKey:{rpId:'example.co.uk',challenge}}).then(()=>'signed', e=>e.name)`), 'NotSupportedError');
+    sameCredential((await credentials())[0], original);
+    assert.equal(notices(beforeGet).length, 0);
+  }
   await evaluate('login()');
   const normal = { ...original, signCount: original.signCount + 1 };
   checkEvent('credentialAsserted', normal);
