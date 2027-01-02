@@ -230,11 +230,14 @@ priv fn same_variant(a: Metadata, b: Metadata) -> bool {
     a.url == b.url && a.partition == b.partition && a.vary == b.vary && a.absent == b.absent
 }
 
+priv fn query_aliases(a: Metadata, b: Metadata) -> bool {
+    search_match(a.url, b.url, a.headers) || search_match(b.url, a.url, b.headers)
+}
+
 /// Two keys can select the same request unless a field constrained by both
 /// disagrees. A field omitted from either Vary list imposes no shared constraint.
 priv fn variants_overlap(a: Metadata, b: Metadata) -> bool {
-    if a.partition != b.partition { return false }
-    if !search_match(a.url, b.url, a.headers) && !search_match(b.url, a.url, b.headers) { return false }
+    if a.partition != b.partition || !query_aliases(a, b) { return false }
     for field in a.vary {
         if header_get(b.vary, field.name) is .Some(value) {
             if field.value != value || a.absent.contains(field.name) != b.absent.contains(field.name) { return false }
@@ -452,6 +455,7 @@ pub fn Io.cache_try(mut io: Io, j: u32) -> bool needs { std.sys.Fs, std.sys.Net,
                 }
                 if !validators.is_empty() {
                     io.jobs[ji].validation_save = .Write
+                    io.jobs[ji].validation_aliases = []
                     io.jobs[ji].extra.append_move(move validators)
                     io.jobs[ji].keep.push(move k)
                 }
@@ -511,6 +515,9 @@ priv fn Io.cache_answer(mut io: Io, j: u32, move k: CacheKeep, action: CacheSave
     io.job_free(j)
 }
 
+/// Bound disk lookups when many query aliases race one validation.
+priv const MAX_VALIDATION_ALIASES: u64 = 8
+
 /// A write supersedes only the matching variant in memory. Other variants
 /// can finish revalidation but must leave the newer URL-wide disk slot alone.
 priv fn Io.retire_variant(mut io: Io, meta: Metadata, takes_disk: bool) {
@@ -520,8 +527,16 @@ priv fn Io.retire_variant(mut io: Io, meta: Metadata, takes_disk: bool) {
         let pending: view Metadata = io.jobs[i].keep[0].meta
         if same_variant(pending, meta) {
             io.jobs[i].validation_save = .Discard
-        } else if takes_disk && pending.url == meta.url && io.jobs[i].validation_save is .Write {
-            io.jobs[i].validation_save = .Restore
+        } else if takes_disk && !(io.jobs[i].validation_save is .Discard) {
+            if pending.url == meta.url {
+                io.jobs[i].validation_save = .Restore
+            } else if pending.partition == meta.partition && query_aliases(pending, meta) {
+                // The 304 may broaden Vary. Remember each competing URL even
+                // if its entry is evicted before the validation completes.
+                if io.jobs[i].validation_aliases.len() <= MAX_VALIDATION_ALIASES && !io.jobs[i].validation_aliases.contains(meta.url) {
+                    io.jobs[i].validation_aliases.push(meta.url.clone())
+                }
+            }
         }
     }
 }
@@ -532,19 +547,29 @@ priv fn Cache.disk_entry(cache: Cache, url: str) -> Option<CacheKeep> needs { st
     cache_load(cache.dir, url, cache.limit)
 }
 
+priv fn Cache.remove_disk_variant(cache: Cache, meta: Metadata) needs { std.sys.Fs } {
+    if meta.disk && cache.disk_entry(meta.url) is .Some(disk) && same_variant(disk.meta, meta) {
+        cache.remove_disk(meta.url)
+    }
+}
+
 /// Retire the original key at headers so another request cannot restore it
 /// while the body of a replacement with different Vary fields is arriving.
 priv fn retire_selected_variant(mut io: Io, ji: u64) needs { std.sys.Fs } {
     if io.jobs[ji].validation_save is .Discard { return }
     if move (try io.jobs[ji].keep.pop()) is .Ok(k) {
         io.retire_variant(k.meta, false)
-        if k.meta.disk && io.cache.disk_entry(k.meta.url) is .Some(disk) && same_variant(disk.meta, k.meta) {
-            io.cache.remove_disk(k.meta.url)
-        }
+        io.cache.remove_disk_variant(k.meta)
     }
 }
 
-priv fn Io.variant_in_use(io: Io, meta: Metadata) -> bool needs { std.sys.Fs } {
+priv fn Io.variant_in_use(io: Io, ji: u64, meta: Metadata) -> bool needs { std.sys.Fs } {
+    let aliases: view Vec<str> = io.jobs[ji].validation_aliases
+    let shared_slot = io.jobs[ji].validation_save is .Restore
+    if !shared_slot && aliases.is_empty() { return false }
+    if aliases.len() > MAX_VALIDATION_ALIASES { return true }
+    // Include exact entries reached by the rebuilt key's No-Vary-Search,
+    // as well as entries whose own query rules match the rebuilt key.
     for slot in io.cache.slots {
         if slot.keep is .Some(k) && variants_overlap(k.meta, meta) { return true }
     }
@@ -553,7 +578,10 @@ priv fn Io.variant_in_use(io: Io, meta: Metadata) -> bool needs { std.sys.Fs } {
         if variants_overlap(io.jobs[i].keep[0].meta, meta) { return true }
     }
     // The competing write may already have been evicted from memory.
-    if io.cache.disk_entry(meta.url) is .Some(disk) { return variants_overlap(disk.meta, meta) }
+    if shared_slot && io.cache.disk_entry(meta.url) is .Some(disk) && variants_overlap(disk.meta, meta) { return true }
+    for i in 0..aliases.len() {
+        if io.cache.disk_entry(aliases[i]) is .Some(disk) && variants_overlap(disk.meta, meta) { return true }
+    }
     false
 }
 
@@ -567,6 +595,11 @@ pub fn Io.cache_revalidated(mut io: Io, j: u32, headers: Vec<Header>) needs { st
     // Retire disk restores and competing validations of the original key
     // before the merge can change it.
     if !(action is .Discard) { io.retire_variant(k.meta, false) }
+    if action is .Write && !io.jobs[j.to_u64()].validation_aliases.is_empty() {
+        // A conflicting alias can prevent the rewrite. Retire only the
+        // selected disk copy before the merge changes its key.
+        io.cache.remove_disk_variant(k.meta)
+    }
     let replaced:Set<str> = Set.new()
     for h in headers {
         if h.name == "content-length" || h.name == "set-cookie" || h.name == "content-encoding" { continue }
@@ -580,8 +613,7 @@ pub fn Io.cache_revalidated(mut io: Io, j: u32, headers: Vec<Header>) needs { st
         if !io.cache_variant(j.to_u64(), mut k.meta, headers) {
             if action is .Write { io.cache_invalidate(k.meta.url) }
             action = .Discard
-        } else if action is .Restore && io.variant_in_use(k.meta) {
-            // The new key itself can collide with the competing write.
+        } else if io.variant_in_use(j.to_u64(), k.meta) {
             action = .Discard
         } else {
             io.retire_variant(k.meta, action is .Write)

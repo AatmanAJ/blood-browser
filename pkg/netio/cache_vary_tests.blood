@@ -172,9 +172,9 @@ test "304 cannot promote a private body even when it replaces Cache-Control" {
     }
 }
 
-priv fn variant_job(mut io: Io, mode: CacheMode) -> u32 fails { std.Malformed } {
-    let req = Request { url: VARY_URL, cache: mode }
-    io.job_place(Job { req: move req, url: std.url.parse(VARY_URL)?, method: "GET", phase: .Waiting })
+priv fn variant_job(mut io: Io, mode: CacheMode, url: str = VARY_URL) -> u32 fails { std.Malformed } {
+    let req = Request { url: net.own(url), cache: mode }
+    io.job_place(Job { req: move req, url: std.url.parse(url)?, method: "GET", phase: .Waiting })
 }
 
 priv fn seed_variant(mut io: Io, age: u64, by_language: bool = false) needs { std.sys.Fs } fails { std.Malformed } {
@@ -382,7 +382,7 @@ test "variant overlap respects query aliases and distinguishes absent from empty
     assert !variants_overlap(en, fr) && variants_overlap(en, missing)
 }
 
-priv fn check_delayed_vary(dir: str, by_language: bool, validate_fr: bool = false)
+priv fn check_delayed_vary(dir: str, by_language: bool, validate_fr: bool = false, french_url: str = VARY_URL, vary: str = "")
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process }
     fails { std.Malformed, std.sys.IoError } {
     let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
@@ -393,7 +393,7 @@ priv fn check_delayed_vary(dir: str, by_language: bool, validate_fr: bool = fals
     seed_variant(mut io, 3600, true)?
     let a = start_validation(mut io)?
     io.config.accept_language = "fr"
-    let c = variant_job(mut io, .Default)?
+    let c = variant_job(mut io, .Default, french_url)?
     assert !io.cache_try(c) && io.jobs[c.to_u64()].keep.is_empty()
     let sent = io.job_headers(c.to_u64(), false)
     io.jobs[c.to_u64()].sent = move sent
@@ -410,14 +410,14 @@ priv fn check_delayed_vary(dir: str, by_language: bool, validate_fr: bool = fals
     }
     let pending = NONE
     if validate_fr {
-        pending = variant_job(mut io, .NoCache)?
+        pending = variant_job(mut io, .NoCache, french_url)?
         assert !io.cache_try(pending)
         let validating = io.job_headers(pending.to_u64(), false)
         assert header_all(validating, "if-none-match") == "\"fr\""
         io.jobs[pending.to_u64()].sent = move validating
         check_empty_cache(io.cache)
     }
-    assert !io.job_head(a, 304, "Not Modified", [Header { name: "vary", value: "" }], "http/1.1")
+    assert !io.job_head(a, 304, "Not Modified", [Header { name: "vary", value: net.own(vary) }], "http/1.1")
     assert events.try_recv() is .Ok(.Head { .. })
     assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("en")
     if validate_fr {
@@ -426,10 +426,35 @@ priv fn check_delayed_vary(dir: str, by_language: bool, validate_fr: bool = fals
         assert events.try_recv() is .Ok(.Head { .. })
         assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("fr")
     }
-    let hit = variant_job(mut io, .Default)?
+    if !dir.is_empty() && french_url != VARY_URL {
+        let original = cache_load(dir, VARY_URL, 65536)
+        if vary.is_empty() { assert original.is_none() }
+        else { assert original is .Some(en) && en.bytes == std.bytes.of_str("en") }
+        let .Some(disk) = cache_load(dir, french_url, 65536) else { assert false; return }
+        assert disk.bytes == std.bytes.of_str("fr")
+    }
+    let hit = variant_job(mut io, .Default, french_url)?
     assert io.cache_try(hit)
     assert events.try_recv() is .Ok(.Head { .. })
     assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("fr")
+}
+
+test "a delayed 304 clearing Vary cannot shadow a newer No-Vary-Search query alias" {
+    provide { std.sys.Host } {
+        let alias = "https://example.test/language?a=2"
+        check_delayed_vary("", true, false, alias)?
+        check_delayed_vary("", true, true, alias)?
+    }
+}
+
+test "a delayed 304 cannot shadow an evicted query alias or overwrite its disk slot" {
+    provide { std.sys.Host } {
+        for vary in ["", "Accept-Language"] {
+            let dir = std.test.TempDir.new()?
+            defer dir.close_quiet()
+            check_delayed_vary(dir.path(), true, false, "https://example.test/language?a=2", vary)?
+        }
+    }
 }
 
 test "a delayed 304 clearing Vary cannot shadow a newer language variant in memory" {
