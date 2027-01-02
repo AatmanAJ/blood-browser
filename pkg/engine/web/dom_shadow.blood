@@ -250,8 +250,11 @@ pub fn HTMLSlotElement_assign(mut rt: js.Runtime, this: base.NodeId, nodes: Vec<
         let n = match nodes[i] { .Element(x) => x, .Text(x) => x }
         if list.contains(n) { continue }
         if rt.host.dom.manual_slot.lookup(n.ix) is .Some(other) {
-            // A detached slot can also take a child from another root.
-            if rt.host.doc.root_of(other) != root && slot_of(rt.host, n) == other { signal_slot(mut rt, other) }
+            // Transferring a manual assignment cannot change named distribution.
+            let other_root = shadow_tree(rt.host.doc, other)
+            if other_root != root && other_root.is_some() && has_flag(rt.host.doc, other_root, dom.F_SHADOW_MANUAL_SLOTS) && slot_of(rt.host, n) == other {
+                signal_slot(mut rt, other)
+            }
             let rest = rt.host.dom.manual.remove(other.ix) ?? []
             rest.retain { x => x != n }
             rt.host.dom.manual.insert(other.ix, move rest)

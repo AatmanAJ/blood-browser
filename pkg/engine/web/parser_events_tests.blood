@@ -226,3 +226,15 @@ test "markup: parser slot delivery does not replay unrelated script assignments"
     assert heard("<div id=h>x</div><script>let s=document.createElement('slot');s.onslotchange=()=>L.push('script');h.attachShadow({mode:'open'}).append(s)</script><div><template shadowrootmode=open><slot onslotchange='L.push(1)'></slot></template>y</div>", "script 1 ready window")? == "\"script 1 ready window\""
     }
 }
+
+test "markup: an earlier parsed slot notifies the script-created slot it empties" {
+    provide { jsjit.RunGenerated.Off } {
+    // The parser continues inside section, before the slot appended to the root.
+    let start = "<div id=h><i slot=x></i><template shadowrootmode=open><section><script>const host=document.getElementById('h'), later=document.createElement('slot');later.name='x';later.onslotchange=()=>L.push('later'+later.assignedNodes().length);host.shadowRoot.append(later)</script>"
+    let end = "<slot name=x onslotchange='L.push(\"first\"+this.assignedNodes().length)'></slot></section></template></div>"
+    assert heard("$start$end", "later1 first1 later0 ready window")? == "\"later1 first1 later0 ready window\""
+    // Once a script has already emptied the slot, parsing must not report the loss twice.
+    let remove = "<script>host.firstChild.remove()</script>"
+    assert heard("$start$remove$end", "later1 later0 ready window")? == "\"later1 later0 ready window\""
+    }
+}

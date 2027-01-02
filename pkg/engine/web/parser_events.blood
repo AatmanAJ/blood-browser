@@ -226,20 +226,28 @@ priv fn element_waits(mut h: Host, opens: u32) -> bool {
     false
 }
 
-/// Parser appends bypass insert_node. At the end of parsing, only new
-/// children need a signal. Script mutations have already compared full lists.
+/// Parser appends bypass insert_node. Compare both sides of each assignment
+/// with the last notification, including slots displaced by an earlier slot.
 priv fn slots_parsed(mut rt: js.Runtime) {
+    let previous = std.mem.replace(mut rt.host.dom.slot_counts, base.IdIndex {})
     for i in 0..rt.host.doc.nodes.len() {
         let n = base.NodeId { ix: i.to_u32() }
         if !is_slot(rt.host.doc, n) || !connected(rt.host.doc, n) { continue }
         for child in slot_nodes(rt.host, n) {
-            if rt.host.dom.slot_counts.lookup(child.ix) != .Some(n.ix) {
+            if previous.lookup(child.ix) != .Some(n.ix) {
                 signal_slot(mut rt, n)
                 break
             }
         }
     }
-    rt.host.dom.slot_counts.clear()
+    for child in previous.keys_view() {
+        let .Some(ix) = previous.lookup(child) else { continue }
+        if child >= rt.host.doc.nodes.len() || ix >= rt.host.doc.nodes.len() { continue }
+        let old = base.NodeId { ix }
+        if is_slot(rt.host.doc, old) && slot_of(rt.host, base.NodeId { ix: child }) != old {
+            signal_slot(mut rt, old)
+        }
+    }
 }
 
 /// Handlers in markup for what a style sheet starts. Their code may be the first on a page.

@@ -245,6 +245,17 @@ priv fn notify_observers(mut rt: js.Runtime) needs { jsjit.RunGenerated } {
     // reported in this realm. The parser can append more between scripts.
     if !signals.is_empty() && !rt.host.view.scripts.dom_ready && (rt.host.view.scripts.slots || !rt.host.view.parser.is_empty()) {
         rt.host.view.scripts.slots = true
+        // Replace all notified assignments as a batch, including slots that
+        // lost their last child. Unreported slots keep their previous entries.
+        if !rt.host.dom.slot_counts.is_empty() {
+            let changed: Set<u32> = Set.new()
+            for slot in signals { let _ = changed.insert(slot.ix) }
+            let stale: Vec<u32> = []
+            for child in rt.host.dom.slot_counts.keys_view() {
+                if rt.host.dom.slot_counts.lookup(child) is .Some(ix) && changed.contains(ix) { stale.push(child) }
+            }
+            for child in stale { let _ = rt.host.dom.slot_counts.remove(child) }
+        }
         for slot in signals {
             for child in slot_nodes(rt.host, slot) { rt.host.dom.slot_counts.insert(child.ix, slot.ix) }
         }

@@ -798,3 +798,22 @@ test "renaming the first slot transfers duplicate names and removing its name re
         """, "aBbI|aIb-||aBbI")?
     }
 }
+
+test "a detached slot taking a manual assignment leaves named distribution unchanged" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<div><b></b></div><div><i></i></div>", """
+        var out='';
+        const [a,b]=doc.body.children, x=a.firstChild, y=b.firstChild;
+        const s=doc.createElement('slot'), m=doc.createElement('slot'), detached=doc.createElement('slot');
+        s.onslotchange=()=>out+='s'+s.assignedNodes().length;
+        m.onslotchange=()=>out+='m'+m.assignedNodes().length;
+        a.attachShadow({mode:'open'}).append(s);
+        b.attachShadow({mode:'open',slotAssignment:'manual'}).append(m);
+        s.assign(x); m.assign(y);
+        Promise.resolve().then(()=>{
+            out+='|'; detached.assign(x,y);
+            if(x.assignedSlot!==s || y.assignedSlot!==null || detached.assignedNodes().length) out+='bad'
+        })
+        """, "s1m1|m0")?
+    }
+}
