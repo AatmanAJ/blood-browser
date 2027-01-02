@@ -158,8 +158,10 @@ priv fn build(tree: layout.Tree, doc: dom.Document, st: css.Styles, snapshot: bo
     }
     if n == 0 { return sc }
     place_boxes(tree, mut sc)
-    find_canvas(tree, doc, st, mut sc)
-    stack_items(tree, doc, st, mut sc, snapshot)
+    let html = doc.nodes[doc.root.ix].first
+    while html.is_some() && !(doc.nodes[html.ix].kind is .Element) { html = doc.nodes[html.ix].next }
+    find_canvas(tree, doc, st, mut sc, html)
+    stack_items(tree, doc, st, mut sc, snapshot, html)
     if !snapshot { index_inline_items(tree, mut sc) }
     plan_depth(mut sc,tree,st)
     if !snapshot { measure_ink(tree, doc, st, mut sc) }
@@ -194,9 +196,7 @@ priv fn place_boxes(tree: layout.Tree, mut sc: Scene) {
 
 /// The root element's background covers the whole canvas, or `<body>`'s when the root has none
 /// (css-backgrounds 2.11.2). The same goes for `overflow` and the viewport.
-priv fn find_canvas(tree: layout.Tree, doc: dom.Document, st: css.Styles, mut sc: Scene) {
-    let html = doc.nodes[doc.root.ix].first
-    while html.is_some() && !(doc.nodes[html.ix].kind is .Element) { html = doc.nodes[html.ix].next }
+priv fn find_canvas(tree: layout.Tree, doc: dom.Document, st: css.Styles, mut sc: Scene, html: base.NodeId) {
     if html.is_none() || html.ix >= tree.of_node.len() { return }
     let hb = tree.of_node[html.ix]
     if hb == 0 || hb >= tree.boxes.len() { return }
@@ -221,7 +221,7 @@ priv fn has_background(s: css.ComputedStyle) -> bool {
 }
 
 /// Walk the tree once, giving every box its item and sorting items into their contexts.
-priv fn stack_items(tree: layout.Tree, doc: dom.Document, st: css.Styles, mut sc: Scene, snapshot: bool) {
+priv fn stack_items(tree: layout.Tree, doc: dom.Document, st: css.Styles, mut sc: Scene, snapshot: bool, document_element: base.NodeId) {
     let overlays: Vec<(u64,u32)> = []
     sc.items.push(Item { box: 0, z: 0, context: true, changes_canvas: false, kids: [], frags: [], reach: EMPTY })
     // (box, item that paints it unless it starts its own, context its items belong to)
@@ -239,7 +239,7 @@ priv fn stack_items(tree: layout.Tree, doc: dom.Document, st: css.Styles, mut sc
             let top = if tree.boxes[b].parent == 0 && !doc.top_layer.is_empty() {
                 doc.top_layer.lookup(tree.boxes[b].node.ix) ?? 0
             } else { 0 }
-            let root = snapshot && tree.boxes[b].pseudo is .None && tree.boxes[b].node.is_some() && doc.is_element(tree.boxes[b].node, base.atom.HTML)
+            let root = snapshot && tree.boxes[b].pseudo is .None && document_element.is_some() && tree.boxes[b].node.ix == document_element.ix
             let own = root || top != 0 || makes_context(tree, s, b) || preserve_depth(st,tree.boxes[b].style,s) || hides_back(st,tree.boxes[b].style)
             // DevTools numbers the root element, frames and scrolling layers
             // separately even when they need no separate paint surface.

@@ -78,6 +78,14 @@ try {
   for (const invalid of [{}, { computedStyles: false }, { computedStyles: [1] }, { computedStyles: ['not-a-property'] }, { computedStyles: [], includePaintOrder: 'yes' }]) {
     await assert.rejects(capture(invalid), /computedStyles|includePaintOrder|Invalid parameters|invalid CSS property/);
   }
+  // Only the document element gets a stacking context by virtue of being the root.
+  await page.eval("document.body.appendChild(document.createElement('html')).textContent='nested'");
+  {
+    const { documents: [{ nodes, layout }], strings } = await capture({ computedStyles: [], includePaintOrder: true });
+    const html = layout.nodeIndex.flatMap((node, row) => strings[nodes.nodeName[node]] === 'HTML'
+      ? [[layout.stackingContexts.index.includes(row), layout.paintOrders[row]]] : []);
+    assert.deepEqual(html, [[true, 1], [false, 1]]);
+  }
   await page.eval(`
     document.title = 'Demo "quoted"';
     document.body.innerHTML = \`
