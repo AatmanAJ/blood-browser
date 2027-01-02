@@ -242,6 +242,9 @@ test "markup: an earlier parsed slot notifies the script-created slot it empties
     assert heard("$start$first<script>host.append(host.firstChild.cloneNode());$rename</script>$end", "later1 first2 later0 job first0 later2 ready window")? == "\"later1 first2 later0 job first0 later2 ready window\""
     assert heard("$start$first<script>host.firstChild.replaceWith(host.firstChild.cloneNode());$rename</script>$end", "later1 first1 later0 job first0 later1 ready window")? == "\"later1 first1 later0 job first0 later1 ready window\""
     assert heard("$start$first<script>host.firstChild.remove();$rename</script>$end", "later1 first0 later0 job ready window")? == "\"later1 first0 later0 job ready window\""
+    // Changing unrelated fallback content queues the batch without signaling either owner.
+    let aux = "const aux=document.createElement('slot');aux.name='z';host.shadowRoot.append(aux);aux.append('fallback');"
+    assert heard("$start$first<script>$aux$rename</script>$end", "later1 first1 later0 job first0 later1 ready window")? == "\"later1 first1 later0 job first0 later1 ready window\""
     // Once a script has already emptied the slot, parsing must not report the loss twice.
     let remove = "<script>host.firstChild.remove()</script>"
     assert heard("$start$remove$first$end", "later1 later0 ready window")? == "\"later1 later0 ready window\""

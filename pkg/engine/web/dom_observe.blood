@@ -248,16 +248,16 @@ priv fn notify_observers(mut rt: js.Runtime) needs { jsjit.RunGenerated } {
         if !rt.host.dom.slot_counts.is_empty() {
             let changed: Set<u32> = Set.new()
             for slot in signals { let _ = changed.insert(slot.ix) }
-            // A displaced child may already be detached or replaced. Check
-            // its last reported owner before the next microtask can run.
+            // A different slot can trigger this batch. Report both sides of
+            // a parser-driven transfer before a queued script can reverse it.
             for child in rt.host.dom.slot_counts.keys_view() {
                 let .Some(prev) = rt.host.dom.slot_counts.lookup(child) else { continue }
-                if changed.contains(prev) || child >= rt.host.doc.nodes.len() || prev >= rt.host.doc.nodes.len() { continue }
+                if child >= rt.host.doc.nodes.len() || prev >= rt.host.doc.nodes.len() { continue }
                 let old = base.NodeId { ix: prev }
-                if is_slot(rt.host.doc, old) && slot_of(rt.host, base.NodeId { ix: child }) != old {
-                    let _ = changed.insert(prev)
-                    signals.push(old)
-                }
+                let current = slot_of(rt.host, base.NodeId { ix: child })
+                if current == old { continue }
+                if current.is_some() && changed.insert(current.ix) { signals.push(current) }
+                if is_slot(rt.host.doc, old) && changed.insert(prev) { signals.push(old) }
             }
             // Replace the whole batch, including slots that lost their last child.
             let stale: Vec<u32> = []
