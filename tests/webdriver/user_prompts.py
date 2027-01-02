@@ -114,7 +114,7 @@ def enter_frame_fullscreen(session):
     button = command('POST', session + '/element', dict(using='css selector', value='button'))
     element = button['element-6066-11e4-a52e-4f735466cecf']
     command('POST', session + '/element/' + element + '/click', {})
-    assert script(session, 'return document.fullscreenElement === document.body && document.body.matches(":fullscreen")')
+    wait_for_script(session, 'document.fullscreenElement === document.body && document.body.matches(":fullscreen")')
 
 
 def check_frame_retirement(session):
@@ -181,6 +181,8 @@ def check_fullscreen(session, page):
         rect = window('fullscreen')
         assert window('fullscreen') == rect
         assert script(session, 'return events.filter(e => e[0] === "full")') == [['full', True]]
+        # Let queued viewport resize events from entry run before measuring exit.
+        script(session, "return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
         script(session, 'events.length = 0')
         window(action, normal if action == 'rect' else {})
         events = script(session, 'return events')
@@ -240,6 +242,9 @@ def check_fullscreen(session, page):
     restored()
     window('fullscreen')
     script(session, 'document.documentElement.remove()')
+    restored()
+    # With no root to fullscreen, the command must report the restored bounds.
+    assert window('fullscreen') == normal
     restored()
     command('POST', session + '/url', dict(url=page))
     window('fullscreen')

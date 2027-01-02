@@ -281,6 +281,13 @@ priv fn control_command(mut c: Cdp, mut p: web.Page, op: str, v: std.json.Value,
             p.close_heap(h)
             return "null"
         }
+        "POST window/fullscreen" => {
+            sync_fullscreen(mut c, mut p)
+            return window_rect(ClientWindow {
+                t: 0, x: p.host.tools.window_x, y: p.host.tools.window_y,
+                width: p.host.o.width.to_u32(), height: p.host.o.height.to_u32()
+            }, "")
+        }
         "driver.resize" => { driver_resize(mut c,mut p,v); return "{}" }
         _ if op.contains(".") && !op.contains(" ") => return bidi_page(mut c, mut p, op, v)?
         _ => return element_command(mut c, mut p, op, v, deadline)?

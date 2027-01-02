@@ -369,7 +369,14 @@ priv fn classic(mut f: Front, i: u64, method: str, path: str, v: std.json.Value,
     match route {
         "POST permissions" => return .Some(driver_grant(mut f,d,v,false)?)
         "POST goog/cdp/execute" => return bridge_command(mut f,i,d,-1,v)?
-        "GET window/rect" | "POST window/rect" | "POST window/minimize" | "POST window/maximize" | "POST window/fullscreen" => return .Some(driver_rect(mut f,d,t,route,v)?)
+        "GET window/rect" | "POST window/rect" | "POST window/minimize" | "POST window/maximize" => return .Some(driver_rect(mut f,d,t,route,v)?)
+        "POST window/fullscreen" => {
+            // Queue the reply behind driver.resize: a rootless page cannot enter
+            // fullscreen and may already have restored its normal bounds.
+            let _ = driver_rect(mut f,d,t,route,v)?
+            driver_send(mut f,d,i,-1,t,route,.Null)?
+            return .None
+        }
         "GET window" => return .Some(q(f.targets[t].id))
         "POST window/new" => {
             if j_has(v,"type") { let _ = wd_string(v,"type")? }
