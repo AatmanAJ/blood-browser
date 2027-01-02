@@ -1,0 +1,146 @@
+namespace net
+
+priv const VARY_URL: str = "https://example.test/language"
+
+/// Store a stale response, validate it and inspect what remains after delivery.
+/// With a directory, drop memory before lookup so the validator comes from disk.
+priv fn validate_variant(initial: Vec<Header>, request: Vec<Header>, update: Vec<Header>, dir: str = "", partial: bool = false) -> Option<CacheKeep>
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process }
+    fails { std.Malformed, std.sys.IoError } {
+    let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
+    defer events.release()
+    let sink = events.sink()
+    defer sink.release()
+    let boot: std.sync.Channel<Boot> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.close_drain(move boot, { move b => b.release() })
+    let io = io_open(Config { cache_dir: net.own(dir) }, sink, boot)?
+    defer io.close()
+    io.unix = 100
+    let req = Request { url: VARY_URL, headers: request.clone(), inspect: true }
+    let j = io.job_place(Job { req: move req, url: std.url.parse(VARY_URL)?, method: "GET", phase: .Sent })
+    let ji = j.to_u64()
+    let first = io.job_headers(ji, false)
+    io.jobs[ji].sent = move first
+    let fields = initial.clone()
+    fields.push(Header { name: "etag", value: "\"en\"" })
+    fields.push(Header { name: "cache-control", value: "max-age=0" })
+    let status: u16 = if partial { 206 } else { 200 }
+    if partial { fields.push(Header { name: "content-range", value: "bytes 0-1/4" }) }
+    io.cache_begin(ji, status, "OK", fields)
+    io.cache_body(ji, std.bytes.of_str("en"))
+    io.config.accept_language = "en"
+    // Stale range requests currently go to the network unconditionally.
+    // Exercise the 206 key directly on the pending entry.
+    if !partial {
+        io.cache_end(ji)
+        assert io.cache.count == 1
+        if !dir.is_empty() { io.cache = Cache.new(io.config.cache_bytes, dir) }
+        assert !io.cache_try(j)
+        assert header_all(io.jobs[ji].extra, "if-none-match") == "\"en\""
+    }
+    let sent = io.job_headers(ji, false)
+    io.jobs[ji].sent = move sent
+    assert !io.job_head(j, 304, "Not Modified", update, "http/1.1")
+    let .Ok(.Head { head, .. }) = move events.try_recv() else { assert false; return .None }
+    assert head.status == status
+    assert head.wire is .Some(w) && w.revalidated && header_all(w.sent, "Accept-Language") == "en"
+    assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("en")
+    assert io.cache.count <= 1
+    if io.cache.count == 0 { return .None }
+    io.cache.slots[io.cache.head.to_u64()].keep.clone()
+}
+
+test "304 adds Vary from the validating request and rewrites the disk variant" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let update: Vec<Header> = [Header { name: "vary", value: "Accept-Language" }, Header { name: "cache-control", value: "max-age=3600" }]
+        let en: Vec<Header> = [Header { name: "accept-language", value: "en" }]
+        let fr: Vec<Header> = [Header { name: "accept-language", value: "fr" }]
+        let memory = validate_variant([], [], update, dir.path())?
+        let disk = cache_load(dir.path(), VARY_URL, 65536)
+        for entry in [memory, disk] {
+            let .Some(k) = entry else { assert false; return }
+            assert k.meta.disk && k.meta.until == 3700 && k.bytes == std.bytes.of_str("en")
+            assert matches_vary(k.meta, en) && !matches_vary(k.meta, fr)
+        }
+    }
+}
+
+test "304 replaces Vary lines, inherits omitted Vary and clears it on an empty field" {
+    provide { std.sys.Host } {
+        let old: Vec<Header> = [Header { name: "vary", value: "X-Old" }]
+        let update: Vec<Header> = [Header { name: "vary", value: "Accept-Language" }, Header { name: "vary", value: "X-New" }]
+        let .Some(k) = validate_variant(old, [], update)? else { assert false; return }
+        let en: Vec<Header> = [Header { name: "accept-language", value: "en" }, Header { name: "x-old", value: "changed" }]
+        assert matches_vary(k.meta, en)
+        en.push(Header { name: "x-new", value: "" })
+        assert !matches_vary(k.meta, en)
+        let .Some(kept) = validate_variant(old, [], [])? else { assert false; return }
+        assert !matches_vary(kept.meta, en)
+        let .Some(cleared) = validate_variant(old, [], [Header { name: "vary", value: "" }])? else { assert false; return }
+        assert matches_vary(cleared.meta, en)
+        assert !matches_vary(cleared.meta, [Header { name: "cookie", value: "a=b" }])
+        assert !matches_vary(cleared.meta, [Header { name: "authorization", value: "x" }])
+    }
+}
+
+test "304 Vary distinguishes missing and empty request fields both ways" {
+    provide { std.sys.Host } {
+        let update: Vec<Header> = [Header { name: "vary", value: "X-Test" }]
+        let empty: Vec<Header> = [Header { name: "x-test", value: "" }]
+        let .Some(a) = validate_variant([], [], update)? else { assert false; return }
+        let .Some(b) = validate_variant([], empty, update)? else { assert false; return }
+        assert matches_vary(a.meta, []) && !matches_vary(a.meta, empty)
+        assert !matches_vary(b.meta, []) && matches_vary(b.meta, empty)
+    }
+}
+
+test "304 retains the exact implicit Range key for a 206" {
+    provide { std.sys.Host } {
+        let range: Vec<Header> = [Header { name: "range", value: "bytes=0-1" }]
+        let .Some(k) = validate_variant([], range, [Header { name: "vary", value: "X-Test" }], "", true)? else { assert false; return }
+        assert matches_vary(k.meta, range) && !matches_vary(k.meta, [])
+        assert !matches_vary(k.meta, [Header { name: "range", value: "bytes=2-3" }])
+    }
+}
+
+test "304 rejects wildcard, priority, excessive Vary and no-store after answering once" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let names = "x-0"
+        for i in 1..64 { names.push(",x-$i") }
+        assert validate_variant([], [], [Header { name: "vary", value: names.clone() }])?.is_some()
+        for field in [Header { name: "vary", value: "x-test, *" }, Header { name: "vary", value: "Priority" },
+                      Header { name: "vary", value: "$names,x-64" }, Header { name: "cache-control", value: "no-store" }] {
+            assert validate_variant([], [], [field.clone()], dir.path())?.is_none()
+            assert cache_load(dir.path(), VARY_URL, 65536).is_none()
+        }
+    }
+}
+
+test "304 private and Set-Cookie keep the validated response in memory only" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        for field in [Header { name: "cache-control", value: "private, max-age=60" }, Header { name: "set-cookie", value: "a=b" }] {
+            let .Some(k) = validate_variant([], [], [field.clone()], dir.path())? else { assert false; return }
+            assert !k.meta.disk && !has_header(k.meta.headers, "set-cookie")
+            assert cache_load(dir.path(), VARY_URL, 65536).is_none()
+        }
+        let .Some(k) = validate_variant([Header { name: "set-cookie", value: "a=b" }], [], [])? else { assert false; return }
+        assert !k.meta.disk
+    }
+}
+
+test "304 inherits private until a replacement Cache-Control permits disk storage" {
+    provide { std.sys.Host } {
+        let initial: Vec<Header> = [Header { name: "cache-control", value: "private" }]
+        let .Some(kept) = validate_variant(initial, [], [])? else { assert false; return }
+        assert !kept.meta.disk
+        let update: Vec<Header> = [Header { name: "cache-control", value: "public, max-age=60" }]
+        let .Some(changed) = validate_variant(initial, [], update)? else { assert false; return }
+        assert changed.meta.disk
+    }
+}
