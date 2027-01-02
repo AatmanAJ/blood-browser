@@ -534,15 +534,49 @@ pub fn Page.prepare_journey(mut p: Page, window: u32, delta: i64, by: u32 = NO_S
     .Some(move plan)
 }
 
-pub fn Page.apply_journey(mut p: Page, plan: Journey) needs { jsjit.RunGenerated } {
-    if p.host.journals.index_of_opt(plan.window) is .Some(k) {
-        p.host.journals.with_value_mut(k, { mut j => {
-            for i in std.num.min(j.at, plan.to)..std.num.max(j.at, plan.to) { j.steps[i].crossed = plan.revision }
-            j.previous = j.at
-            j.at = plan.to
-            j.revision = plan.revision
-        } })
+/// A navigate or beforeunload handler can push a new entry and truncate
+/// the steps that the prepared journey would have visited.
+pub fn Host.journey_current(h: Host, plan: Journey) -> bool {
+    let .Some(j) = h.journals.get_view(plan.window) else { return false }
+    j.revision + 1 == plan.revision && plan.to <= j.steps.len()
+}
+
+/// Until a replacement commits the old document and its descendants can
+/// still receive response headers and run scripts.
+priv fn awaiting_traversal(h: Host, doc: u32) -> bool {
+    let d = doc
+    for _ in 0..=MAX_FRAME_DEPTH {
+        let v = frame_view(h, d)
+        if v.arrival is .Traverse { return true }
+        if v.parent == NO_SLOT { break }
+        d = v.parent
     }
+    false
+}
+
+/// Crossings measure the distance from the displayed entry. A second
+/// traversal inherits outstanding crossings in this frame, except for
+/// steps it crosses a second time on the way back.
+priv fn Journal.cross_steps(mut j: Journal, h: Host, doc: u32, plan: Journey) {
+    let context = context_of(h, doc)
+    let pending = if awaiting_traversal(h, doc) { frame_view(h, doc).journey } else { 0 }
+    for i in 0..j.steps.len() {
+        if j.steps[i].context != context { continue }
+        let inherited = pending != 0 && j.steps[i].crossed == pending
+        let crossed = (i < j.at) != (i < plan.to)
+        j.steps[i].crossed = if inherited != crossed { plan.revision } else { 0 }
+    }
+}
+
+pub fn Page.apply_journey(mut p: Page, plan: Journey) needs { jsjit.RunGenerated } {
+    if !p.host.journey_current(plan) { return }
+    let j = p.host.journals.remove(plan.window) ?? return
+    for doc in plan.discarded { j.cross_steps(p.host, doc, plan) }
+    for target in plan.targets { j.cross_steps(p.host, target.doc, plan) }
+    j.previous = j.at
+    j.at = plan.to
+    j.revision = plan.revision
+    p.host.journals.insert(plan.window, move j)
     for doc in plan.discarded { p.host.view_at(doc) { v => select_journey(mut v, plan.revision, true) } }
     for target in plan.targets {
         p.host.view_at(target.doc) { v => select_journey(mut v, plan.revision, target.replace) }
@@ -583,6 +617,7 @@ pub fn Host.cancel_journey(mut h: Host, window: u32, doc: u32, revision: u64) {
         while k > split { j.steps.swap(k - 1, k); k -= 1 }
         split += 1
     }
+    if j.at != split { j.revision += 1 }
     j.at = split
     h.journals.insert(window, move j)
 }

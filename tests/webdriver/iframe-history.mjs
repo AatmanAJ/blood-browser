@@ -39,6 +39,7 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (status === 'disconnect') { res.destroy(); return; }
+    if (status === 'refresh') res.setHeader('refresh', '0;url=/unexpected-header');
   }
   res.setHeader('content-type', 'text/html');
   res.end(new URL(req.url, near).searchParams.get('doc') ?? req.url);
@@ -331,7 +332,7 @@ async function exercise(name) {
   }
   await navigate(context, top ? first : inline(near, '<iframe src="' + first + '"></iframe>'));
   const frame = top ? context : (await tree()).children[0].context;
-  const outgoing = name === 'reverse headers' && hold(next);
+  const outgoing = (name === 'reverse headers' || name === 'late refresh') && hold(next);
   if (outgoing) {
     // An iframe src mutation has a document and a history step before
     // headers arrive. Delay its commit until Back is already in flight.
@@ -342,6 +343,57 @@ async function exercise(name) {
     await slow.started;
   } else await navigate(frame, next);
   const current = async () => (top ? await tree() : (await tree()).children[0]).url;
+
+  if (name.startsWith('consecutive ') || name.startsWith('reverse halfway ')) {
+    const consecutive = name.startsWith('consecutive ');
+    const forward = name.endsWith('forward');
+    const direction = forward ? 1 : -1;
+    const last = inline(near, name + ' C');
+    await navigate(frame, last);
+    if (forward) {
+      await classic('back');
+      await classic('back');
+    }
+    const displayed = forward ? first : last;
+    const end = forward ? last : first;
+    assert.equal(await current(), displayed);
+    const pending = hold(consecutive ? next : end);
+    const failing = hold(consecutive ? end : next);
+    events.length = 0;
+    await travel(consecutive ? direction : 2 * direction);
+    await pending.started;
+    await travel(consecutive ? direction : -direction);
+    await failing.started;
+    failing.release('disconnect');
+    await until(() => navigationEvents(frame, 'navigationFailed').length, 'replacement failure');
+    pending.release();
+    gates.delete(end);
+    gates.delete(next);
+    assert.equal(await current(), displayed);
+    assert.equal(navigationEvents(frame, 'navigationAborted').length, 1);
+    if (!forward) await assert.rejects(travel(1), /no such history entry/);
+    for (const url of [next, end]) {
+      await classic(forward ? 'forward' : 'back');
+      assert.equal(await current(), url);
+    }
+    return;
+  }
+
+  if (name === 'beforeunload push') {
+    const last = inline(near, name + ' C');
+    await navigate(frame, last);
+    loads.delete(frame);
+    await travel(-2);
+    await until(() => loads.get(frame) === first, 'return to A');
+    await evaluate(frame, `addEventListener('beforeunload', () =>
+      history.pushState({}, '', '#kept'), {once:true})`);
+    await assert.rejects(travel(2), /unknown error/);
+    assert.equal(await current(), first + '#kept');
+    await assert.rejects(travel(1), /no such history entry/);
+    await classic('back');
+    assert.equal(await current(), first);
+    return;
+  }
 
   if (name === 'dismiss' || name === 'CSP') {
     if (name === 'dismiss') {
@@ -369,17 +421,23 @@ async function exercise(name) {
   const gate = hold(name === 'eager' ? near + '/slow-eager' : first);
   loads.delete(frame);
   domReady.delete(frame);
-  if (refresh) {
+  if (refresh || name === 'late refresh') {
     events.length = 0;
     await travel(-1);
     await gate.started;
-    slow.release();
+    if (outgoing) outgoing.release('refresh');
+    else slow.release();
     await until(() => navigationEvents(frame, 'load').some(e => e.url === next), 'outgoing load');
     assert.equal(await current(), next);
     assert.deepEqual(navigationEvents(frame, 'navigationStarted').map(e => e.url), [first]);
     gate.release();
     await until(() => loads.get(frame) === first, 'Back to finish');
-    assert.ok(!requests.includes(near + '/unexpected-self'));
+    assert.ok(!requests.includes(near + (outgoing ? '/unexpected-header' : '/unexpected-self')));
+    if (outgoing) {
+      gates.delete(next);
+      await classic('forward');
+      assert.equal(await current(), next);
+    }
     return;
   }
   if (name.startsWith('reverse')) {
@@ -475,9 +533,11 @@ try {
     }
   }
   for (const name of ['reverse child', 'reverse top', 'reverse loading', 'reverse headers', 'reverse script',
-    'deferred refresh', 'outgoing refresh', 'siblings commit first', 'siblings fail first',
+    'deferred refresh', 'outgoing refresh', 'late refresh',
+    'consecutive back', 'consecutive forward', 'reverse halfway back', 'reverse halfway forward',
+    'siblings commit first', 'siblings fail first',
     'siblings forward while pending', 'srcdoc superseded',
-    'headers only', 'partial', 'failed', 'detached', 'superseded', 'CSP', 'dismiss', 'eager', 'none']) {
+    'headers only', 'partial', 'failed', 'detached', 'superseded', 'CSP', 'dismiss', 'beforeunload push', 'eager', 'none']) {
     if (name === 'eager' || name === 'none') {
       socket.close();
       await classic('', {}, 'DELETE');

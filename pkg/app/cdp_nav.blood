@@ -628,7 +628,7 @@ priv fn check_journey(mut c: Cdp, mut p: web.Page, plan: web.Journey) needs { js
         let f = c.frame_of_doc(target.doc)
         if c.frames[f].doc != target.doc { fail cdp_fail("Frame detached") }
         if !target.replace { continue }
-        if !control_leave(c, mut p, f) { fail cdp_fail("net::ERR_ABORTED") }
+        if !control_leave(c, mut p, f) || !p.host.journey_current(plan) { fail cdp_fail("net::ERR_ABORTED") }
     }
     // beforeunload may have removed a sibling or tightened its policy.
     for target in plan.targets {
