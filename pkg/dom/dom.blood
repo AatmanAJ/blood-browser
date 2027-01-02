@@ -711,6 +711,7 @@ pub fn Document.sweep(mut d: Document, keep: [bool]) {
             continue
         }
         if d.nodes[i].flags & F_SHADOW_ROOT != 0 { d.shadows -= 1 }
+        if d.nodes[i].kind is .Document { let _ = d.more.remove(ix) }
         if !d.registries.is_empty() { let _ = d.registries.remove(ix) }
         if !d.is_names.is_empty() { let _ = d.is_names.remove(ix) }
         if !d.unstyled.is_empty() { let _ = d.unstyled.remove(ix) }

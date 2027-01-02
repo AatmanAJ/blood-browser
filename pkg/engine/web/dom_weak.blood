@@ -231,8 +231,18 @@ priv fn pin_native(mut a: Alive, h: Host) {
         a.pin(d, base.NodeId { ix: (d.nodes.len() - 1).to_u32() })
     }
     if v.selected_range is .Some(r) { a.pin(d, r.start.node); a.pin(d, r.end.node) }
+    // Only the displayed and temporary parser roots are unconditional.
+    // A detached tree keeps its ownerDocument, not the reverse. Record
+    // ownership at boundaries (including template contents and Attrs).
+    h.dom.inert.for_each { owner, doc => a.link(owner, doc) }
     for i in 0..d.nodes.len() {
-        if d.nodes[i].published() || d.nodes[i].kind is .Document ||
+        let owner = d.nodes[i].owner
+        let parent = d.nodes[i].parent
+        if owner != dom.PAGE && owner.ix != i && (parent.is_none() || d.at(parent).owner != owner) {
+            let root = a.root(d, base.NodeId { ix: i.to_u32() })
+            if root != owner.ix { a.link(root, owner) }
+        }
+        if d.nodes[i].published() ||
             (i < v.styles.of_node.len() && v.styles.of_node[i] != css.NO_STYLE) {
             a.pin(d, base.NodeId { ix: i.to_u32() })
         }
@@ -411,6 +421,9 @@ pub fn sweep_trees(mut rt: js.Runtime, mut a: Alive) {
         keep.push(a.lives(rt.host.doc, base.NodeId { ix: i.to_u32() }))
     }
     sweep_fields(mut rt, keep)
+    for k in rt.host.dom.inert.keys() {
+        if !keep[k] { let _ = rt.host.dom.inert.remove(k) }
+    }
     // Drop the element's use before reusing its slot. The picture is shared.
     for k in rt.host.view.images.keys() {
         if !keep[k] { let _ = rt.host.view.images.remove(k) }
