@@ -15,8 +15,10 @@ priv fn markup_of(h: Host, n: base.NodeId, outer: bool) -> str {
 /// WebDriver serializes the document element, excluding the doctype and its other siblings.
 pub fn document_source(h: Host) -> str {
     let n = root_element(h.doc)
-    if n.is_none() { return xml_markup(h.doc, h.doc.root, false) }
-    markup_of(h, n, true)
+    if n.is_none() { return "" }
+    if h.doc.is_html(h.doc.root) { return markup_of(h, n, true) }
+    // If fragment serialization fails, serialize the entire document as XMLSerializer would.
+    serialize_xml_node(h.doc, n, true, true) ?? xml_markup(h.doc, h.doc.root, false)
 }
 
 pub fn Element_inner_html(rt: js.Runtime, this: base.NodeId) -> str { markup_of(rt.host, this, false) }

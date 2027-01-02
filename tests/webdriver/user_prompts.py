@@ -2,8 +2,10 @@
 from http.client import HTTPConnection
 import json
 from pathlib import Path
+from queue import Queue
 import subprocess
 import sys
+from threading import Thread
 from urllib.parse import quote
 
 
@@ -65,6 +67,105 @@ def check(session, behavior, kind, endpoint):
             assert value == source, (value, source)
 
 
+def check_source(session):
+    command('POST', session + '/frame', dict(id=0))
+    script(session, 'confirm("change"); document.body.textContent = "resumed"')
+    source = command('GET', session + '/source')
+    assert 'resumed' in source and source == script(session, 'return document.documentElement.outerHTML'), source
+    command('POST', session + '/frame', dict(id=None))
+    script(session, 'document.documentElement.remove()')
+    assert script(session, 'return !!document.doctype && document.lastChild.nodeType === 8')
+    assert command('GET', session + '/source') == ''
+
+    xml = '<!--outside--><html xmlns="http://www.w3.org/1999/xhtml"><body/></html>'
+    command('POST', session + '/url', dict(url='data:application/xhtml+xml,' + quote(xml)))
+    source = command('GET', session + '/source')
+    assert 'outside' not in source and source == script(session, 'return document.documentElement.outerHTML')
+    script(session, 'document.documentElement.appendChild(document.createComment("a--b"))')
+    source = command('GET', session + '/source')
+    assert '<!--outside-->' in source and source == script(
+        session, 'return new XMLSerializer().serializeToString(document)'), source
+
+
+def check_fullscreen(session, page):
+    def window(action, data=None):
+        return command('POST', session + '/window/' + action, data or {})
+
+    normal = window('rect', dict(x=25, y=40, width=780, height=520))
+
+    def restored():
+        rect = command('GET', session + '/window/rect')
+        assert rect == normal, (rect, normal)
+        size = script(session, 'return [screenX, screenY, innerWidth, innerHeight, document.fullscreen]')
+        assert size == [25, 40, 780, 520, False], size
+
+    command('POST', session + '/url', dict(url=page))
+    script(session, '''
+        window.events = [];
+        document.addEventListener("fullscreenchange", () => events.push(["full", document.fullscreen]));
+        window.addEventListener("resize", () => events.push(["resize", document.fullscreen]));
+        document.addEventListener("visibilitychange", () => events.push(["visible", document.fullscreen]));
+    ''')
+    for action in ('rect', 'maximize', 'minimize'):
+        window('rect', normal)
+        script(session, 'events.length = 0')
+        rect = window('fullscreen')
+        assert window('fullscreen') == rect
+        assert script(session, 'return events.filter(e => e[0] === "full")') == [['full', True]]
+        script(session, 'events.length = 0')
+        window(action, normal if action == 'rect' else {})
+        events = script(session, 'return events')
+        assert events[0] == ['full', False] and all(not full for _, full in events), (action, events)
+        if action != 'maximize':
+            assert ['resize', False] in events, (action, events)
+        if action == 'minimize':
+            assert ['visible', False] in events, events
+
+    window('rect', normal)
+    command('POST', session + '/frame', dict(id=0))
+    script(session, '''
+        document.body.innerHTML = "<button>Enter</button>";
+        document.querySelector("button").onclick = () => document.body.requestFullscreen();
+    ''')
+    button = command('POST', session + '/element', dict(using='css selector', value='button'))
+    element = button['element-6066-11e4-a52e-4f735466cecf']
+    command('POST', session + '/element/' + element + '/click', {})
+    assert script(session, 'return document.fullscreenElement === document.body && document.body.matches(":fullscreen")')
+    window('fullscreen')
+    assert script(session, 'return document.fullscreenElement === document.body')
+    window('rect', normal)
+    assert script(session, 'return !document.fullscreenElement && !document.body.matches(":fullscreen")')
+    command('POST', session + '/frame', dict(id=None))
+    restored()
+
+    window('fullscreen')
+    sizes = script(session, '''
+        let atEvent;
+        document.addEventListener("fullscreenchange", () => {
+            atEvent = [innerWidth, innerHeight];
+        }, {once: true});
+        return document.exitFullscreen().then(() => [atEvent, [innerWidth, innerHeight]]);
+    ''')
+    assert sizes == [[780, 520], [780, 520]], sizes
+    restored()
+    # A retired child's queued request must not consume the top document's exit job.
+    window('fullscreen')
+    script(session, '''
+        const child = document.querySelector("iframe");
+        child.contentDocument.body.webkitRequestFullscreen();
+        child.remove();
+        return document.exitFullscreen();
+    ''')
+    restored()
+    window('fullscreen')
+    script(session, 'document.documentElement.remove()')
+    restored()
+    command('POST', session + '/url', dict(url=page))
+    window('fullscreen')
+    command('POST', session + '/url', dict(url='data:text/html,<p>new document</p>'))
+    restored()
+
+
 def run():
     page = 'data:text/html,' + quote('<!doctype html><!--outside--><iframe srcdoc="inside"></iframe>')
     failures = []
@@ -93,14 +194,38 @@ def run():
         print(*failure)
     assert not failures, f'{len(failures)} of 36 user prompt cases failed'
     print('36 user prompt cases passed')
+    info = command('POST', '/session', dict(capabilities=dict(alwaysMatch={'unhandledPromptBehavior': 'dismiss'})))
+    session = '/session/' + info['sessionId']
+    try:
+        command('POST', session + '/url', dict(url=page))
+        check_source(session)
+        check_fullscreen(session, page)
+    finally:
+        command('DELETE', session)
+    print('Page source and fullscreen lifecycle checks passed')
+
+
+def read_endpoint():
+    for line in service.stderr:
+        if 'WebDriver listening on ' in line:
+            endpoint.put(int(line.rsplit(':', 1)[-1]))
+            return
+    endpoint.put(None)
 
 
 service = subprocess.Popen([str(Path(sys.argv[1]).resolve()), '--verbose', '--port=0'],
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
 try:
-    line = next(line for line in service.stderr if 'WebDriver listening on ' in line)
-    port = int(line.rsplit(':', 1)[-1])
+    endpoint = Queue()
+    Thread(target=read_endpoint, daemon=True).start()
+    port = endpoint.get(timeout=10)
+    assert port, 'WebDriver exited before announcing its endpoint'
     run()
 finally:
-    service.terminate()
-    service.wait(timeout=5)
+    if service.poll() is None:
+        service.terminate()
+        try:
+            service.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            service.kill()
+            service.wait(timeout=5)
