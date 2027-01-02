@@ -40,6 +40,7 @@ const KINDS = Buffer.from(`<!doctype html><meta charset=windows-1250><script src
 <script>new MutationObserver((l) => l.forEach((m) => m.addedNodes.forEach((n) => { if (n.id === 'off') n.type = 'text/later'; }))).observe(document, { childList: true, subtree: true })</script>
 <script id=off>r.push('ran')</script><script>r.push('end')</script>`, 'latin1');
 let emptyLocationRequests = 0;
+const redirectValidators = [];
 const server = http.createServer((req, res) => {
   const send = (code, type, body, more = {}) => { res.writeHead(code, { 'content-type': type, ...more }); res.end(body); };
   if (req.url === `${base}/route`) send(200, 'text/html', '<p>proxy</p>');
@@ -51,6 +52,14 @@ const server = http.createServer((req, res) => {
   else if (req.url === '/empty-location') {
     emptyLocationRequests++;
     send(302, 'text/plain', 'body', { location: '', 'cache-control': 'max-age=3600', 'content-length': 4 });
+  }
+  else if (req.url === '/changing-location') {
+    redirectValidators.push(req.headers['if-none-match']);
+    if (redirectValidators.length === 2) send(304, 'text/plain', '', { location: '' });
+    else send(302, 'text/plain', 'body', {
+      location: redirectValidators.length === 1 ? '/route' : '',
+      etag: '"v1"', 'cache-control': 'max-age=3600', 'content-length': 4,
+    });
   }
   else if (req.url === '/text') send(200, 'text/markdown', 'word '.repeat(600), { 'content-security-policy': "default-src 'none'" });
   else if (req.url === '/kinds') send(200, 'text/html', KINDS);
@@ -217,6 +226,18 @@ if (process.argv.includes('--js')) {
   check('js: a cached 302 with empty Location finishes both fetch bodies',
     result && result.content.trim() === '["body","body"]' && emptyLocationRequests === 1 &&
     !result.notes.some(note => /requests? pending/.test(note)), `${emptyLocationRequests} requests, ${cached.out}${cached.err}`);
+  const changed = await run('text', base, '--html', `<p>loading</p><script>
+    async function read(cache) { return (await fetch('/changing-location', { cache })).text(); }
+    (async () => {
+      document.querySelector('p').textContent = [
+        await read('default'), await read('no-cache'), await read('default')
+      ].join('|');
+    })();
+  </script>`);
+  check('js: a 304 clearing Location triggers one unconditional retry and caches the new body',
+    changed.code === 0 && changed.out.toString().trim() === '<p>direct</p>|body|body' &&
+    redirectValidators.length === 3 && redirectValidators.join('|') === '|"v1"|',
+    `${JSON.stringify(redirectValidators)} ${changed.out}${changed.err}`);
   const display = await run('eval', '--html',
     '<select><button><selectedcontent></selectedcontent></button><option>A<option>B</select>', '--script', `
     const s = document.querySelector('select');

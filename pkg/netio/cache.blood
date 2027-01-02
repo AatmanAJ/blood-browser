@@ -1,6 +1,6 @@
 namespace net
 
-/// Complete responses and exact single-range variants. No credential-bearing entries
+/// Responses, redirect heads and exact single-range variants. No credential-bearing entries
 /// cross runs. Variants are selected against the headers actually sent.
 @derive(std.Json)
 priv struct Metadata {
@@ -15,6 +15,8 @@ priv struct Metadata {
     vary: Vec<Header>
     until: i64
     disk: bool
+    // Older redirect entries have no proof that their body was read.
+    body_complete: bool = false
 }
 priv struct CacheKeep { meta: Metadata, bytes: Vec<u8> = [] }
 priv struct CacheSlot {
@@ -237,6 +239,13 @@ priv fn disk_ok(io: Io, h: Vec<Header>) -> bool {
     !io.config.insecure && io.config.allow_private && !has_header(h, "authorization") && !has_header(h, "cookie")
 }
 
+/// A followed redirect is saved at the head. A 304 can later change Location
+/// so the same entry needs to supply a body, even if its status is unchanged.
+priv fn missing_redirect_body(m: Metadata, job: Job) -> bool {
+    !m.body_complete && redirect_status(m.status) && job.method != "HEAD" &&
+        redirect_step(m.status, m.headers, job.req.redirect).is_none()
+}
+
 /// The HTTP directive asks for a gateway timeout response. Fetch's
 /// only-if-cached option, in contrast, specifies a network error on miss.
 priv fn cache_miss(mut io:Io,j:u32) needs { std.sys.Net,std.sys.Poll } {
@@ -316,10 +325,17 @@ pub fn Io.cache_try(mut io: Io, j: u32) -> bool needs { std.sys.Fs, std.sys.Net,
                 if disk is .Some(d) && d.meta.partition == partition && matches_vary(d.meta, sent) { item = move disk }
             }
             if move item is .Some(k) {
-                // The body of a followed redirect is never read. A manual
-                // redirect, however, may need it and must use the network.
-                if (io.jobs[ji].req.redirect == .Manual || io.jobs[ji].hops >= 32) &&
-                    redirect_step(k.meta.status, k.meta.headers, .Follow).is_some() {
+                if conflicting_locations(k.meta.headers) {
+                    io.cache.invalidate(k.meta.url)
+                    io.job_fail(j, .Protocol, "the response redirects to two places")
+                    return true
+                }
+                if missing_redirect_body(k.meta, io.jobs[ji]) {
+                    io.cache.invalidate(k.meta.url)
+                    if mode == .OnlyIfCached { cache_miss(mut io,j); return true }
+                    return false
+                }
+                if io.jobs[ji].hops >= 32 && redirect_step(k.meta.status, k.meta.headers, .Follow).is_some() {
                     io.cache.save(move k,false)
                     if mode == .OnlyIfCached { cache_miss(mut io,j); return true }
                     return false
@@ -418,6 +434,21 @@ pub fn Io.cache_revalidated(mut io: Io, j: u32, headers: Vec<Header>) needs { st
         if replaced.insert(h.name.clone()) { k.meta.headers.retain({ old => old.name != h.name }) }
         k.meta.headers.push(h.clone())
     }
+    let ji = j.to_u64()
+    if conflicting_locations(k.meta.headers) {
+        io.cache.invalidate(k.meta.url)
+        io.job_fail(j, .Protocol, "the response redirects to two places")
+        return
+    }
+    if missing_redirect_body(k.meta, io.jobs[ji]) {
+        io.cache.invalidate(k.meta.url)
+        // Retry this hop without validators or inspector metadata from the 304.
+        io.jobs[ji].validation_protocol = ""
+        io.jobs[ji].validation_headers = []
+        io.jobs[ji].sent = []
+        io.job_send(j, true)
+        return
+    }
     if header_has(header_all(headers, "cache-control"), "private") || has_header(headers, "set-cookie") {
         k.meta.disk = false
         io.cache.invalidate(k.meta.url)
@@ -497,8 +528,11 @@ pub fn Io.cache_body(mut io: Io, j: u64, bytes: [u8]) {
     io.jobs[j].keep[0].bytes.push_bytes(bytes)
 }
 
-pub fn Io.cache_end(mut io: Io, j: u64) needs { std.sys.Fs } {
-    if move (try io.jobs[j].keep.pop()) is .Ok(k) { io.cache.save(move k, true) }
+pub fn Io.cache_end(mut io: Io, j: u64, body_complete: bool = true) needs { std.sys.Fs } {
+    if move (try io.jobs[j].keep.pop()) is .Ok(k) {
+        k.meta.body_complete = body_complete
+        io.cache.save(move k, true)
+    }
 }
 
 /// Restore without writing to disk or bypassing eviction.

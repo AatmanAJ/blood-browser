@@ -69,7 +69,7 @@ priv fn strip_userinfo(u: std.url.Url) -> std.url.Url {
 }
 
 /// Start the current hop of a job: check it, look in the cache, and queue it.
-pub fn Io.job_send(mut io: Io, j: u32) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+pub fn Io.job_send(mut io: Io, j: u32, skip_cache: bool = false) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
     let ji = j.to_u64()
     let scheme = io.jobs[ji].url.scheme.clone()
     if scheme != "http" && scheme != "https" { io.job_fail(j, .BadUrl, "URLs of type \"$scheme\" can't be fetched"); return }
@@ -129,7 +129,7 @@ pub fn Io.job_send(mut io: Io, j: u32) needs { std.sys.Fs, std.sys.Net, std.sys.
         io.job_fail(j, .Blocked, "Preflight blocked by a network rule")
         return
     }
-    if io.cache_try(j) { return }
+    if !skip_cache && io.cache_try(j) { return }
     let secure = scheme == "https"
     let key = "$scheme://$host:$port"
     let g: u32 = 0
@@ -357,12 +357,14 @@ pub fn Io.job_cut(mut io: Io, j: u32, why: str) needs { std.sys.Fs, std.sys.Net,
     io.job_fail(j, .Protocol, why)
 }
 
+priv fn redirect_status(status: u16) -> bool { status is 301 | 302 | 303 | 307 | 308 }
+
 priv enum RedirectStep { Reject, Follow(str) }
 
 /// Fetch chooses the redirect mode by status. Only follow needs a target.
 /// Leave malformed nonempty targets to URL resolution so they fail the job.
 priv fn redirect_step(status: u16, headers: Vec<Header>, mode: Redirect) -> Option<RedirectStep> {
-    if !(status is 301 | 302 | 303 | 307 | 308) || mode == .Manual { return .None }
+    if !redirect_status(status) || mode == .Manual { return .None }
     if mode == .Error { return .Some(.Reject) }
     let .Some(raw) = header_get(headers, "location") else { return .None }
     let location = header_value("location", raw)
@@ -394,10 +396,6 @@ pub fn Io.job_head(mut io: Io, j: u32, status: u16, reason: str, headers: Vec<ne
     }
     io.jobs[ji].hollow = false
     if status != 304 && !io.check_opaque(j,status,headers) { return false }
-    if move redirect_step(status, headers, io.jobs[ji].req.redirect) is .Some(step) {
-        job_redirect(mut io, j, status, step, reason, headers, protocol)
-        return false
-    }
     if status == 304 && !io.jobs[ji].keep.is_empty() {
         io.jobs[ji].conn = NONE
         if io.jobs[ji].req.inspect {
@@ -409,6 +407,10 @@ pub fn Io.job_head(mut io: Io, j: u32, status: u16, reason: str, headers: Vec<ne
     }
     if io.jobs[ji].cors {
         if cors_refusal(headers, io.job_origin(ji), io.jobs[ji].req.credentials) is .Some(why) { io.job_fail(j, .Cors, why); return false }
+    }
+    if move redirect_step(status, headers, io.jobs[ji].req.redirect) is .Some(step) {
+        job_redirect(mut io, j, status, step, reason, headers, protocol)
+        return false
     }
     io.jobs[ji].keep = []
     if status != 204 && status != 304 && io.jobs[ji].method != "HEAD" && header_get(headers, "content-length") is .Some(n) {
@@ -554,13 +556,9 @@ priv fn job_redirect(mut io: Io, j: u32, status: u16, step: RedirectStep, reason
         return
     }
     if protocol != "cache" {
-        if io.jobs[ji].cors && cors_refusal(headers, io.job_origin(ji), io.jobs[ji].req.credentials) is .Some(why) {
-            io.job_fail(j, .Cors, why)
-            return
-        }
         io.jobs[ji].keep = []
         io.cache_begin(ji,status,reason,headers)
-        io.cache_end(ji)
+        io.cache_end(ji, false)
     }
     // A redirect may narrow the next hop's policy but cannot recover
     // details already stripped from the outgoing Referer.
