@@ -243,14 +243,34 @@ priv fn mse_select(mut rt: js.Runtime, n: base.NodeId) -> bool {
         let raw = attr_or_empty(rt.host.doc, n, base.atom.SRC)
         let .Some(resolved) = rt.host.resolve(raw) else { return false }
         url = move resolved
-        let key = strip_fragment(url)
-        if !key.starts_with("blob:") || !blob_access(rt.host, key) { return false }
-        let table = mse_url_table(rt.host.bindings)
-        rt.lookup_url(table, key, false)
+        mse_lookup(mut rt, url)
     }
     if unwrap(rt, source).cls != CLS_MEDIA_SOURCE { return false }
-    let r = value_handle(rt, source)
     rt.host.html_api.media[i].url = move url
+    mse_attach(mut rt, i, source)
+}
+
+priv fn mse_lookup(mut rt: js.Runtime, url: str) -> js.Value {
+    let key = strip_fragment(url)
+    if !key.starts_with("blob:") || !blob_access(rt.host, key) { return js.NULL }
+    let table = mse_url_table(rt.host.bindings)
+    rt.lookup_url(table, key, false)
+}
+
+priv fn mse_candidate(mut rt: js.Runtime, i: u32, generation: u64) {
+    if i >= rt.host.html_api.media.len() || rt.host.html_api.media[i].generation != generation { return }
+    let url = rt.host.html_api.media[i].url.clone()
+    let source = mse_lookup(mut rt, url)
+    if unwrap(rt, source).cls != CLS_MEDIA_SOURCE {
+        media_arrived(mut rt.host, i, generation, .None)
+        return
+    }
+    rt.host.html_api.media[i].candidates.clear()
+    let _ = mse_attach(mut rt, i, source)
+}
+
+priv fn mse_attach(mut rt: js.Runtime, i: u32, source: js.Value) -> bool {
+    let r = value_handle(rt, source)
     if mse_slot(rt, r, MS_ELEMENT).ix() != NO_SLOT {
         mse_failure(mut rt, i)
         return true

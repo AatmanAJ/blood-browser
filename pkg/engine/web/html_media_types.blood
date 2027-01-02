@@ -117,7 +117,9 @@ priv fn mse_video_profile(c: str) -> bool {
         if !(fields[0] is "0" | "1" | "2") || fields[1].len() != 3 ||
             !(fields[1].byte(2) is 77 | 72) || (std.num.parse_u64(fields[1][..2]) ?? 99) > 23 { return false }
         if fields.len() == 3 { return true }
-        return fields.len() == 9 && fields[3] is "0" | "1" && fields[4].len() == 3 &&
+        // X/Y subsampling flags, then sample position (0 unless both flags are set).
+        return fields.len() == 9 && fields[3] is "0" | "1" &&
+            fields[4] is "000" | "100" | "110" | "111" | "112" &&
             fields[5].len() == 2 && fields[6].len() == 2 && fields[7].len() == 2 && fields[8] is "0" | "1"
     }
     for field in fields { if field.len() != 2 { return false } }

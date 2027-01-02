@@ -378,6 +378,13 @@ priv fn next_media_source(mut h: Host, i: u32, generation: u64) {
         h.html_api.media[i].candidate = source
         h.html_api.media[i].url = url.clone()
         h.html_api.media[i].network = 2
+        // Ordinary Blob URLs belong to the network store. MediaSource URLs
+        // need the document realm, including after an earlier candidate failed.
+        if source != n && h.o.scripts && url.starts_with("blob:") &&
+            h.network.objects.get_view(strip_fragment(url)) is .None && !mse_url_table(h.bindings).is_undefined() {
+            h.view.scripts.media_events.push((i, generation, source, "mse-select"))
+            return
+        }
         let cors = h.doc.has_attr(n, base.atom.CROSSORIGIN)
         let credentials = lower(attr_or_empty(h.doc, n, base.atom.CROSSORIGIN)) == "use-credentials"
         let target = upgrade_mixed(h, url)

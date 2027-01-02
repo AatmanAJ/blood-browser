@@ -4,7 +4,8 @@ test "MSE byte streams require complete profiles and compatible containers" {
     for t in ["audio/mpeg", "audio/aac", "video/mp4;codecs=avc1.42E01E", "VIDEO/MP4; codecs=\"avc3.640028, mp4a.40.2\"",
         "audio/mp4; codecs=mp4a.40.5", "video/webm;codecs=\"vp9,opus\"", "audio/webm;codecs=vorbis",
         "video/webm;codecs=vp09.00.10.08", "video/webm;codecs=vp09.02.10.10.01.09.16.09.01",
-        "video/mp4;codecs=avc1.4d401f", "video/mp4;codecs=av01.0.05M.08"] {
+        "video/mp4;codecs=avc1.4d401f", "video/mp4;codecs=av01.0.05M.08",
+        "video/mp4;codecs=av01.0.05M.08.0.110.01.01.01.0", "video/mp4;codecs=av01.0.05M.08.0.112.01.01.01.0"] {
         assert MediaSource_is_type_supported(t)
         assert HTMLMediaElement_can_play_type(t) == "probably"
     }
@@ -16,6 +17,8 @@ test "MSE byte streams require complete profiles and compatible containers" {
         "video/webm;codecs=vp09.00.10.10", "video/webm;codecs=vp09.02.10.08",
         "video/webm;codecs=vp09.00.10.08.01.01.01.01.02", "video/webm;codecs=vp09.00.10.08.01.99.01.01.00",
         "video/webm;codecs=vp09.00.10.08.01.01.99.01.00", "video/webm;codecs=vp09.00.10.08.01.01.01.99.00",
+        "video/mp4;codecs=av01.0.05M.08.0.999.01.01.01.0", "video/mp4;codecs=av01.0.05M.08.0.113.01.01.01.0",
+        "video/mp4;codecs=av01.1.05M.08.0.001.01.01.01.0", "video/mp4;codecs=av01.0.05M.08.0.210.01.01.01.0",
         "video/mp4;codecs=mp4a.40.99", "video/webm;codecs=vp09.12.45.99", "video/mp4;codecs=av01.0.10",
         "video/webm;codecs=\"vp8", "video/webm;codecs=\"vp8,\"", "video/webm;codecs=vp8;codecs=opus",
         "video/mp4;xcodecs=avc1.42E01E", "video/webm;codecs=\"\"", "video/webm;codecs=vp8\n"] {
@@ -417,5 +420,23 @@ test "MSE worlds share buffer membership while keeping wrappers and prototypes l
         rt.collect()
         for world in both { assert in_world(mut rt, world, "weak.deref()===undefined") == "true" }
     }
+    }
+}
+
+test "MSE child selection skips revoked URLs and respects src precedence" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<video id=v><source id=a><source id=b></video><video id=w><source id=c></video>")?
+    defer p.close()
+    let _ = p.evaluate("""
+        var dead=new MediaSource(), live=new MediaSource(), direct=new MediaSource(), ignored=new MediaSource();
+        var errors=0, opens=0, first=URL.createObjectURL(dead), second=URL.createObjectURL(live);
+        a.onerror=()=>errors++;
+        live.onsourceopen=()=>opens++;
+        a.src=first; b.src=second; URL.revokeObjectURL(first);
+        c.src=URL.createObjectURL(ignored); w.src=URL.createObjectURL(direct);
+        v.load(); w.load(); 1
+    """)?
+    p.wait_for_function("opens===1 && errors===1 && direct.readyState==='open'", 2000)?
+    assert p.evaluate("v.currentSrc===second && live.readyState==='open' && dead.readyState==='closed' && ignored.readyState==='closed'")? == "true"
     }
 }

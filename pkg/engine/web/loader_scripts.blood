@@ -351,7 +351,9 @@ priv fn scan_document(mut p:Page, mut s:LoaderScan, one:bool, mut changed:bool) 
             if p.host.view.scripts.opens != opened { break }
             // A durationchange handler can start a different load before loadedmetadata.
             if ix >= p.host.html_api.media.len() || p.host.html_api.media[ix].generation != generation { continue }
-            fire(mut p, kind, n)
+            if kind == "mse-select" {
+                let _ = dispatch(mut p, .MediaCandidate { ix, generation })
+            } else { fire(mut p, kind, n) }
             changed = true
         }
         if p.host.view.scripts.opens != opened { s.left = 0 }
