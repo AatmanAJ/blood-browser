@@ -55,9 +55,95 @@ test "clean EOF terminates only a complete bodyless HTTP head" {
     assert head_at_eof(mut unfinished,"GET").is_none()
 }
 
-test "redirect cache requires Location and ranges negotiate identity encoding" {
-    let headers:Vec<Header> = [Header {name:"location",value:"/next"}]
-    assert cache_redirect(302,headers) && !cache_redirect(302,[]) && !cache_redirect(200,headers)
+test "redirect status and Location select the next Fetch step" {
+    let headers: Vec<Header> = [Header { name: "location", value: " \t/next\t " }]
+    for status in [301u16, 302, 303, 307, 308] {
+        assert redirect_step(status, headers, .Follow) is .Some(.Follow(to)) && to == "/next"
+        assert redirect_step(status, [], .Follow).is_none()
+        assert redirect_step(status, [], .Error) is .Some(.Reject)
+        assert redirect_step(status, headers, .Manual).is_none()
+    }
+    for status in [200u16, 300, 304, 305, 306] {
+        assert redirect_step(status, headers, .Follow).is_none()
+        assert redirect_step(status, headers, .Error).is_none()
+    }
+}
+
+test "network, memory and disk complete redirects and ordinary 302 bodies in every Fetch mode" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("redirect-cache")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.join("http")?
+        let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
+        defer events.release()
+        let sink = events.sink()
+        defer sink.release()
+        let boot: std.sync.Channel<Boot> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.close_drain(move boot, { move b => b.release() })
+        let io = io_open(Config { cache_dir: dir.clone() }, sink, boot)?
+        defer io.close()
+
+        let cases: Vec<(Option<str>,str)> = [
+            (.None, ""), (.Some(""), ""), (.Some(" \t "), ""),
+            (.Some("../next"), "https://a.test/next"),
+            (.Some("https://b.test/next"), "https://b.test/next"),
+            (.Some("http://["), "invalid")
+        ]
+        for i in 0..cases.len() {
+            let url = "https://a.test/path/$i"
+            let target = cases[i].1
+            let headers: Vec<Header> = [Header { name: "cache-control", value: "max-age=3600" },
+                Header { name: "content-length", value: "4" }, Header { name: "etag", value: "\"v1\"" }]
+            if cases[i].0 is .Some(value) { headers.push(Header { name: "location", value: value.clone() }) }
+            // The first follow populates the cache. Clear memory before each disk lookup.
+            for source in ["network", "memory", "disk"] {
+                if source == "memory" { io.cache.dir = "" }
+                for mode in [Redirect.Follow, Redirect.Error, Redirect.Manual] {
+                    if source == "disk" { io.cache = Cache.new(io.config.cache_bytes, dir) }
+                    let follow = mode == .Follow && !target.is_empty()
+                    let req = Request { url: url.clone(), dest: .Fetch, redirect: mode, inspect: follow, stream: true }
+                    let j = io.job_place(Job { req: move req, url: std.url.parse(url)?, method: "GET", phase: .Waiting })
+                    let hit = source != "network" && io.cache_try(j)
+                    // A followed redirect was stored without its body. Manual needs the network.
+                    assert hit == (source != "network" && !(mode == .Manual && !target.is_empty()))
+                    if !hit && io.job_head(j, 302, "Found", headers, "http/1.1") {
+                        io.job_body(j, b"body")
+                        io.job_end(j)
+                    }
+                    assert io.jobs[j.to_u64()].phase == .Free
+                    let protocol = if hit { "cache" } else { "http/1.1" }
+                    if mode == .Error {
+                        assert events.try_recv() is .Ok(.Failed { kind: .TooManyRedirects, .. })
+                    } else if follow && target == "invalid" {
+                        assert events.try_recv() is .Ok(.Failed { kind: .BadUrl, .. })
+                    } else if follow {
+                        assert events.try_recv() is .Ok(.Head { head, .. }) && head.protocol == protocol &&
+                            head.hop.len() == 1 && head.hop[0].url == target
+                    } else {
+                        assert events.try_recv() is .Ok(.Head { head, .. }) && head.protocol == protocol && head.status == 302 && head.hop.is_empty()
+                        assert events.try_recv() is .Ok(.Data { bytes, .. }) && bytes == std.bytes.of_str("body")
+                        assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes.is_empty()
+                    }
+                    assert events.try_recv().is_err()
+                }
+            }
+            // A validator may replace Location. Re-evaluate the merged fields
+            // and serve the stored bytes even when the new value is blank.
+            if cases[i].0.is_none() {
+                let req = Request { url: url.clone(), dest: .Fetch, cache: .NoCache }
+                let j = io.job_place(Job { req: move req, url: std.url.parse(url)?, method: "GET", phase: .Waiting })
+                assert !io.cache_try(j) && !io.jobs[j.to_u64()].keep.is_empty()
+                assert !io.job_head(j, 304, "Not Modified", [Header { name: "location", value: " \t" }], "http/1.1")
+                assert io.jobs[j.to_u64()].phase == .Free
+                assert events.try_recv() is .Ok(.Head { head, .. }) && head.status == 302
+                assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("body")
+                assert events.try_recv().is_err()
+            }
+        }
+    }
+}
+
+test "ranges negotiate identity encoding" {
     let url = std.url.parse("https://a.test/p")?
     let req = Request {url:url.text.clone(),headers:[Header {name:"Range",value:"bytes=0-4"}]}
     let cfg = Config {}

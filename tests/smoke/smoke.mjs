@@ -39,6 +39,7 @@ const HANDLER = `onload="this.onload=null;this.rel='stylesheet'"`, LATE = [
 const KINDS = Buffer.from(`<!doctype html><meta charset=windows-1250><script src=/u.js?1 charset=utf-8></script><script src=/u.js?2></script><script src=/u.js?3 charset=nonsense></script>
 <script>new MutationObserver((l) => l.forEach((m) => m.addedNodes.forEach((n) => { if (n.id === 'off') n.type = 'text/later'; }))).observe(document, { childList: true, subtree: true })</script>
 <script id=off>r.push('ran')</script><script>r.push('end')</script>`, 'latin1');
+let emptyLocationRequests = 0;
 const server = http.createServer((req, res) => {
   const send = (code, type, body, more = {}) => { res.writeHead(code, { 'content-type': type, ...more }); res.end(body); };
   if (req.url === `${base}/route`) send(200, 'text/html', '<p>proxy</p>');
@@ -47,6 +48,10 @@ const server = http.createServer((req, res) => {
   else if (req.url === '/dir/page.html') send(200, 'text/html; charset=utf-8', PAGE);
   else if (req.url === '/dir/s/style.css') send(200, 'text/css', CSS);
   else if (req.url === '/js') send(200, 'text/html', JS);
+  else if (req.url === '/empty-location') {
+    emptyLocationRequests++;
+    send(302, 'text/plain', 'body', { location: '', 'cache-control': 'max-age=3600', 'content-length': 4 });
+  }
   else if (req.url === '/text') send(200, 'text/markdown', 'word '.repeat(600), { 'content-security-policy': "default-src 'none'" });
   else if (req.url === '/kinds') send(200, 'text/html', KINDS);
   else if (req.url.startsWith('/u.js')) send(200, 'text/javascript', 'window.r=(window.r||[]).concat("\u0161".length)');
@@ -196,6 +201,22 @@ if (process.argv.includes('--js')) {
   check('js: timer before networkidle', (await run('markdown', `${base}/js`, '--wait-until', 'networkidle')).out.toString().includes('from a timer'));
   const v = await run('eval', `${base}/js`, '--script', 'document.title + document.querySelectorAll("li").length');
   check('js: eval', v.out.toString().trim() === '"After3"', v.out + v.err);
+  const cached = await run('text', base, '--json', '--html', `<p>loading</p><script>
+    async function read() {
+      const r = await fetch('/empty-location');
+      let timer;
+      const timeout = new Promise(resolve => { timer = setTimeout(() => resolve('stalled'), 1500); });
+      try { return await Promise.race([r.text(), timeout]); }
+      finally { clearTimeout(timer); }
+    }
+    (async () => {
+      document.querySelector('p').textContent = JSON.stringify([await read(), await read()]);
+    })();
+  </script>`);
+  const result = cached.code === 0 && JSON.parse(cached.out);
+  check('js: a cached 302 with empty Location finishes both fetch bodies',
+    result && result.content.trim() === '["body","body"]' && emptyLocationRequests === 1 &&
+    !result.notes.some(note => /requests? pending/.test(note)), `${emptyLocationRequests} requests, ${cached.out}${cached.err}`);
   const display = await run('eval', '--html',
     '<select><button><selectedcontent></selectedcontent></button><option>A<option>B</select>', '--script', `
     const s = document.querySelector('select');
