@@ -72,11 +72,15 @@ priv fn checkpoint_command(mut c: Cdp, mut p: web.Page, session: u32, method: st
         c.objects = saved.objects.clone()
         c.functions = saved.functions.clone()
         c.input = saved.input.clone()
+        // The snapshot includes searches from sessions that may have
+        // detached since it was saved. No search survives a restore.
+        for doc in 0..p.host.documents() {
+            p.host.view_at(doc) { mut v => v.searches.clear() }
+        }
         for s in mut c.sess {
             s.expanded = []
             s.dom_sent = Map.new()
             s.tree_depth = 0
-            discard_searches(mut p, s.ix)
         }
         c.emit_in(0, .Dom, "DOM.documentUpdated", "{}")
         renew_worlds(mut c, mut p)
