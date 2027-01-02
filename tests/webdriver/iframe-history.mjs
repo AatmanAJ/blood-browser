@@ -70,7 +70,9 @@ function checkAborted(frame, url) {
   assert.equal(starts.length, 1);
   assert.equal(starts[0].url, url);
   assert.ok(starts[0].navigation);
-  const aborts = navigationEvents(frame, 'navigationAborted');
+  // Starting Back can itself abort an outgoing, uncommitted navigation.
+  const aborts = navigationEvents(frame, 'navigationAborted').filter(e =>
+    e.navigation === starts[0].navigation || e.url === url);
   assert.equal(aborts.length, 1);
   assert.equal(aborts[0].url, url);
   assert.equal(aborts[0].navigation, starts[0].navigation);
@@ -238,8 +240,10 @@ async function exercise(name) {
   const context = (await send('browsingContext.getTree', {})).contexts[0].context;
   const first = inline(name === 'CSP' ? far : near, name + ' A' +
     (name === 'eager' ? `<script>document.write('<img src="/slow-eager?' + Math.random() + '">')</script>` : ''));
-  const slow = name === 'reverse loading' && hold(near + '/slow-outgoing');
-  const next = inline(near, name + ' B' + (slow ? '<img src="/slow-outgoing">' : ''));
+  const refresh = name === 'outgoing refresh';
+  const slow = (name === 'reverse loading' || refresh) && hold(near + '/slow-outgoing');
+  const next = inline(near, (refresh ? '<meta http-equiv="refresh" content="0;url=/unexpected-self">' : '') +
+    name + ' B' + (slow ? '<img src="/slow-outgoing?' + encodeURIComponent(name) + '">' : ''));
   const top = name === 'reverse top';
   const navigate = (context, url) => send('browsingContext.navigate', {context, url, wait: 'complete'});
   const travel = delta => send('browsingContext.traverseHistory', {context, delta});
@@ -291,12 +295,19 @@ async function exercise(name) {
       failure.release('disconnect');
       await until(() => navigationEvents(b, 'navigationFailed').length, 'second sibling to fail');
     };
-    if (name === 'siblings commit first') { await commit(); await disconnect(); }
-    else { await disconnect(); await commit(); }
-    gates.delete(other);
     const urls = async () => (await tree()).children.map(f => f.url);
-    assert.deepEqual(await urls(), [first, last]);
-    await classic('forward');
+    if (name === 'siblings forward while pending') {
+      await commit();
+      await classic('forward');
+      assert.deepEqual(await urls(), [next, last]);
+      await disconnect();
+    } else {
+      if (name === 'siblings commit first') { await commit(); await disconnect(); }
+      else { await disconnect(); await commit(); }
+      assert.deepEqual(await urls(), [first, last]);
+      await classic('forward');
+    }
+    gates.delete(other);
     assert.deepEqual(await urls(), [next, last]);
     await assert.rejects(travel(1), /no such history entry/);
     await travel(-2);
@@ -320,7 +331,13 @@ async function exercise(name) {
   }
   await navigate(context, top ? first : inline(near, '<iframe src="' + first + '"></iframe>'));
   const frame = top ? context : (await tree()).children[0].context;
-  if (slow) {
+  const outgoing = name === 'reverse headers' && hold(next);
+  if (outgoing) {
+    // An iframe src mutation has a document and a history step before
+    // headers arrive. Delay its commit until Back is already in flight.
+    await evaluate(context, 'document.querySelector("iframe").src=' + JSON.stringify(next));
+    await outgoing.started;
+  } else if (slow) {
     await send('browsingContext.navigate', {context: frame, url: next, wait: 'interactive'});
     await slow.started;
   } else await navigate(frame, next);
@@ -352,6 +369,19 @@ async function exercise(name) {
   const gate = hold(name === 'eager' ? near + '/slow-eager' : first);
   loads.delete(frame);
   domReady.delete(frame);
+  if (refresh) {
+    events.length = 0;
+    await travel(-1);
+    await gate.started;
+    slow.release();
+    await until(() => navigationEvents(frame, 'load').some(e => e.url === next), 'outgoing load');
+    assert.equal(await current(), next);
+    assert.deepEqual(navigationEvents(frame, 'navigationStarted').map(e => e.url), [first]);
+    gate.release();
+    await until(() => loads.get(frame) === first, 'Back to finish');
+    assert.ok(!requests.includes(near + '/unexpected-self'));
+    return;
+  }
   if (name.startsWith('reverse')) {
     events.length = 0;
     if (name === 'reverse script') {
@@ -365,9 +395,14 @@ async function exercise(name) {
     } else {
       await travel(-1);
       await gate.started;
-      if (slow) {
-        slow.release();
+      if (slow || outgoing) {
+        (slow || outgoing).release();
         await until(() => loads.get(frame) === next, 'outgoing document to load');
+        if (outgoing) {
+          const [commit] = navigationEvents(frame, 'navigationCommitted');
+          assert.equal(commit.url, next);
+          assert.notEqual(commit.navigation, navigationEvents(frame, 'navigationStarted')[0].navigation);
+        }
       }
       await travel(1);
     }
@@ -439,8 +474,9 @@ try {
       }
     }
   }
-  for (const name of ['reverse child', 'reverse top', 'reverse loading', 'reverse script',
-    'deferred refresh', 'siblings commit first', 'siblings fail first', 'srcdoc superseded',
+  for (const name of ['reverse child', 'reverse top', 'reverse loading', 'reverse headers', 'reverse script',
+    'deferred refresh', 'outgoing refresh', 'siblings commit first', 'siblings fail first',
+    'siblings forward while pending', 'srcdoc superseded',
     'headers only', 'partial', 'failed', 'detached', 'superseded', 'CSP', 'dismiss', 'eager', 'none']) {
     if (name === 'eager' || name === 'none') {
       socket.close();

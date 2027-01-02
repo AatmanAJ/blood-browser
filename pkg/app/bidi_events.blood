@@ -71,8 +71,10 @@ priv fn driver_event(mut f: Front, t: u64, method: str, v: std.json.Value) needs
                     url.push(j_str(frame, "urlFragment"))
                     target = j_str(frame,"id")
                     // The document a window begins with isn't one it went to.
-                    let begins = url == "about:blank" && !f.drivers[d].navigating.any({ n => n.context == target })
-                    f.drivers[d].navigating.retain { n => n.context != target }
+                    // An outgoing frame can commit while its replacement
+                    // is waiting for headers. Only consume its own loader.
+                    let begins = url == "about:blank" && !f.drivers[d].navigating.any({ n => n.context == target && n.loader == nav })
+                    f.drivers[d].navigating.retain { n => n.context != target || n.loader != nav }
                     if begins && f.targets[t].id == target {
                         f.targets[t].url = url
                         f.targets[t].begins = 2
