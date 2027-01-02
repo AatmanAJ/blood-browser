@@ -165,13 +165,17 @@ priv fn emulation_command(mut c: Cdp, mut p: web.Page, session: u32, method: str
 
 /// Give the page another viewport. Frames follow when they're laid out.
 priv fn resize(mut c: Cdp, mut p: web.Page, w: f32, h: f32, scale: f32) needs { jsjit.RunGenerated } {
-    if p.host.o.width == w && p.host.o.height == h && p.host.o.scale == scale { return }
+    if apply_viewport(mut p, w, h, scale) { notify_resize(mut c, mut p) }
+}
+
+priv fn apply_viewport(mut p: web.Page, w: f32, h: f32, scale: f32) -> bool {
+    if p.host.o.width == w && p.host.o.height == h && p.host.o.scale == scale { return false }
     p.host.o.width = w
     p.host.o.height = h
     p.host.o.scale = scale
     p.host.view.size = base.Size { w, h }
     p.host.view.phone_dirty = true
-    notify_resize(mut c, mut p)
+    true
 }
 
 priv fn notify_resize(mut c: Cdp, mut p: web.Page) needs { jsjit.RunGenerated } {

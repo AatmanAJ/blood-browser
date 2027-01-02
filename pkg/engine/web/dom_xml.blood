@@ -97,7 +97,7 @@ priv fn well_formed_node(d: dom.Document, e: dom.Node) -> bool {
     match e.kind {
         .Element => {
             let name = d.atoms.text(e.name)
-            if !valid_xml_name(name) || name.contains(":") { return false }
+            if e.ns is .XmlNs || !valid_xml_name(name) || name.contains(":") { return false }
             for a in e.attrs {
                 let attr = d.atoms.text(a.name)
                 if !valid_xml_name(attr) || attr.contains(":") || !xml_chars(a.value) { return false }

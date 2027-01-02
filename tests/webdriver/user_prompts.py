@@ -95,6 +95,12 @@ def check_source(session):
         assert '<!--outside-->' in source and source == script(
             session, 'return new XMLSerializer().serializeToString(document)'), source
 
+    script(session, '''
+        document.body.appendChild(document.createElementNS("http://www.w3.org/2000/xmlns/", "xmlns:test"));
+    ''')
+    whole_document()
+    script(session, 'document.body.lastChild.remove()')
+
     assert script(session, '''
         document.body.setAttribute("xmlns", "urn:test");
         return document.body.getAttributeNode("xmlns").namespaceURI === null;
@@ -192,6 +198,32 @@ def check_fullscreen(session, page):
         if action == 'minimize':
             assert ['visible', False] in events, events
 
+    # Enter from minimized so both resize and visibility listeners run.
+    window('rect', normal)
+    script(session, "return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    window('minimize')
+    script(session, '''
+        window.entry = [];
+        for (const [target, name] of [[document, "fullscreenchange"], [window, "resize"],
+                                      [document, "visibilitychange"]]) {
+            target.addEventListener(name, () => entry.push([name,
+                document.fullscreenElement === document.documentElement,
+                screenX, screenY, innerWidth, innerHeight]), {once: true});
+        }
+    ''')
+    rect = window('fullscreen')
+    entry = script(session, 'return entry')
+    for name in ('fullscreenchange', 'resize', 'visibilitychange'):
+        assert [name, True, rect['x'], rect['y'], rect['width'], rect['height']] in entry, entry
+
+    # No top-level fullscreen request: the child alone owns the fullscreen flag.
+    for action in ('rect', 'maximize', 'minimize'):
+        window('rect', normal)
+        enter_frame_fullscreen(session)
+        window(action, normal if action == 'rect' else {})
+        assert script(session, 'return !document.fullscreenElement && !document.body.matches(":fullscreen")'), action
+        command('POST', session + '/frame', dict(id=None))
+
     window('rect', normal)
     enter_frame_fullscreen(session)
     window('fullscreen')
@@ -244,8 +276,15 @@ def check_fullscreen(session, page):
     script(session, 'document.documentElement.remove()')
     restored()
     # With no root to fullscreen, the command must report the restored bounds.
+    script(session, '''
+        window.transient = [];
+        window.addEventListener("resize", () => transient.push([innerWidth, innerHeight]));
+        document.addEventListener("fullscreenchange", () => transient.push("fullscreen"));
+    ''')
     assert window('fullscreen') == normal
     restored()
+    transient = script(session, 'return transient')
+    assert all(size == [780, 520] for size in transient), transient
     command('POST', session + '/url', dict(url=page))
     window('fullscreen')
     command('POST', session + '/url', dict(url='data:text/html,<p>new document</p>'))

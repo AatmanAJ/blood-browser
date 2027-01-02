@@ -85,8 +85,12 @@ priv fn sync_fullscreen(mut c: Cdp, mut p: web.Page) needs { jsjit.RunGenerated 
 
 priv fn driver_resize(mut c: Cdp, mut p: web.Page, v: std.json.Value) needs { jsjit.RunGenerated } {
     let state = j_str(v,"state")
-    let width = j_num(v,"width",800.0).to_f32()
-    let height = j_num(v,"height",600.0).to_f32()
+    // A rootless page cannot enter fullscreen. Avoid exposing a temporary
+    // fullscreen viewport to listeners before the front restores normal state.
+    let rootless = state == "fullscreen" && web.root_element(p.host.doc).is_none()
+    let bounds = if rootless { j_at(v,"restore") } else { v.clone() }
+    let width = j_num(bounds,"width",800.0).to_f32()
+    let height = j_num(bounds,"height",600.0).to_f32()
     c.driver.fullscreen_id = 0
     if state == "fullscreen" {
         let rect = j_at(v,"restore")
@@ -104,12 +108,15 @@ priv fn driver_resize(mut c: Cdp, mut p: web.Page, v: std.json.Value) needs { js
     c.driver.minimized = state == "minimized"
     c.actual_screen = .Some(base.Size { w: 1920.0, h: 1080.0 })
     if !c.override_screen { let screen = c.actual_screen.clone(); set_desktop(mut c, mut p, screen) }
-    p.host.tools.window_x = j_num(v,"x",0.0).to_i32()
-    p.host.tools.window_y = j_num(v,"y",0.0).to_i32()
+    p.host.tools.window_x = j_num(bounds,"x",0.0).to_i32()
+    p.host.tools.window_y = j_num(bounds,"y",0.0).to_i32()
     let scale = p.host.o.scale
-    resize(mut c,mut p,width,height,scale)
-    driver_visibility(c,mut p)
+    // fullscreenchange observes the new geometry; resize and visibilitychange
+    // must in turn observe the new fullscreen element.
+    let changed = apply_viewport(mut p, width, height, scale)
     if state == "fullscreen" { p.window_fullscreen(true) }
+    if changed { notify_resize(mut c, mut p) }
+    driver_visibility(c,mut p)
 }
 
 priv fn tab_visibility(mut f: Front, t: u32, hidden: bool) needs { std.sys.Poll, Sys } {

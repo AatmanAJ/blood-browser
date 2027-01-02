@@ -169,7 +169,10 @@ pub fn Page.window_fullscreen(mut p: Page, full: bool) needs { jsjit.RunGenerate
         let n = root_element(p.runtimes[h.ix].host.doc)
         if n.is_some() { enter_fullscreen(mut p.runtimes[h.ix], n, false) }
     } else {
-        let _ = escape_fullscreen(mut p.runtimes[h.ix])
+        // A child can enter fullscreen independently of the top document.
+        if !escape_fullscreen(mut p.runtimes[h.ix]) {
+            exit_fullscreen_children(mut p.runtimes[h.ix].host)
+        }
     }
     p.close_heap(h)
 }
