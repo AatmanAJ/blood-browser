@@ -70,6 +70,9 @@ priv struct Job {
     /// Concurrent writes to other queries on this path and partition.
     saw_other_query: bool = false
     saw_other_query_nvs: bool = false
+    /// Same-path invalidations that may match a new No-Vary-Search rule.
+    invalidated_queries: Vec<str> = []
+    query_overflow: bool = false
     validation_protocol: str = ""
     validation_headers: Vec<Header> = []
     keep: Vec<CacheKeep> = []

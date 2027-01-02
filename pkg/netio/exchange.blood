@@ -398,7 +398,8 @@ pub fn Io.job_head(mut io: Io, j: u32, status: u16, reason: str, headers: Vec<ne
     if status != 304 && !io.check_opaque(j,status,headers) { return false }
     // A canceled validation may still deliver a full response. Remember the
     // decision before clearing keep, but don't carry it into the next hop.
-    let canceled = !io.jobs[ji].keep.is_empty() && io.jobs[ji].validation_save is .Discard
+    let canceled = !io.jobs[ji].keep.is_empty() && (io.jobs[ji].validation_save is .Discard ||
+        (status != 304 && alias_invalidated(io.jobs[ji], io.jobs[ji].url.text, headers)))
     let moved = net.redirect_status(status)
     if moved && io.jobs[ji].req.redirect != .Manual && header_get(headers, "location") is .Some(loc) && !loc.is_empty() {
         let to = net.own(loc)
