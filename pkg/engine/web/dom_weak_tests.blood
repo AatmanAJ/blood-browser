@@ -327,3 +327,65 @@ test "detached preload owners and duplicate links survive request and event queu
     assert !p.host.doc.occupied(links[60])
     }
 }
+
+test "manual assignment tables and detached trees stay bounded across full collections" {
+    provide { jsjit.RunGenerated.Off } {
+    for mode in ["empty", "clear", "move", "assigned"] {
+        let rt = js.Runtime.new()?
+        defer rt.close()
+        html_fixture(mut rt, "<body></body>")
+        let start = rt.host.doc.nodes.len()
+        for _round in 0..6 {
+            check_html(mut rt, """
+                (() => {
+                    for (let i=0; i<64; i++) {
+                        const tree=document.createElement('div'), slot=document.createElement('slot');
+                        tree.append(slot);
+                        const text=document.createTextNode('old');
+                        if ('$mode' !== 'empty') slot.assign(text);
+                        if ('$mode' === 'move') document.createElement('slot').assign(text);
+                        if ('$mode' !== 'assigned') slot.assign();
+                    }
+                    return true;
+                })()
+                """)?
+            rt.collect()
+            assert rt.host.doc.allocated() <= start + 4
+            assert rt.host.dom.manual.is_empty() && rt.host.dom.manual_slot.is_empty()
+            assert rt.host.doc.nodes.len() <= start + 260
+        }
+    }
+    }
+}
+
+test "manual assignments trace either endpoint and transitively revive weak map values" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    html_fixture(mut rt, "<body></body>")
+    check_html(mut rt, """
+        var anchor, refs, map=new WeakMap();
+        (() => {
+            const first=document.createElement('slot'), next=document.createElement('slot');
+            const tail=document.createTextNode('tail');
+            anchor=document.createElement('b');
+            first.assign(anchor);
+            next.assign(tail);
+            map.set(first,next);
+            tail.saved=42;
+            refs=[first,next,tail].map(x=>new WeakRef(x));
+        })(); true
+        """)?
+    rt.kept_clear()
+    rt.collect()
+    rt.collect()
+    check_html(mut rt, "refs.every(r=>r.deref()) && refs[2].deref().saved===42 && map.get(refs[0].deref())===refs[1].deref()")?
+    assert rt.host.dom.manual.len() == 2 && rt.host.dom.manual_slot.len() == 2
+    check_html(mut rt, "refs[0].deref().assign(); true")?
+    rt.kept_clear()
+    rt.collect()
+    rt.collect()
+    check_html(mut rt, "refs.every(r=>r.deref()===undefined)")?
+    assert rt.host.dom.manual.is_empty() && rt.host.dom.manual_slot.is_empty()
+    }
+}
