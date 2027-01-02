@@ -241,13 +241,18 @@ priv fn has_search_rule(meta: Metadata) -> bool {
 
 /// At one URL, keys overlap unless a field constrained by both disagrees.
 priv fn variants_overlap(a: Metadata, b: Metadata) -> bool {
-    if a.url != b.url || a.partition != b.partition { return false }
+    a.url == b.url && a.partition == b.partition && separating_field(a, b).is_empty()
+}
+
+/// An empty name means the keys already overlap. Otherwise retaining this
+/// constraint from the validating request suffices even after B is evicted.
+priv fn separating_field(a: Metadata, b: Metadata) -> str {
     for field in a.vary {
         if header_get(b.vary, field.name) is .Some(value) {
-            if field.value != value || a.absent.contains(field.name) != b.absent.contains(field.name) { return false }
+            if field.value != value || a.absent.contains(field.name) != b.absent.contains(field.name) { return field.name.clone() }
         }
     }
-    true
+    ""
 }
 
 priv fn Cache.variant_slot(cache: Cache, meta: Metadata) -> u32 {
@@ -459,7 +464,8 @@ pub fn Io.cache_try(mut io: Io, j: u32) -> bool needs { std.sys.Fs, std.sys.Net,
                 }
                 if !validators.is_empty() {
                     io.jobs[ji].validation_save = .Write
-                    io.jobs[ji].saw_mem_write = false
+                    io.jobs[ji].required_vary = []
+                    io.jobs[ji].peer_refreshed = false
                     io.jobs[ji].saw_other_query = false
                     io.jobs[ji].saw_other_query_nvs = false
                     io.jobs[ji].invalidated_queries = []
@@ -525,18 +531,26 @@ priv fn Io.cache_answer(mut io: Io, j: u32, move k: CacheKeep, action: CacheSave
 
 /// Retiring a key alone does not publish a response. Both memory-only
 /// refreshes and full writes can shadow other validations in this partition.
-priv fn Io.retire_variant(mut io: Io, meta: Metadata, replacement: CacheSave = .Discard) {
+priv fn Io.retire_variant(mut io: Io, meta: Metadata, replacement: CacheSave = .Discard, refresh: bool = false) {
     io.cache.remove_variant(meta)
     for i in 0..io.jobs.len() {
         if io.jobs[i].phase == .Body || io.jobs[i].keep.is_empty() || io.jobs[i].validation_save is .Discard { continue }
         let pending: view Metadata = io.jobs[i].keep[0].meta
         if same_variant(pending, meta) {
-            io.jobs[i].validation_save = .Discard
+            if refresh {
+                // Both requests validated the same body. Carry forward merged
+                // fields so a later 304 can refine them without losing freshness.
+                io.jobs[i].keep[0].meta = meta.clone()
+                io.jobs[i].peer_refreshed = true
+            } else { io.jobs[i].validation_save = .Discard }
         } else if replacement is .Discard {
             continue
         } else if pending.url == meta.url {
             // Memory variants are partitioned. The disk slot is shared by URL.
-            if pending.partition == meta.partition { io.jobs[i].saw_mem_write = true }
+            if pending.partition == meta.partition {
+                let name = separating_field(pending, meta)
+                if !io.jobs[i].required_vary.contains(name) { io.jobs[i].required_vary.push(move name) }
+            }
             if replacement is .Write { io.jobs[i].validation_save = .Restore }
         } else if pending.partition == meta.partition && same_query_base(pending.url, meta.url) {
             io.jobs[i].saw_other_query = true
@@ -599,10 +613,20 @@ pub fn Io.cache_revalidated(mut io: Io, j: u32, headers: Vec<Header>) needs { st
         return
     }
     let action = io.jobs[ji].validation_save
-    let check_overlap = io.jobs[ji].saw_mem_write
-    // Retire disk restores and competing validations of the original key
-    // before the merge can change it.
-    if !(action is .Discard) { io.retire_variant(k.meta) }
+    let check_overlap = !io.jobs[ji].required_vary.is_empty()
+    // A peer may have already refreshed this body. An older response can
+    // answer its own request but must not undo the later metadata.
+    if io.jobs[ji].peer_refreshed && response_date(headers, io.unix) < response_date(k.meta.headers, k.meta.stored) {
+        action = .Discard
+    }
+    let refresh = true
+    for name in ["vary", "no-vary-search", "etag", "last-modified"] {
+        if has_header(headers, name) && header_all(headers, name) != header_all(k.meta.headers, name) { refresh = false }
+    }
+    if !(action is .Discard) {
+        if refresh { io.cache.remove_variant(k.meta) }
+        else { io.retire_variant(k.meta) }
+    }
     let replaced:Set<str> = Set.new()
     for h in headers {
         if h.name == "content-length" || h.name == "set-cookie" || h.name == "content-encoding" { continue }
@@ -627,7 +651,12 @@ pub fn Io.cache_revalidated(mut io: Io, j: u32, headers: Vec<Header>) needs { st
         } else if check_overlap && io.variant_in_use(k.meta, action is .Restore) {
             action = .Discard
         } else {
-            io.retire_variant(k.meta, action)
+            // The live indexes cannot tell us about an evicted memory-only write.
+            // Every retained name still has its original value (matches_vary above).
+            for name in io.jobs[ji].required_vary {
+                if !has_header(k.meta.vary, name) { action = .Discard; break }
+            }
+            if !(action is .Discard) { io.retire_variant(k.meta, action, refresh) }
             if action is .Write && (!k.meta.disk || replaced.contains("vary") || replaced.contains("no-vary-search")) {
                 io.cache.remove_disk(k.meta.url)
             }
