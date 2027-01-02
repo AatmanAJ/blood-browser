@@ -473,6 +473,8 @@ priv fn accessibility_command(mut c: Cdp, mut p: web.Page, session: u32, method:
     p.host.ensure_layout()
     let frame = c.frames[c.frame_of_doc(at.doc)].id.clone()
     let m = ax_make(p.host, move controls)
+    // AX relationships also publish backend IDs outside the requested path.
+    for item in m.items { if item.node.is_some() { p.host.doc.publish(item.node) } }
     let nodes: Vec<str> = []
     let count = m.items.len().to_u32()
     match method {

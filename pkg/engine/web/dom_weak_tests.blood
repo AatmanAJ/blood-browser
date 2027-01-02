@@ -61,3 +61,44 @@ test "wrappers: each node's root is found once, whatever the order, through shad
         assert a.root(d, n) == d.root_of(n).ix
     }
 }
+
+test "full collections reuse unwrapped markup and discarded wrapper slots" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    install_bindings(mut rt, false)
+    let html = rt.host.doc.create_element("html")
+    let body = rt.host.doc.create_element("body")
+    rt.host.doc.append(dom.PAGE, html)
+    rt.host.doc.append(html, body)
+    let source = "(()=>{ for(let i=0;i<80;i++){let e=document.createElement('section'); e.innerHTML='<i id=x class=c>text</i>'; e.onclick=()=>e; document.body.append(e); e.remove()} return 42 })()"
+    for _i in 0..8 {
+        assert in_world(mut rt, "", source) == "42"
+        rt.collect()
+        assert rt.host.doc.allocated() < 16
+        assert rt.host.doc.nodes.len() < 512
+    }
+    }
+}
+
+test "platform objects keep detached owners and expandos across reuse" {
+    provide { jsjit.RunGenerated.Off } {
+    assert collected("var style, attr, iter, record; (()=>{const make=()=>{const e=document.createElement('section');e.innerHTML='<i data-k=v>ok</i><b></b>';e.mark=8;return e}; style=make().style;style.color='red';attr=make().firstChild.getAttributeNode('data-k');iter=document.createNodeIterator(make());iter.nextNode();const e=make(),o=new MutationObserver(()=>{});o.observe(e,{childList:true});e.lastChild.remove();record=o.takeRecords()[0];o.disconnect()})();1",
+        "for(let i=0;i<100;i++)document.createElement('u');[style.color,attr.ownerElement.parentNode.mark,iter.nextNode().textContent,record.previousSibling.textContent,record.removedNodes[0].localName].join()")? == "1 red,8,ok,ok,b"
+    }
+}
+
+test "a published detached node keeps its wrapper until the document goes" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    install_bindings(mut rt, false)
+    let n = rt.host.doc.create_element("div")
+    rt.host.doc.publish(n)
+    let o = wrap_node(mut rt, n)
+    rt.collect()
+    rt.collect()
+    assert rt.host.doc.create_element("i") != n
+    assert wrap_node(mut rt, n).bits == o.bits
+    }
+}

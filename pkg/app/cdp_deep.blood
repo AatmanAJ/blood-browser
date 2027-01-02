@@ -68,7 +68,7 @@ priv fn deep(mut rt: js.Runtime, v: js.Value, o: Deep, depth: i64, mut met: Met)
     let inside = o.max < 0 || depth < o.max
     let plain = web.unwrap(rt, v).is_none()
     let value = match kind {
-        "node" => { let n = web.unwrap(rt, v).as_node(); deep_node(rt, n, o, o.nodes) }
+        "node" => { let n = web.unwrap(rt, v).as_node(); publish_nodes(mut rt.host.doc, n, o.nodes); deep_node(rt, n, o, o.nodes) }
         "window" => "{\"context\":\"${o.frame}\"}"
         "date" => q(rt.to_text(rt.invoke(v, rt.key("toISOString"), []) ?? js.EMPTY_STRING) ?? "")
         "regexp" => {
