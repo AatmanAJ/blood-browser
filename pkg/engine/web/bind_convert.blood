@@ -84,13 +84,19 @@ pub fn is_buffer(rt: js.Runtime, v: js.Value, name: str) -> bool {
     if k == js.CLASS_DATA_VIEW { return views || name == "DataView" }
     k == js.CLASS_TYPED_ARRAY && (views || name.ends_with("Array"))
 }
-pub fn to_buffer(mut rt: js.Runtime, v: js.Value, name: str) -> js.Value needs { jsjit.RunGenerated } fails { js.Throw } {
+pub fn to_buffer(mut rt: js.Runtime, v: js.Value, name: str, shared: bool = false, resizable: bool = false) -> js.Value needs { jsjit.RunGenerated } fails { js.Throw } {
     if !is_buffer(rt, v, name) { fail no_match(mut rt, v, name) }
+    // Check after union discrimination so a forbidden buffer cannot fall
+    // through to another member such as USVString.
+    let backing = if rt.class_of(v) == js.CLASS_ARRAY_BUFFER { v } else { rt.hidden(v, 0) }
+    if !shared && rt.hidden(backing, 2) == js.TRUE || !resizable && !rt.hidden(backing, 1).is_undefined() {
+        fail no_match(mut rt, v, name)
+    }
     v
 }
-pub fn to_buffer_or_null(mut rt: js.Runtime, v: js.Value, name: str) -> js.Value needs { jsjit.RunGenerated } fails { js.Throw } {
+pub fn to_buffer_or_null(mut rt: js.Runtime, v: js.Value, name: str, shared: bool = false, resizable: bool = false) -> js.Value needs { jsjit.RunGenerated } fails { js.Throw } {
     if v.is_nullish() { return js.NULL }
-    to_buffer(mut rt, v, name)?
+    to_buffer(mut rt, v, name, shared, resizable)?
 }
 pub fn check_dict(mut rt: js.Runtime, v: js.Value) needs { jsjit.RunGenerated } fails { js.Throw } {
     if !v.is_nullish() && !v.is_object() { fail rt.type_error("The provided value is not an object.") }

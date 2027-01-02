@@ -35,8 +35,8 @@ pub fn HTMLMediaElement_ended() -> bool { false }
 pub fn HTMLMediaElement_paused() -> bool { true }
 pub fn HTMLMediaElement_duration(mut rt: js.Runtime, this: base.NodeId) -> f64 {
     let i = media_ix(mut rt.host, this)
-    if rt.host.html_api.media[i].provider is .Some(root) {
-        let source = rt.rooted(root)
+    let source = rt.host.html_api.media[i].provider
+    if source.is_object() {
         return MediaSource_duration(rt, value_handle(rt, source))
     }
     rt.host.html_api.media[i].duration
@@ -58,8 +58,9 @@ priv const RANGE_END: u32 = 0x03000003
 pub fn HTMLMediaElement_seekable(mut rt: js.Runtime, this: base.NodeId) -> Handle needs { jsjit.RunGenerated } {
     let i = media_ix(mut rt.host, this)
     let range = add_time_ranges(mut rt, TimeRanges {})
-    if rt.host.html_api.media[i].provider is .Some(root) {
-        let h = value_handle(rt, rt.rooted(root))
+    let source = rt.host.html_api.media[i].provider
+    if source.is_object() {
+        let h = value_handle(rt, source)
         let duration = MediaSource_duration(rt, h)
         let live = duration == std.f64.INFINITY
         let start = if live { mse_slot(rt, h, MS_LIVE_START).as_num() } else { 0.0 }
@@ -94,11 +95,13 @@ pub struct HtmlMedia {
     pub rate: f64 = 1.0
     pub default_rate: f64 = 1.0
     pub time: f64 = 0.0
-    pub source: Option<js.Root> = .None
-    pub tracks: Option<js.Root> = .None
+    /// Traced with the owning node in dom_weak.blood. A listener can
+    /// reference the element again, so none of these are permanent roots.
+    pub source: js.Value = js.NULL
+    pub tracks: js.Value = js.NULL
     /// A track element owns a TextTrack here. Audio and video use this
     /// slot for their attachment, independently of the srcObject property.
-    pub provider: Option<js.Root> = .None
+    pub provider: js.Value = js.NULL
     pub node: base.NodeId = base.NO_NODE
     pub candidates: Vec<(base.NodeId, str)> = []
     pub candidate: base.NodeId = base.NO_NODE
@@ -175,15 +178,13 @@ pub fn HTMLMediaElement_set_preserves_pitch(mut rt: js.Runtime, this: base.NodeI
 
 pub fn HTMLMediaElement_src_object(mut rt: js.Runtime, this: base.NodeId) -> js.Value {
     let i = media_ix(mut rt.host, this)
-    if rt.host.html_api.media[i].source is .Some(root) { rt.rooted(root) } else { js.NULL }
+    rt.host.html_api.media[i].source
 }
 pub fn HTMLMediaElement_set_src_object(mut rt: js.Runtime, this: base.NodeId, value: js.Value) needs { jsjit.RunGenerated } fails { js.Throw } {
     let r = unwrap(rt, value)
     if !value.is_nullish() && r.cls != CLS_BLOB && r.cls != CLS_FILE && r.cls != CLS_MEDIA_SOURCE { fail rt.type_error("Unsupported media provider") }
     let i = media_ix(mut rt.host, this)
-    if rt.host.html_api.media[i].source is .Some(root) { rt.unroot(root) }
-    let source: Option<js.Root> = if value.is_nullish() { .None } else { .Some(rt.root(value)) }
-    rt.host.html_api.media[i].source = source
+    rt.host.html_api.media[i].source = if value.is_nullish() { js.NULL } else { value }
     let _ = mse_select(mut rt, this)
 }
 pub fn HTMLMediaElement_get_start_date(mut rt: js.Runtime) -> js.Value {
@@ -219,20 +220,20 @@ pub fn TextTrackList.trace(list: TextTrackList, mut m: Trace) { for v in list.ex
 pub fn HTMLTrackElement_ready_state() -> u16 { 0 }
 pub fn HTMLTrackElement_track(mut rt: js.Runtime, this: base.NodeId) -> Handle needs { jsjit.RunGenerated } {
     let i = media_ix(mut rt.host, this)
-    if rt.host.html_api.media[i].provider is .Some(r) { return Handle { ix: unwrap(rt, rt.rooted(r)).ix } }
+    let cached = rt.host.html_api.media[i].provider
+    if cached.is_object() { return value_handle(rt, cached) }
     let h = add_text_track(mut rt, TextTrack { owner: this })
     let v = wrap_text_track(mut rt, h)
-    let root = rt.root(v)
-    rt.host.html_api.media[i].provider = .Some(root)
+    rt.host.html_api.media[i].provider = v
     h
 }
 pub fn HTMLMediaElement_text_tracks(mut rt: js.Runtime, this: base.NodeId) -> Handle needs { jsjit.RunGenerated } {
     let i = media_ix(mut rt.host, this)
-    if rt.host.html_api.media[i].tracks is .Some(r) { return Handle { ix: unwrap(rt, rt.rooted(r)).ix } }
+    let cached = rt.host.html_api.media[i].tracks
+    if cached.is_object() { return value_handle(rt, cached) }
     let h = add_text_track_list(mut rt, TextTrackList { owner: this })
     let v = wrap_text_track_list(mut rt, h)
-    let root = rt.root(v)
-    rt.host.html_api.media[i].tracks = .Some(root)
+    rt.host.html_api.media[i].tracks = v
     h
 }
 pub fn HTMLMediaElement_add_text_track(mut rt: js.Runtime, this: base.NodeId, kind: TextTrackKind, label: str, language: str) -> Handle needs { jsjit.RunGenerated } {

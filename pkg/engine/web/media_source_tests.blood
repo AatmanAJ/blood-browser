@@ -3,13 +3,19 @@ namespace web
 test "MSE byte streams require complete profiles and compatible containers" {
     for t in ["audio/mpeg", "audio/aac", "video/mp4;codecs=avc1.42E01E", "VIDEO/MP4; codecs=\"avc3.640028, mp4a.40.2\"",
         "audio/mp4; codecs=mp4a.40.5", "video/webm;codecs=\"vp9,opus\"", "audio/webm;codecs=vorbis",
-        "video/webm;codecs=vp09.00.10.08", "video/mp4;codecs=av01.0.05M.08"] {
+        "video/webm;codecs=vp09.00.10.08", "video/webm;codecs=vp09.02.10.10.01.09.16.09.01",
+        "video/mp4;codecs=avc1.4d401f", "video/mp4;codecs=av01.0.05M.08"] {
         assert MediaSource_is_type_supported(t)
         assert HTMLMediaElement_can_play_type(t) == "probably"
     }
     for t in ["", " ", "bogus", "video/mp4", "video/webm", "video/mp2t", "audio/ogg;codecs=opus",
         "audio/mpeg;codecs=mp3", "audio/webm;codecs=vp8", "audio/mp4;codecs=avc1.42E01E", "video/mp4;codecs=vp9",
         "video/webm;codecs=mp4a.40.2", "video/mp4;codecs=avc1", "video/mp4;codecs=avc1.42E0xx",
+        "video/mp4;codecs=avc1.42E000", "video/mp4;codecs=avc3.6400FF", "video/mp4;codecs=avc1.42E11E",
+        "video/webm;codecs=vp09.00.10.08.99.99.99.99.99", "video/webm;codecs=vp09.00.10.08.01",
+        "video/webm;codecs=vp09.00.10.10", "video/webm;codecs=vp09.02.10.08",
+        "video/webm;codecs=vp09.00.10.08.01.01.01.01.02", "video/webm;codecs=vp09.00.10.08.01.99.01.01.00",
+        "video/webm;codecs=vp09.00.10.08.01.01.99.01.00", "video/webm;codecs=vp09.00.10.08.01.01.01.99.00",
         "video/mp4;codecs=mp4a.40.99", "video/webm;codecs=vp09.12.45.99", "video/mp4;codecs=av01.0.10",
         "video/webm;codecs=\"vp8", "video/webm;codecs=\"vp8,\"", "video/webm;codecs=vp8;codecs=opus",
         "video/mp4;xcodecs=avc1.42E01E", "video/webm;codecs=\"\"", "video/webm;codecs=vp8\n"] {
@@ -26,6 +32,7 @@ test "MSE detection, closed errors, URL selection and revocation" {
         function error(f) { try { f() } catch(e) { return e.name } }
         var m=new MediaSource(), list=m.sourceBuffers, log=[], url=URL.createObjectURL(m);
         m.addEventListener('sourceopen',e=>log.push(e.target===m && e.isTrusted ? 'open':'wrong'));
+        m.onsourceopen=()=>URL.revokeObjectURL(url);
         m.onsourceclose=()=>log.push('close');
         typeof MediaSource==='function' && typeof MediaSource.isTypeSupported==='function' &&
         MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E,mp4a.40.2"') &&
@@ -44,7 +51,10 @@ test "MSE detection, closed errors, URL selection and revocation" {
     check_html(mut rt, "v.src=url; url.startsWith('blob:') && m.readyState==='closed' && !log.length")?
     rt.run_jobs()?
     check_html(mut rt, "log.join()==='open' && v.currentSrc===url && v.srcObject===null && m.readyState==='open'")?
-    check_html(mut rt, "var b=m.addSourceBuffer('audio/mpeg'); URL.revokeObjectURL(url); m.readyState==='closed' && !list.length && error(()=>b.abort())==='InvalidStateError'")?
+    check_html(mut rt, "var b=m.addSourceBuffer('audio/mpeg'); b.appendBuffer(new Uint8Array(1)); b.updating")?
+    rt.run_jobs()?
+    check_html(mut rt, "m.readyState==='open' && list[0]===b && !b.updating && log.join()==='open'")?
+    check_html(mut rt, "v.removeAttribute('src'); m.readyState==='closed' && !list.length && error(()=>b.abort())==='InvalidStateError'")?
     rt.run_jobs()?
     check_html(mut rt, "v.src=url; log.join()==='open,close'")?
     rt.run_jobs()?
@@ -162,5 +172,152 @@ test "MSE URL roots survive collection, enforce quota and cancel removed buffers
     rt.collect()
     rt.run_jobs()?
     check_html(mut rt, "a.removeAttribute('src'); log.join()==='updatestart,abort,updateend' && m.readyState==='closed' && !list.length")?
+    }
+}
+
+test "MSE second attachment fails without disturbing the first or delivering stale errors" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    html_fixture(mut rt, "<video id=v></video><audio id=a></audio>")
+    check_html(mut rt, """
+        var m=new MediaSource(), other=new MediaSource(), url=URL.createObjectURL(m), errors=[];
+        a.onerror=()=>errors.push('a'); v.onerror=()=>errors.push('v');
+        v.srcObject=m; a.src=url; errors.length===0
+    """)?
+    rt.run_jobs()?
+    check_html(mut rt, """
+        errors.join()==='a' && a.networkState===a.NETWORK_NO_SOURCE && a.error.code===4 &&
+        v.error===null && m.readyState==='open' && m.addSourceBuffer('audio/mpeg')===m.sourceBuffers[0]
+    """)?
+    check_html(mut rt, "a.removeAttribute('src'); a.srcObject=m; a.srcObject=other; a.error===null")?
+    rt.run_jobs()?
+    check_html(mut rt, "other.readyState==='open' && errors.join()==='a' && m.readyState==='open'")?
+    check_html(mut rt, "m.endOfStream('network'); v.srcObject=null; v.src=url; m.readyState==='closed'")?
+    rt.run_jobs()?
+    check_html(mut rt, "errors.join()==='a' && m.readyState==='open' && v.error===null")?
+    check_html(mut rt, "m.endOfStream('decode'); m.readyState==='ended'")?
+    rt.run_jobs()?
+    check_html(mut rt, "errors.join()==='a,v' && v.error!==null")?
+    }
+}
+
+test "MSE abort drops pending bytes but keeps completed initialization until changeType" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    html_fixture(mut rt, "<video id=v></video>")
+    check_html(mut rt, "var m=new MediaSource(); v.srcObject=m; true")?
+    rt.run_jobs()?
+    check_html(mut rt, """
+        var mp4=m.addSourceBuffer('video/mp4;codecs=avc1.42E01E'), webm=m.addSourceBuffer('video/webm;codecs=vp9'),
+            moof=new Uint8Array([0,0,0,8,109,111,111,102]), cluster=new Uint8Array([31,67,182,117]), events=[];
+        mp4.onupdate=webm.onupdate=mp4.onerror=webm.onerror=e=>events.push(e.type);
+        webm.appendBuffer(new Uint8Array([0,0])); true
+    """)?
+    rt.run_jobs()?
+    check_html(mut rt, """
+        events=[]; webm.abort();
+        mp4.appendBuffer(new Uint8Array([0,0,0,12,102,116,121,112]));
+        webm.appendBuffer(new Uint8Array([26,69,223,163])); true
+    """)?
+    rt.run_jobs()?
+    check_html(mut rt, "mp4.abort(); webm.abort(); mp4.appendBuffer(moof); webm.appendBuffer(cluster); true")?
+    rt.run_jobs()?
+    check_html(mut rt, "events.join()==='update,update,update,update' && m.readyState==='open'")?
+    check_html(mut rt, "mp4.changeType('video/webm;codecs=vp9'); mp4.appendBuffer(cluster); true")?
+    rt.run_jobs()?
+    check_html(mut rt, "events[4]==='error' && m.readyState==='ended'")?
+    }
+}
+
+test "MSE rejects shared and resizable BufferSource values before starting an update" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    html_fixture(mut rt, "<video id=v></video>")
+    check_html(mut rt, "var m=new MediaSource(); v.srcObject=m; true")?
+    rt.run_jobs()?
+    check_html(mut rt, """
+        var b=m.addSourceBuffer('audio/aac'), shared=new SharedArrayBuffer(4),
+            resizable=new ArrayBuffer(4,{maxByteLength:8}), rejected=0;
+        for (const store of [shared,resizable]) {
+            for (const input of [store,new Uint8Array(store),new DataView(store)]) {
+                try { b.appendBuffer(input) } catch (e) { if(e.name==='TypeError') rejected++ }
+            }
+        }
+        rejected===6 && !b.updating &&
+        new TextEncoder().encodeInto('test',new Uint8Array(shared)).written===4 &&
+        new TextDecoder().decode(shared)==='test'
+    """)?
+    }
+}
+
+test "MSE collection follows live detached players and drops unreachable cycles" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    html_fixture(mut rt, "<body></body>")
+    check_html(mut rt, """
+        var refs=[], kept, player;
+        function makePlayer(url) {
+            const el=document.createElement('video'), m=new MediaSource();
+            document.body.append(el);
+            if(url) {
+                const src=URL.createObjectURL(m);
+                el.src=src; URL.revokeObjectURL(src);
+            } else el.srcObject=m;
+            m.onsourceopen=()=>m.addSourceBuffer('audio/aac');
+            el.remove();
+            return el;
+        }
+        kept=makePlayer(false); player=makePlayer(true); true
+    """)?
+    rt.run_jobs()?
+    check_html(mut rt, """
+        refs.push(new WeakRef(kept),new WeakRef(kept.srcObject),new WeakRef(kept.srcObject.sourceBuffers[0]),new WeakRef(player));
+        kept.srcObject.readyState==='open' && kept.srcObject.sourceBuffers.length===1
+    """)?
+    rt.kept_clear()
+    rt.collect()
+    rt.collect()
+    check_html(mut rt, "refs.every(r=>r.deref()!==undefined) && kept.srcObject.readyState==='open'")?
+    check_html(mut rt, "kept=player=null; true")?
+    rt.kept_clear()
+    rt.collect()
+    rt.collect()
+    check_html(mut rt, "refs.every(r=>r.deref()===undefined)")?
+    assert rt.host.html_api.media_ix.is_empty()
+    }
+}
+
+test "MSE document replacement detaches both lists and cancels pending opens" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    html_fixture(mut rt, "<video id=v></video><audio id=a></audio>")
+    check_html(mut rt, "var m=new MediaSource(), pending=new MediaSource(), log=[]; v.srcObject=m; true")?
+    rt.run_jobs()?
+    check_html(mut rt, """
+        var b=m.addSourceBuffer('audio/mpeg');
+        m.activeSourceBuffers.onremovesourcebuffer=()=>log.push('active');
+        m.sourceBuffers.onremovesourcebuffer=()=>log.push('buffers');
+        m.onsourceclose=()=>log.push('close'); pending.onsourceopen=()=>log.push('stale');
+        a.srcObject=pending; true
+    """)?
+    // There is no decoder to activate a track. Populate the active subset
+    // directly to exercise its detachment path with a real SourceBuffer.
+    let source = rt.eval_script("m", "html.test")?
+    let h = value_handle(rt, source)
+    let active = MediaSource_active_source_buffers(rt, h)
+    let item = SourceBufferList_indexed_get(rt, MediaSource_source_buffers(rt, h), 0)
+    mse_set(mut rt, active, 0, item)
+    mse_set(mut rt, active, MS_LIST_LENGTH, js.Value.raw(1))
+    document_open(mut rt)
+    rt.run_jobs()?
+    check_html(mut rt, """
+        log.join()==='active,buffers,close' && !m.sourceBuffers.length && !m.activeSourceBuffers.length &&
+        m.readyState==='closed' && pending.readyState==='closed' && v.srcObject===null && a.srcObject===null
+    """)?
     }
 }

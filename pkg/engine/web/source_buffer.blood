@@ -55,6 +55,7 @@ pub fn SourceBuffer_change_type(mut rt: js.Runtime, this: Handle, t: str) needs 
     mse_set(mut rt, this, SB_GENERATED, js.Value.bool(generated))
     mse_set(mut rt, this, SB_WEBM, js.Value.bool(kind is "audio/webm" | "video/webm"))
     mse_set(mut rt, this, SB_PREFIX_COUNT, js.Value.raw(0))
+    mse_set(mut rt, this, SB_INITIALIZED, js.FALSE)
     if generated { mse_set(mut rt, this, SB_SEQUENCE, js.TRUE) }
 }
 
@@ -116,7 +117,9 @@ pub fn SourceBuffer_abort(mut rt: js.Runtime, this: Handle) needs { jsjit.RunGen
     }
     let item = wrap_event_target(mut rt, this)
     mse_cancel(mut rt, item)
-    mse_set(mut rt, this, SB_PREFIX_COUNT, js.Value.raw(0))
+    // Reset incomplete parser input, retaining a recognized initialization
+    // header. A change of byte stream type resets both.
+    if mse_slot(rt, this, SB_INITIALIZED) != js.TRUE { mse_set(mut rt, this, SB_PREFIX_COUNT, js.Value.raw(0)) }
     mse_set(mut rt, this, SB_START, js.Value.double(0.0))
     mse_set(mut rt, this, SB_END, js.Value.double(std.f64.INFINITY))
 }
@@ -128,6 +131,10 @@ priv fn mse_complete(mut rt: js.Runtime, job: js.Value) needs { jsjit.RunGenerat
     if !SourceBuffer_updating(rt, h) || mse_slot(rt, h, SB_SERIAL).ix() != rt.hidden(job, 3).ix() { return }
     mse_set(mut rt, h, SB_UPDATING, js.FALSE)
     let invalid = rt.hidden(job, 4) == js.TRUE
+    if !invalid && mse_slot(rt, h, SB_REMOVING) != js.TRUE {
+        let need: u32 = if mse_slot(rt, h, SB_WEBM) == js.TRUE { 4 } else { 8 }
+        if mse_slot(rt, h, SB_PREFIX_COUNT).ix() >= need { mse_set(mut rt, h, SB_INITIALIZED, js.TRUE) }
+    }
     mse_event(mut rt, item, if invalid { "error" } else { "update" })
     mse_event(mut rt, item, "updateend")
     if invalid {

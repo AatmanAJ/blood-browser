@@ -85,10 +85,13 @@ pub fn MediaSource_is_type_supported(t: str) -> bool {
         if c is "vp8" | "vp9" { continue }
         if c.starts_with("avc1.") || c.starts_with("avc3.") {
             if c.len() != 11 || !(c[5..7].lower() is "42" | "4d" | "58" | "64" | "6e" | "7a" | "f4") { return false }
-            for i in 7..11 {
-                let b = c.byte(i)
-                if !(b >= 48 && b <= 57 || b >= 65 && b <= 70 || b >= 97 && b <= 102) { return false }
-            }
+            // The final byte is level_idc in hex. The low two constraint
+            // bits are reserved and must be zero.
+            let b = c.byte(7)
+            if !(b >= 48 && b <= 57 || b >= 65 && b <= 70 || b >= 97 && b <= 102) { return false }
+            if !(c.byte(8) is 48 | 52 | 56 | 67 | 99) { return false }
+            if !(c[9..].lower() is "09" | "0a" | "0b" | "0c" | "0d" | "14" | "15" | "16" | "1e" | "1f" | "20" |
+                "28" | "29" | "2a" | "32" | "33" | "34" | "3c" | "3d" | "3e") { return false }
         } else if !mse_video_profile(c) { return false }
     }
     true
@@ -118,6 +121,18 @@ priv fn mse_video_profile(c: str) -> bool {
             fields[5].len() == 2 && fields[6].len() == 2 && fields[7].len() == 2 && fields[8] is "0" | "1"
     }
     for field in fields { if field.len() != 2 { return false } }
-    fields.len() <= 8 && fields[0] is "00" | "01" | "02" | "03" &&
-        fields[1] is "10" | "11" | "20" | "21" | "30" | "31" | "40" | "41" | "50" | "51" | "52" | "60" | "61" | "62"
+    if !(fields[0] is "00" | "01" | "02" | "03") ||
+        !(fields[1] is "10" | "11" | "20" | "21" | "30" | "31" | "40" | "41" | "50" | "51" | "52" | "60" | "61" | "62") { return false }
+    if (fields[0] is "00" | "01") != (fields[2] == "08") { return false }
+    // The five VP codec configuration fields are optional as a group.
+    if fields.len() == 3 { return true }
+    if fields.len() != 8 || !(fields[3] is "00" | "01" | "02" | "03") { return false }
+    if (fields[0] is "00" | "02") != (fields[3] is "00" | "01") { return false }
+    if fields[6] == "00" && fields[3] != "03" { return false }
+    let primaries = std.num.parse_u64(fields[4]) ?? 99
+    let transfer = std.num.parse_u64(fields[5]) ?? 99
+    let matrix = std.num.parse_u64(fields[6]) ?? 99
+    (primaries is 1 | 2 | 22 || primaries >= 4 && primaries <= 12) &&
+        (transfer is 1 | 2 || transfer >= 4 && transfer <= 18) &&
+        matrix != 3 && matrix <= 14 && fields[7] is "00" | "01"
 }

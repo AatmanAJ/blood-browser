@@ -97,12 +97,8 @@ pub fn URL_create_object_url(mut rt: js.Runtime, obj: BlobOrMediaSource) -> str 
 pub fn URL_revoke_object_url(mut rt: js.Runtime, url: str) {
     if blob_access(rt.host,url) {
         let table = rt.host.bindings.singletons.lookup(MSE_URL_TABLE) ?? js.UNDEFINED
-        let source = rt.lookup_url(table, url, true)
-        if source.is_object() {
-            let h = value_handle(rt, source)
-            let i = mse_slot(rt, h, MS_ELEMENT).ix()
-            if i != NO_SLOT && strip_fragment(rt.host.html_api.media[i].url) == url { mse_detach(mut rt, i) }
-        }
+        // An element that already selected the source holds its own reference.
+        let _ = rt.lookup_url(table, url, true)
         let _ = rt.host.network.objects.remove(url)
         let _ = rt.host.network.opaque_creators.remove(url)
     }

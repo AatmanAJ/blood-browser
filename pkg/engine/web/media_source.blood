@@ -28,7 +28,8 @@ priv const SB_UPDATING: u32 = 7
 priv const SB_REMOVING: u32 = 8
 priv const SB_SERIAL: u32 = 9
 priv const SB_PREFIX_COUNT: u32 = 10
-priv const SB_PREFIX: u32 = 11
+priv const SB_INITIALIZED: u32 = 11
+priv const SB_PREFIX: u32 = 12
 
 priv fn mse_object(mut rt: js.Runtime, cls: u16, capacity: u32, initial: [js.Value]) -> Handle needs { jsjit.RunGenerated } {
     let h = rt.host.slots.event_target.add(EventTarget {}, cls)
@@ -128,7 +129,7 @@ pub fn MediaSource_add_source_buffer(mut rt: js.Runtime, this: Handle, t: str) -
     let generated = kind is "audio/aac" | "audio/mpeg"
     let h = mse_object(mut rt, CLS_SOURCE_BUFFER, SB_PREFIX + 8, [
         owner, js.Value.bool(generated), js.Value.bool(webm), js.Value.bool(generated),
-        js.Value.int(0), js.Value.int(0), js.Value.double(std.f64.INFINITY), js.FALSE, js.FALSE, js.Value.raw(0), js.Value.raw(0)
+        js.Value.int(0), js.Value.int(0), js.Value.double(std.f64.INFINITY), js.FALSE, js.FALSE, js.Value.raw(0), js.Value.raw(0), js.FALSE
     ])
     let item = wrap_event_target(mut rt, h)
     mse_set(mut rt, list, length, item)
@@ -174,10 +175,7 @@ priv fn mse_end(mut rt: js.Runtime, this: Handle, error: bool) needs { jsjit.Run
     mse_event(mut rt, source, "sourceended")
     let i = mse_slot(rt, this, MS_ELEMENT).ix()
     if error {
-        rt.host.html_api.media[i].network = 3
-        let n = rt.host.html_api.media[i].node
-        let element = wrap_node(mut rt, n)
-        mse_event(mut rt, element, "error")
+        mse_failure(mut rt, i)
     } else {
         // There are no coded frames, so the highest buffered end is zero.
         mse_set(mut rt, this, MS_DURATION, js.Value.double(0.0))
@@ -185,20 +183,47 @@ priv fn mse_end(mut rt: js.Runtime, this: Handle, error: bool) needs { jsjit.Run
     }
 }
 
+/// A later selection, including a failed one, supersedes pending error tasks.
+priv fn mse_failure(mut rt: js.Runtime, i: u32) {
+    rt.host.html_api.media[i].network = 3
+    let generation = rt.host.html_api.media[i].generation
+    let n = rt.host.html_api.media[i].node
+    let element = js.NULL
+    for w in 0..rt.host.bindings.parked.len() + 1 {
+        let nodes: view Vec<u32> = table(rt, w)
+        if n.ix < nodes.len() && nodes[n.ix] != NO_OBJ { element = js.Value.object(nodes[n.ix]); break }
+    }
+    win_job(mut rt, 39, [element, js.Value.uint(i.to_u64()), js.Value.uint(generation)], 0)
+}
+priv fn mse_error_task(mut rt: js.Runtime, job: js.Value) needs { jsjit.RunGenerated } {
+    let i = rt.hidden(job, 3).as_num().to_u32()
+    if i >= rt.host.html_api.media.len() || rt.host.html_api.media[i].generation != rt.hidden(job, 4).as_num().to_u64() { return }
+    let n = rt.host.html_api.media[i].node
+    let target = wrap_node(mut rt, n)
+    let _ = fire_event(mut rt, unwrap(rt, target), "error", false, false, false)
+}
+
 /// srcObject takes precedence over src, including while the open task is pending.
 priv fn mse_src_changed(mut rt: js.Runtime, n: base.NodeId) {
     if rt.host.html_api.media_ix.lookup(html_key(rt.host, n)) is .Some(i) {
-        if rt.host.html_api.media[i].source.is_some() { return }
+        if rt.host.html_api.media[i].source.is_object() { return }
     } else if !rt.host.bindings.singletons.contains(MSE_URL_TABLE) { return }
     let _ = mse_select(mut rt, n)
 }
 
 priv fn mse_select(mut rt: js.Runtime, n: base.NodeId) -> bool {
     let i = media_ix(mut rt.host, n)
-    if rt.host.html_api.media[i].provider.is_some() { mse_detach(mut rt, i) }
+    if rt.host.html_api.media[i].provider.is_object() { mse_detach(mut rt, i) }
+    else {
+        rt.host.html_api.media[i].generation += 1
+        rt.host.html_api.media[i].network = 0
+        rt.host.html_api.media[i].url = ""
+        rt.host.html_api.media[i].duration = std.f64.NAN
+    }
     let url = ""
-    let source = if rt.host.html_api.media[i].source is .Some(provider) {
-        rt.rooted(provider)
+    let assigned = rt.host.html_api.media[i].source
+    let source = if assigned.is_object() {
+        assigned
     } else {
         let raw = attr_or_empty(rt.host.doc, n, base.atom.SRC)
         let .Some(resolved) = rt.host.resolve(raw) else { return false }
@@ -210,12 +235,12 @@ priv fn mse_select(mut rt: js.Runtime, n: base.NodeId) -> bool {
     }
     if unwrap(rt, source).cls != CLS_MEDIA_SOURCE { return false }
     let r = value_handle(rt, source)
-    if mse_slot(rt, r, MS_ELEMENT).ix() != NO_SLOT { return true }
-    let root = rt.root(source)
-    rt.host.html_api.media[i].provider = .Some(root)
-    rt.host.html_api.media[i].generation += 1
     rt.host.html_api.media[i].url = move url
-    rt.host.html_api.media[i].duration = std.f64.NAN
+    if mse_slot(rt, r, MS_ELEMENT).ix() != NO_SLOT {
+        mse_failure(mut rt, i)
+        return true
+    }
+    rt.host.html_api.media[i].provider = source
     rt.host.html_api.media[i].network = 2
     mse_set(mut rt, r, MS_ELEMENT, js.Value.raw(i.to_u64()))
     let generation = rt.host.html_api.media[i].generation
@@ -234,10 +259,10 @@ priv fn mse_open(mut rt: js.Runtime, job: js.Value) needs { jsjit.RunGenerated }
 }
 
 priv fn mse_detach(mut rt: js.Runtime, i: u32) {
-    let .Some(root) = rt.host.html_api.media[i].provider else { return }
-    let source = rt.rooted(root)
+    let source = rt.host.html_api.media[i].provider
+    if unwrap(rt, source).cls != CLS_MEDIA_SOURCE { return }
     let h = value_handle(rt, source)
-    rt.host.html_api.media[i].provider = .None
+    rt.host.html_api.media[i].provider = js.NULL
     rt.host.html_api.media[i].generation += 1
     rt.host.html_api.media[i].network = 0
     rt.host.html_api.media[i].url = ""
@@ -247,21 +272,27 @@ priv fn mse_detach(mut rt: js.Runtime, i: u32) {
         mse_set(mut rt, h, MS_DURATION, js.NAN)
         mse_set(mut rt, h, MS_LIVE_START, js.NAN)
         mse_set(mut rt, h, MS_LIVE_END, js.NAN)
-        let list = MediaSource_source_buffers(rt, h)
-        let length = SourceBufferList_length(rt, list)
-        for index in 0u32..length {
-            let item = mse_slot(rt, list, index)
-            mse_set(mut rt, list, index, js.EMPTY)
+        mse_clear_list(mut rt, h, MS_ACTIVE)
+        mse_clear_list(mut rt, h, MS_BUFFERS)
+        mse_event(mut rt, source, "sourceclose")
+    }
+}
+
+priv fn mse_clear_list(mut rt: js.Runtime, h: Handle, key: u32) {
+    let target = mse_slot(rt, h, key)
+    let list = value_handle(rt, target)
+    let length = SourceBufferList_length(rt, list)
+    if length == 0 { return }
+    for index in 0u32..length {
+        let item = mse_slot(rt, list, index)
+        mse_set(mut rt, list, index, js.EMPTY)
+        // Active buffers are a subset. Cancel each operation only once.
+        if key == MS_BUFFERS {
             mse_cancel(mut rt, item)
             let b = value_handle(rt, item)
             mse_set(mut rt, b, SB_OWNER, js.NULL)
         }
-        if length != 0 {
-            mse_set(mut rt, list, MS_LIST_LENGTH, js.Value.raw(0))
-            let target = mse_slot(rt, h, MS_BUFFERS)
-            mse_event(mut rt, target, "removesourcebuffer")
-        }
-        mse_event(mut rt, source, "sourceclose")
     }
-    rt.unroot(root)
+    mse_set(mut rt, list, MS_LIST_LENGTH, js.Value.raw(0))
+    mse_event(mut rt, target, "removesourcebuffer")
 }

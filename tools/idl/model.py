@@ -14,7 +14,7 @@ BUFFERS = {'ArrayBuffer', 'SharedArrayBuffer', 'DataView', 'Int8Array', 'Int16Ar
 VIEWS = BUFFERS - {'ArrayBuffer', 'SharedArrayBuffer'}
 BUILTIN_TYPEDEFS = {
     'ArrayBufferView': Type('buffer', 'ArrayBufferView'), 'BufferSource': Type('buffer', 'BufferSource'),
-    'AllowSharedBufferSource': Type('buffer', 'BufferSource'),
+    'AllowSharedBufferSource': Type('buffer', 'BufferSource', ext={'AllowShared': True}),
     'WindowProxy': Type('name', 'Window'), 'DOMTimeStamp': Type('prim', 'unsigned long long'),
     'Function': Type('callback', 'Function'), 'VoidFunction': Type('callback', 'VoidFunction'),
 }
