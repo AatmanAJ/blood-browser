@@ -694,6 +694,12 @@ pub fn Document.sweep_due(d: Document) -> bool { d.allocated() >= d.index[SWEEP_
 /// Rebuild ID chains in one pass, even for thousands of duplicate IDs.
 pub fn Document.sweep(mut d: Document, keep: [bool]) {
     assert keep.len() == d.nodes.len() && keep[PAGE.ix] && keep[d.root.ix]
+    // selectedcontent only compares the last choice with the current
+    // option. Neither side owns the other; forget either recycled ID.
+    for k in d.selected_sources.keys() {
+        let source = d.selected_sources.lookup(k) ?? continue
+        if !keep[k] || (source.is_some() && !keep[source.ix]) { let _ = d.selected_sources.remove(k) }
+    }
     d.index.truncate(HEADER.to_u64())
     d.index[CURSOR].ix = HEADER
     d.index[BOUNDARY].ix = d.nodes.len().to_u32()

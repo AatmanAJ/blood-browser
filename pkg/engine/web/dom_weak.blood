@@ -315,7 +315,6 @@ priv fn pin_native(mut a: Alive, h: Host) {
     }
     for k in d.top_layer.keys_view() { a.pin(d, base.NodeId { ix: k }) }
     d.parser_forms.for_each { k, n => { a.pin(d, base.NodeId { ix: k }); a.pin(d, n) } }
-    d.selected_sources.for_each { k, n => { a.pin(d, base.NodeId { ix: k }); a.pin(d, n) } }
     // Each slottable has exactly one reverse entry. Assignment is a
     // bidirectional edge, not a root, even before insertion into a host.
     h.dom.manual_slot.for_each { k, slot => {
