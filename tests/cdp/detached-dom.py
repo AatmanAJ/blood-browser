@@ -62,6 +62,74 @@ def run(sock):
     def evaluate(expression):
         return call("Runtime.evaluate", expression=expression, returnByValue=True)["result"]["value"]
 
+    # Object-only HTML reads expose text, not a permanent node number.
+    assert evaluate("var readRefs=[]; true")
+    for _ in range(8):
+        obj = call("Runtime.evaluate", expression="""
+            (() => {
+                const n=document.createElement('article');
+                readRefs.push(new WeakRef(n));
+                return n;
+            })()
+        """)["result"]["objectId"]
+        assert call("DOM.getOuterHTML", objectId=obj)["outerHTML"] == "<article></article>"
+        call("Runtime.releaseObject", objectId=obj)
+    call("Runtime.collectGarbage")
+    assert evaluate("readRefs.every(r=>!r.deref())")
+
+    # A detached result must survive replacement until fetched. Only
+    # the fetched slice is published; its sibling is free after discard.
+    assert evaluate("""
+        document.body.innerHTML='<aside>first</aside><aside>second</aside>';
+        var resultRefs=Array.from(document.querySelectorAll('aside'), n=>new WeakRef(n));
+        true
+    """)
+    search = call("DOM.performSearch", query="aside")["searchId"]
+    assert evaluate("document.body.replaceChildren(); document.body.offsetWidth; true")
+    call("Runtime.collectGarbage")
+    assert evaluate("resultRefs.every(r=>!!r.deref())")
+    published, = call("DOM.getSearchResults", searchId=search, fromIndex=0, toIndex=1)["nodeIds"]
+    call("DOM.discardSearchResults", searchId=search)
+    call("Runtime.collectGarbage")
+    assert evaluate("!!resultRefs[0].deref() && !resultRefs[1].deref()")
+    assert evaluate("for(let i=0;i<100;i++)document.createElement('i'); true")
+    assert call("DOM.getOuterHTML", nodeId=published)["outerHTML"] == "<aside>first</aside>"
+
+    # Discard and session teardown both release entirely unfetched searches.
+    for detach in (False, True):
+        assert evaluate("""
+            document.body.innerHTML='<section id="temporary"></section>';
+            var tempRef=new WeakRef(document.body.firstChild);
+            true
+        """)
+        snapshot = call("DOM.performSearch", query="#temporary")
+        assert snapshot["resultCount"] == 1
+        assert evaluate("document.body.replaceChildren(); document.body.offsetWidth; true")
+        if detach:
+            sock.sendall(frame(2, dict(op="detach"), 1) + frame(2, dict(op="attach", sid="new"), 1))
+        else:
+            call("DOM.discardSearchResults", searchId=snapshot["searchId"])
+        call("Runtime.collectGarbage")
+        assert evaluate("!tempRef.deref()")
+
+    # A cached array is an edge from the owner, not a permanent JS root.
+    assert evaluate("""
+        var ariaOwner=document.createElement('div'), ariaRefs;
+        ariaOwner.ariaLabelledByElements=[ariaOwner];
+        ariaRefs=[new WeakRef(ariaOwner),new WeakRef(ariaOwner.ariaLabelledByElements)];
+        document.body.innerHTML='<section aria-labelledby=""></section>';
+        ariaRefs.push(new WeakRef(document.body.firstChild),
+                      new WeakRef(document.body.firstChild.ariaLabelledByElements));
+        document.body.replaceChildren();
+        document.body.offsetWidth;
+        true
+    """)
+    call("Runtime.collectGarbage")
+    assert evaluate("ariaOwner.ariaLabelledByElements===ariaRefs[1].deref() && !ariaRefs[2].deref() && !ariaRefs[3].deref()")
+    assert evaluate("ariaOwner=null; true")
+    call("Runtime.collectGarbage")
+    assert evaluate("ariaRefs.every(r=>!r.deref())")
+
     # Detached assignment tables must not keep either endpoint alive.
     assert evaluate("""
         var slotRefs = [], heldSlot, heldNode;
