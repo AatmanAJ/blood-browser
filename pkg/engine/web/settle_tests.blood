@@ -458,3 +458,28 @@ test "an image goes on loading for the page when a frame that wants it too stops
     assert p.evaluate("L.sort().join()+' '+I.complete+I.naturalWidth+' '+document.images[0].naturalWidth")? == "\"1,frame true0 12\""
     }
 }
+
+test "settle: new ticker children allocated in holes are still new" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<p id=a></p>")?
+    defer p.close()
+    p.host.o.settle_ms = 5000
+    let _ = p.evaluate("for(let i=0;i<1000;i++) document.createElement('div'); true")?
+    p.collect_garbage(0)
+    let size = p.host.doc.nodes.len()
+    assert p.host.doc.allocated() + 500 < size
+    let _ = p.evaluate("""
+        let ticks=0;
+        setInterval(()=>{
+            const b=document.createElement('b');
+            a.replaceChildren(b);
+            b.textContent=String(++ticks);
+        },60);
+        true
+        """)?
+    p.wait(.Settled, 20000)?
+    assert !p.host.unsettled && p.host.scheduler.skipped / 1_000_000 < 3200
+    assert p.host.doc.nodes.len() == size
+    assert p.evaluate("ticks>=8")? == "true"
+    }
+}

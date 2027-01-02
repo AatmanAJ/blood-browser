@@ -461,3 +461,59 @@ test "manual assignments trace either endpoint and transitively revive weak map 
     assert rt.host.dom.manual.is_empty() && rt.host.dom.manual_slot.is_empty()
     }
 }
+
+test "replaced selectedcontent generations release their cache and reuse the arena" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    html_fixture(mut rt, "<div id=t></div>")
+    let start = rt.host.doc.nodes.len()
+    for _round in 0..5 {
+        check_html(mut rt, """
+            for (let i=0;i<32;i++)
+                t.innerHTML='<select><button><selectedcontent></selectedcontent></button><option>one</option></select>';
+            t.querySelector('selectedcontent').textContent==='one'
+            """)?
+        rt.collect()
+        assert rt.host.doc.selected_sources.len() == 1
+        check_html(mut rt, "t.replaceChildren(); true")?
+        rt.collect()
+        assert rt.host.doc.selected_sources.is_empty()
+        assert rt.host.doc.allocated() <= start + 4
+        assert rt.host.doc.nodes.len() < start + 512
+    }
+    }
+}
+
+test "ARIA reflection keeps live arrays but not dead owners or cycles" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    html_fixture(mut rt, "<div id=t></div>")
+    let start = rt.host.doc.nodes.len()
+    check_html(mut rt, """
+        var live=document.createElement('i'), weak;
+        live.ariaLabelledByElements=[live];
+        weak=new WeakRef(live.ariaLabelledByElements);
+        true
+        """)?
+    for _round in 0..5 {
+        check_html(mut rt, """
+            for (let i=0;i<32;i++) {
+                t.innerHTML='<section aria-labelledby=""></section>';
+                void t.firstChild.ariaLabelledByElements;
+            }
+            t.replaceChildren(); true
+            """)?
+        rt.kept_clear()
+        rt.collect()
+        check_html(mut rt, "live.ariaLabelledByElements===weak.deref() && weak.deref()[0]===live")?
+        assert rt.host.doc.allocated() <= start + 4
+        assert rt.host.doc.nodes.len() < start + 256
+    }
+    check_html(mut rt, "live=null; true")?
+    rt.kept_clear()
+    rt.collect()
+    check_html(mut rt, "weak.deref()===undefined")?
+    }
+}
