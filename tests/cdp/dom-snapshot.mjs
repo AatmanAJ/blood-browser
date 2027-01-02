@@ -9,7 +9,7 @@ const rare = (column, i) => column.value[column.index.indexOf(i)];
 const rect = r => assert.ok(r.length === 4 && r.every(Number.isFinite), JSON.stringify(r));
 
 function checkDocument(doc, strings, count) {
-  const { nodes, layout, textBoxes } = doc;
+  const { nodes, layout } = doc;
   const stringIndex = i => assert.ok(i === -1 || (Number.isInteger(i) && i >= 0 && i < strings.length), String(i));
   for (const key of ['documentURL', 'title', 'baseURL', 'contentLanguage', 'encodingName', 'publicId', 'systemId', 'frameId']) stringIndex(doc[key]);
   for (const key of ['scrollOffsetX', 'scrollOffsetY', 'contentWidth', 'contentHeight']) assert.ok(Number.isFinite(doc[key]));
@@ -49,17 +49,31 @@ function checkDocument(doc, strings, count) {
   for (const key of ['offsetRects', 'scrollRects', 'clientRects']) {
     layout[key].forEach((r, i) => nodes.nodeType[layout.nodeIndex[i]] === 1 ? rect(r) : assert.deepEqual(r, []));
   }
+}
+
+function checkTextBoxes({ nodes, layout, textBoxes }, strings) {
   for (const key of ['bounds', 'start', 'length']) assert.equal(textBoxes[key].length, textBoxes.layoutIndex.length);
   textBoxes.layoutIndex.forEach((row, i) => {
     rect(textBoxes.bounds[i]);
-    assert.ok(textBoxes.start[i] >= 0 && textBoxes.start[i] + textBoxes.length[i] <= strings[layout.text[row]].length);
+    const node = layout.nodeIndex[row];
+    const start = textBoxes.start[i], length = textBoxes.length[i];
+    assert.ok(Number.isInteger(start) && start >= 0 && Number.isInteger(length) && length >= 0);
+    // Chromium's generated ::before text has no source DOM string.
+    if (nodes.pseudoType.index.includes(node) && nodes.nodeValue[node] === -1) return;
+    const source = strings[nodes.nodeValue[node]];
+    assert.equal(typeof source, 'string');
+    assert.ok(start + length <= source.length, JSON.stringify({ source, start, length }));
   });
 }
 
 const browser = await Browser.launch();
 try {
   const page = await browser.page({ width: 800, height: 600 });
-  const capture = params => page.send('DOMSnapshot.captureSnapshot', params);
+  const capture = async params => {
+    const snapshot = await page.send('DOMSnapshot.captureSnapshot', params);
+    for (const doc of snapshot.documents) checkTextBoxes(doc, snapshot.strings);
+    return snapshot;
+  };
   await page.send('DOMSnapshot.enable');
   for (const invalid of [{}, { computedStyles: false }, { computedStyles: [1] }, { computedStyles: ['not-a-property'] }, { computedStyles: [], includePaintOrder: 'yes' }]) {
     await assert.rejects(capture(invalid), /computedStyles|includePaintOrder|Invalid parameters|invalid CSS property/);
@@ -220,8 +234,14 @@ try {
   }
 
   const selected = await page.eval(`(() => {
-    document.body.innerHTML = '<style>div::first-letter{font-size:32px}</style><div>Abc</div><div>A <section>B</section></div><p lang="tr" style="text-transform:lowercase">I\u0307x</p>';
+    document.body.innerHTML = \`
+      <style>div::first-letter{font-size:32px}</style>
+      <div>Abc</div><div>A <section>B</section></div>
+      <p lang="tr" style="text-transform:lowercase">I\u0307x</p>
+      <article lang="el" style="text-transform:uppercase">α\u0345x</article>
+    \`;
     const [word, single] = document.querySelectorAll('div'), turkish = document.querySelector('p');
+    const greek = document.querySelector('article');
     const rects = (el, from, to) => {
       const r = document.createRange();
       r.setStart(el.firstChild, from);
@@ -232,6 +252,7 @@ try {
       first: rects(word, 0, 1), both: rects(word, 0, 2), tail: rects(word, 1, 2),
       single: rects(single, 0, 1), caret: rects(word, 1, 1),
       base: rects(turkish, 0, 1), dotted: rects(turkish, 0, 2), dot: rects(turkish, 1, 2),
+      alpha: rects(greek, 0, 1), iota: rects(greek, 1, 2), pair: rects(greek, 0, 2),
     };
   })()`);
   assert.equal(selected.first.length, 1);
@@ -244,11 +265,18 @@ try {
   assert.ok(selected.base[0][2] > 0);
   assert.deepEqual(selected.base, selected.dotted);
   assert.equal(selected.dot[0][2], 0);
-  const lower = await capture({ computedStyles: [] });
-  const { layout: lowerLayout, textBoxes: lowerBoxes } = lower.documents[0];
-  const ix = lowerLayout.text.findIndex(i => lower.strings[i] === 'ix');
-  assert.ok(ix >= 0);
-  assert.deepEqual(lowerBoxes.layoutIndex.flatMap((r, i) => r === ix ? [[lowerBoxes.start[i], lowerBoxes.length[i]]] : []), [[0, 1], [2, 1]]);
+  const [alpha] = selected.alpha, [iota] = selected.iota;
+  assert.ok(alpha[2] > 0 && iota[2] > 0 && Math.abs(alpha[0] + alpha[2] - iota[0]) < 0.05);
+  assert.ok(Math.abs(selected.pair[0][2] - alpha[2] - iota[2]) < 0.05);
+  const casing = await capture({ computedStyles: [] });
+  const { layout: caseLayout, textBoxes: caseBoxes } = casing.documents[0];
+  const caseRanges = text => {
+    const row = caseLayout.text.findIndex(i => casing.strings[i] === text);
+    assert.ok(row >= 0, text);
+    return caseBoxes.layoutIndex.flatMap((r, i) => r === row ? [[caseBoxes.start[i], caseBoxes.length[i]]] : []);
+  };
+  assert.deepEqual(caseRanges('ix'), [[0, 1], [2, 1]]);
+  assert.deepEqual(caseRanges('ΑΙX'), [[0, 3]]);
 
   await page.eval(`
     document.documentElement.lang = 'it';

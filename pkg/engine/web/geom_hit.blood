@@ -651,23 +651,23 @@ priv fn text_steps(h: Host, b: u32) -> Vec<(u32, u32)> {
                 next += mark.len
             }
             let mapped = layout.label_case(tx, src[i..next])
-            let before = j
+            let after_base = j + c.len
             for _ in mapped.chars() {
                 if j >= shown.len() { break }
                 j += std.text.decode_char(shown, j).len
             }
-            // Walk back over retained marks. A consumed mark shares
-            // its rendered position with the following boundary, so a
-            // range ending before it still includes the whole base.
+            // Match each mark's cased output against the cluster suffix.
+            // A Greek subscript iota can become a visible capital, while
+            // a Turkish dot absorbed into the base has no output of its own.
             let k = out.len()
             let at = next
             let pos = j
             while k > marks {
                 k -= 1
                 let prev = out[k].0.to_u64()
-                if pos > before {
-                    let start = shown.floor_char_boundary(pos - 1)
-                    if src[prev..at] == shown[start..pos] { pos = start }
+                if pos > after_base {
+                    let mark = layout.label_case(tx, src[prev..at])
+                    if shown[after_base..pos].ends_with(mark) { pos -= mark.len() }
                 }
                 out[k] = (prev.to_u32(), x.text_from + pos.to_u32())
                 at = prev

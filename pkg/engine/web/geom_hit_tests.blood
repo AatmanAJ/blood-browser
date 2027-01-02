@@ -280,3 +280,34 @@ test "a Range ending before the dot consumed by Turkish lowercase includes the b
             """) == "true"
     }
 }
+
+test "an uppercased Greek subscript iota keeps its own byte boundaries and Range" {
+    provide { jsjit.RunGenerated.Off } {
+        for lang in ["en", "el"] {
+            let rt = js.Runtime.new()?
+            defer rt.close()
+            lab(mut rt, "<!doctype html><p lang='$lang' style='text-transform:uppercase'>α\u{345}x</p>")
+            let p = rt.host.doc.find(rt.host.doc.root, base.atom.P)
+            let text = rt.host.doc.at(p).first
+            let b = fresh_box(mut rt.host, text)
+            assert b != NO_BOX
+            let steps = text_steps(rt.host, b)
+            let start = rt.host.view.tree.boxes[b].text_from
+            assert steps.len() == 4
+            for i in 0..steps.len() {
+                let byte = [0u32, 2, 4, 5][i]
+                assert steps[i] == (byte, start + byte)
+            }
+            assert run(mut rt, """
+                const text = document.querySelector('p').firstChild, r = document.createRange();
+                r.setStart(text, 0);
+                r.setEnd(text, 1);
+                const alpha = r.getBoundingClientRect();
+                r.setStart(text, 1);
+                r.setEnd(text, 2);
+                const iota = r.getBoundingClientRect();
+                alpha.width > 0 && iota.width > 0 && iota.x >= alpha.right - 0.01
+                """) == "true"
+        }
+    }
+}
