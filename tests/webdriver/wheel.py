@@ -164,22 +164,28 @@ def deadline(signum, frame):
     raise TimeoutError('wheel actions test deadline')
 
 
-def main():
+def run(service_port, base=''):
     global session, port
-    session = ''
+    port = service_port
+    session = base
+    info = command('POST', '/session', dict(capabilities={'alwaysMatch': {'browserName': 'chrome'}}))
+    session = base + '/session/' + info['sessionId']
+    try:
+        inputs()
+        frames()
+        shadow_scrollers()
+    finally:
+        command('DELETE', '')
+
+
+def main():
     signal.signal(signal.SIGALRM, deadline)
     service = subprocess.Popen([str(Path(sys.argv[1]).resolve()), '--port=0'],
                                stderr=subprocess.PIPE, text=True)
     try:
         signal.alarm(30)
         line = next(line for line in service.stderr if 'WebDriver listening on ' in line)
-        port = int(line.rsplit(':', 1)[1])
-        info = command('POST', '/session', dict(capabilities={'alwaysMatch': {'browserName': 'chrome'}}))
-        session = '/session/' + info['sessionId']
-        inputs()
-        frames()
-        shadow_scrollers()
-        command('DELETE', '')
+        run(int(line.rsplit(':', 1)[1]))
     finally:
         signal.alarm(0)
         service.terminate()
