@@ -85,6 +85,31 @@ def run(sock):
         actual = call("DOM.getOuterHTML", backendNodeId=int(ref))["outerHTML"]
         assert actual == expected, (ref, actual)
 
+    # A hidden container with a visible child takes the ignored-node
+    # fallback. Use an objectId so no DOM traversal publishes its relatives.
+    assert evaluate("""
+        document.body.innerHTML = '<main><div style="visibility:hidden"><button style="visibility:visible">Old</button></div></main>';
+        true
+    """)
+    remote = call("Runtime.evaluate", expression="document.querySelector('div')")["result"]["objectId"]
+    item, = call("Accessibility.getPartialAXTree", objectId=remote, fetchRelatives=False)["nodes"]
+    assert item["ignored"]
+    child, = item["childIds"]
+    call("Runtime.releaseObject", objectId=remote)
+    assert evaluate("""
+        document.querySelector('button').remove();
+        document.querySelector('div').remove();
+        document.body.replaceChildren();
+        document.body.offsetWidth;
+        true
+    """)
+    for _ in range(2):
+        call("Runtime.collectGarbage")
+    assert evaluate("document.body.innerHTML='<section>Replacement</section>'.repeat(100);true")
+    for ref, expected in [(item["parentId"], "<main></main>"), (child, '<button style="visibility:visible">Old</button>')]:
+        actual = call("DOM.getOuterHTML", backendNodeId=int(ref))["outerHTML"]
+        assert actual == expected, (ref, actual)
+
     assert evaluate("""
         document.body.innerHTML = '<main></main><aside id="inspect">old</aside><p>selected</p>';
         var main = document.querySelector("main");
