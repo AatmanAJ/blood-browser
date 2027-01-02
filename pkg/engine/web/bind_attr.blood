@@ -30,7 +30,7 @@ pub fn call_reflect(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> bool n
         } else {
             let v = rt.arg(a, 0)
             // DOMString keeps isolated units. USVString goes through scalar stringify below.
-            if (d.kind is 0 | 10 | 15) && !(d.kind == 10 && v.is_nullish()) {
+            if (d.kind is 0 | 5 | 10 | 11 | 15) && !((d.kind is 10 | 11) && v.is_nullish()) {
                 let value = to_dom_string(mut rt, v, d.kind == 15)?
                 let saved = if d.ce { ce_enter(mut rt) } else { 0 }
                 web.put_dom_attr(mut rt, n, key, value)

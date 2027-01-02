@@ -75,16 +75,7 @@ priv fn slot_of(h: Host, n: base.NodeId) -> base.NodeId {
         let m = h.dom.manual_slot.lookup(n.ix) ?? base.NO_NODE
         return if m.is_some() && h.doc.root_of(m) == s { m } else { base.NO_NODE }
     }
-    first_slot(h.doc, s, slot_name(h.doc, n))
-}
-priv fn slot_name(d: dom.Document, n: base.NodeId) -> view str { if d.nodes[n.ix].kind is .Element { attr_or_empty(d, n, base.atom.SLOT) } else { "" } }
-priv fn first_slot(d: dom.Document, shadow: base.NodeId, name: str) -> base.NodeId {
-    let at = d.next_in(shadow, shadow)
-    while at.is_some() {
-        if is_slot(d, at) && attr_or_empty(d, at, base.atom.NAME) == name { return at }
-        at = d.next_in(at, shadow)
-    }
-    base.NO_NODE
+    h.doc.first_slot(s, h.doc.attr_bytes(n, base.atom.SLOT))
 }
 
 /// The nodes assigned to `slot`, in order.
@@ -99,11 +90,11 @@ priv fn slot_nodes(h: Host, slot: base.NodeId) -> Vec<base.NodeId> {
         }
         return out
     }
-    let name: view str = attr_or_empty(h.doc, slot, base.atom.NAME)
-    if first_slot(h.doc, root, name) != slot { return out }
+    let name = h.doc.attr_bytes(slot, base.atom.NAME)
+    if h.doc.first_slot(root, name) != slot { return out }
     let c = h.doc.nodes[host.ix].first
     while c.is_some() {
-        if is_slottable(h.doc, c) && slot_name(h.doc, c) == name { out.push(c) }
+        if is_slottable(h.doc, c) && h.doc.attr_bytes(c, base.atom.SLOT) == name { out.push(c) }
         c = h.doc.nodes[c.ix].next
     }
     out

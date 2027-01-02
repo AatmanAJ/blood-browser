@@ -286,13 +286,13 @@ pub fn call_navigation(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> boo
             125 => {
                 let this = web.bind.this_slot(mut rt, a, web.CLS_TRUSTED_HTML, web.CLS_TRUSTED_HTML)?
                 let r = web.TrustedHTML_to_string(rt, this)
-                rt.ret = web.bind.text(mut rt, r)
+                rt.ret = web.bind.dom_string(mut rt, r)
             }
             // TrustedHTML.toJSON
             126 => {
                 let this = web.bind.this_slot(mut rt, a, web.CLS_TRUSTED_HTML, web.CLS_TRUSTED_HTML)?
                 let r = web.TrustedHTML_to_json(rt, this)
-                rt.ret = web.bind.text(mut rt, r)
+                rt.ret = web.bind.dom_string(mut rt, r)
             }
             // TrustedScript.toString
             127 => {
@@ -586,7 +586,7 @@ priv fn navigation_133(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerate
     let this = web.bind.this_slot(mut rt, a, web.CLS_TRUSTED_TYPE_POLICY, web.CLS_TRUSTED_TYPE_POLICY)?
     web.bind.need(mut rt, a, 1, "TrustedTypePolicy.createHTML")?
     let v0 = web.bind.arg(rt, a, 0)
-    let x0: str = web.bind.to_text(mut rt, v0)?
+    let x0: dom.DomString = web.bind.to_dom_string(mut rt, v0)?
     let x1: Vec<js.Value> = []
     for i in 1u32..a.argc {
         let v = web.bind.arg(rt, a, i)
@@ -618,7 +618,7 @@ priv fn navigation_135(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerate
     let this = web.bind.this_slot(mut rt, a, web.CLS_TRUSTED_TYPE_POLICY, web.CLS_TRUSTED_TYPE_POLICY)?
     web.bind.need(mut rt, a, 1, "TrustedTypePolicy.createScriptURL")?
     let v0 = web.bind.arg(rt, a, 0)
-    let x0: str = web.bind.to_text(mut rt, v0)?
+    let x0: dom.DomString = web.bind.to_dom_string(mut rt, v0)?
     let x1: Vec<js.Value> = []
     for i in 1u32..a.argc {
         let v = web.bind.arg(rt, a, i)

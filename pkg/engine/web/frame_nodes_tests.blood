@@ -138,3 +138,40 @@ test "frame imports detach Attr copies with their current namespaced values" {
     """)? == "true"
     }
 }
+
+test "frame import charges only the effective value of an Attr" {
+    let d = dom.Document.new()
+    let n = d.create_element("span")
+    let ns = dom.Namespace { ns: .None }
+    let a = d.create_attr(base.atom.TITLE, ns, base.NO_ATOM, d.root)
+    let stale = dom.DomString.from_units([65, 66, 0xd800])
+    d.set_text(a, stale.text)
+    d.keep_raw(a, stale)
+    assert import_value_bytes(d, a) == 10
+    d.nodes[a.ix].host = n
+    let live = dom.DomString.from_units([0xd801])
+    d.set_attr_in_owned(n, base.atom.TITLE, ns, base.NO_ATOM, live.text.clone(), live.raw)
+    assert import_value_bytes(d, a) == 6
+    d.set_attr(n, base.atom.TITLE, "new")
+    assert import_value_bytes(d, a) == 3
+}
+
+test "frame Attr imports preserve detached values and large live replacements" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<iframe></iframe>")?
+    defer p.close()
+    assert p.evaluate("""
+        const d=document.querySelector('iframe').contentDocument, e=document.createElement('span');
+        const a=document.createAttribute('title'), [hi,lo]='😀'.split('');
+        a.value='x'+hi;
+        const detached=d.importNode(a,false);
+        e.setAttributeNode(a); e.setAttribute('title',lo);
+        const attached=d.importNode(a,false);
+        const large='a'.repeat(2*1024*1024);
+        e.setAttribute('title',large);
+        const updated=d.importNode(a,false);
+        detached.value==='x'+hi && attached.value===lo && updated.value===large &&
+            updated.ownerElement===null && a.ownerElement===e
+    """)? == "true"
+    }
+}

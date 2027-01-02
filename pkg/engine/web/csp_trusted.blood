@@ -15,19 +15,19 @@ priv fn demands(h: Host) -> u32 {
 priv fn wants_types(p: CspPolicy) -> bool { p.rules.any({ r => r.name == "require-trusted-types-for" && r.sources.any({ s => base.own(s).ascii_lower_str() == "'script'" }) }) }
 
 /// The text of `v` if it is a trusted value of this kind.
-priv fn trusted_value(rt: js.Runtime, v: js.Value, kind: Trust) -> Option<str> {
+priv fn trusted_value(rt: js.Runtime, v: js.Value, kind: Trust) -> Option<dom.DomString> {
     if !v.is_object() { return .None }
     let r = unwrap(rt, v)
     match kind {
-        .Html => if r.cls == CLS_TRUSTED_HTML { .Some(rt.host.slots.trusted_html.at[r.ix].text.clone()) } else { .None }
-        .Script => if r.cls == CLS_TRUSTED_SCRIPT { .Some(unpack_dom(rt.host.slots.trusted_script.at[r.ix].text).text) } else { .None }
-        .Url => if r.cls == CLS_TRUSTED_SCRIPT_URL { .Some(rt.host.slots.trusted_script_url.at[r.ix].text.clone()) } else { .None }
+        .Html => if r.cls == CLS_TRUSTED_HTML { .Some(unpack_dom(rt.host.slots.trusted_html.at[r.ix].text)) } else { .None }
+        .Script => if r.cls == CLS_TRUSTED_SCRIPT { .Some(unpack_dom(rt.host.slots.trusted_script.at[r.ix].text)) } else { .None }
+        .Url => if r.cls == CLS_TRUSTED_SCRIPT_URL { .Some(dom.DomString { text: rt.host.slots.trusted_script_url.at[r.ix].text.clone() }) } else { .None }
     }
 }
 /// `v` as the text for `sink`.
 pub fn trusted(mut rt: js.Runtime, v: js.Value, kind: Trust, sink: str) -> str needs { jsjit.RunGenerated } fails { js.Throw } {
     if rt.host.view.csp.is_empty() { return web.bind.to_text(mut rt, v)? }
-    if trusted_value(rt, v, kind) is .Some(s) { return s.clone() }
+    if trusted_value(rt, v, kind) is .Some(s) { return s.text.clone() }
     let text = web.bind.to_text(mut rt, v)?
     trusted_text(mut rt, text, kind, sink)?
 }
@@ -50,9 +50,7 @@ priv fn default_text(mut rt: js.Runtime, text: str, kind: Trust, sink: str) -> O
 
 pub fn trusted_dom(mut rt: js.Runtime, v: js.Value, kind: Trust, sink: str) -> dom.DomString needs { jsjit.RunGenerated } fails { js.Throw } {
     if v.is_object() && !rt.host.view.csp.is_empty() {
-        let r = unwrap(rt, v)
-        if kind is .Script && r.cls == CLS_TRUSTED_SCRIPT { return unpack_dom(rt.host.slots.trusted_script.at[r.ix].text) }
-        if trusted_value(rt, v, kind) is .Some(s) { return dom.DomString { text: s.clone() } }
+        if trusted_value(rt, v, kind) is .Some(s) { return s.clone() }
     }
     let value = web.bind.to_dom_string(mut rt, v)?
     let how = demands(rt.host)
@@ -146,7 +144,7 @@ priv fn attribute_text(mut rt: js.Runtime, n: base.NodeId, name: str, plain: boo
 // -- Code from strings --
 /// What `eval` got: the text to run, or a value that isn't code.
 pub fn eval_code(mut rt: js.Runtime, v: js.Value) -> js.Value needs { jsjit.RunGenerated } fails { js.Throw } {
-    if v.is_object() { return if trusted_value(rt, v, .Script) is .Some(s) { rt.str(s) } else { v } }
+    if v.is_object() { return if trusted_value(rt, v, .Script) is .Some(s) { rt.str(s.text) } else { v } }
     if !v.is_string() || rt.host.view.csp.is_empty() || rt.host.tools.asked { return v }
     let text = rt.to_utf8(v)
     code_allowed(mut rt, text, "eval")?

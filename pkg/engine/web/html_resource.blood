@@ -69,7 +69,10 @@ pub fn HTMLInputElement_height(mut rt: js.Runtime, this: base.NodeId) -> u32 {
 pub fn HTMLEmbedElement_set_src(mut rt: js.Runtime, this: base.NodeId, value: str) { html_attr(mut rt, this, "src", .Some(base.own(value))) }
 pub fn HTMLObjectElement_set_data(mut rt: js.Runtime, this: base.NodeId, value: str) { html_attr(mut rt, this, "data", .Some(base.own(value))) }
 pub fn HTMLObjectElement_set_code_base(mut rt: js.Runtime, this: base.NodeId, value: str) { html_attr(mut rt, this, "codebase", .Some(base.own(value))) }
-pub fn HTMLIFrameElement_set_srcdoc(mut rt: js.Runtime, this: base.NodeId, value: str) { html_attr(mut rt, this, "srcdoc", .Some(base.own(value))) }
+pub fn HTMLIFrameElement_set_srcdoc(mut rt: js.Runtime, this: base.NodeId, value: dom.DomString) {
+    let name = rt.host.doc.atoms.intern("srcdoc")
+    put_dom_attr(mut rt, this, name, value)
+}
 pub fn HTMLScriptElement_set_src(mut rt: js.Runtime, this: base.NodeId, value: str) {
     html_attr(mut rt, this, "src", .Some(base.own(value)))
 }

@@ -1,5 +1,14 @@
 namespace web
 
+/// Charge the value graft_one copies. An attached Attr's wrapper may still
+/// contain the bytes it held before attachment.
+priv fn import_value_bytes(d: dom.Document, n: base.NodeId) -> u64 {
+    if d.at(n).kind is .Attribute && d.attached_attr(n) is .Some(a) {
+        return a.value.len() + d.attr_raw_len(a)
+    }
+    d.at(n).text.len() + d.raw_len(n)
+}
+
 /// A node argument crossing a same-origin WindowProxy belongs to a different
 /// arena. Never use its indices against this document, even for a shallow copy.
 priv fn import_peer(mut rt:js.Runtime, owner:base.NodeId, source:u32, n:base.NodeId,
@@ -23,11 +32,7 @@ priv fn import_peer(mut rt:js.Runtime, owner:base.NodeId, source:u32, n:base.Nod
         if moving && (item.shadow.is_some() || item.content.is_some() || item.flags & dom.F_CUSTOM_DEFINED != 0) {
             fail dom_error(mut rt,"NotSupportedError","Cannot transfer a stateful frame subtree")
         }
-        bytes += NODE_BYTES + item.text.len()
-        if item.kind is .Attribute && from.attached_attr(at) is .Some(a) {
-            bytes += a.value.len() + from.attr_raw_len(a)
-        }
-        if from.has_raw(at) { bytes += from.raw_units(at).len() * 3 }
+        bytes += NODE_BYTES + import_value_bytes(from, at)
         if rt.host.html_api.fields.lookup((source.to_u64() << 32) | at.ix.to_u64()) is .Some(i) {
             bytes += rt.host.html_api.data[i].value.len()
         }

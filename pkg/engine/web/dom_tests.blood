@@ -664,3 +664,25 @@ test "rich XML snapshots preserve data and leave namespace declarations alone" {
         at = copy.at(at).next
     }
 }
+
+test "slot assignment and slotchange distinguish isolated units and literal replacements" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<div><span></span></div>", """
+        var out='';
+        const host=doc.body.firstChild, child=host.firstChild, root=host.attachShadow({mode:'open'});
+        const hi=String.fromCharCode(0xd800), other=String.fromCharCode(0xd801);
+        child.slot=hi;
+        const slots=['�',other,hi].map(name=>{const s=doc.createElement('slot'); s.name=name; return s});
+        root.addEventListener('slotchange',e=>out+=slots.indexOf(e.target));
+        root.append(slots[0],slots[1]);
+        if(child.assignedSlot!==null || slots.some(s=>s.assignedNodes().length)) out+='bad';
+        root.append(slots[2]);
+        if(child.assignedSlot!==slots[2] || slots[2].assignedNodes()[0]!==child) out+='bad';
+        Promise.resolve().then(()=>{
+            out+='|'; child.slot=other;
+            if(child.assignedSlot!==slots[1] || slots[1].assignedNodes()[0]!==child ||
+                slots[0].assignedNodes().length || slots[2].assignedNodes().length) out+='bad'
+        })
+        """, "2|12")?
+    }
+}

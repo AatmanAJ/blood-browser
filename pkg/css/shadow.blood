@@ -42,18 +42,7 @@ pub fn assigned_slot(d: dom.Document, n: base.NodeId) -> base.NodeId {
     if parent.is_none() { return base.NO_NODE }
     let root = d.at(parent).shadow
     if root.is_none() || d.at(root).flags & dom.F_SHADOW_MANUAL_SLOTS != 0 { return base.NO_NODE }
-    let name = ""
-    if d.attr(n, base.atom.SLOT) is .Some(v) { name = base.own(v) }
-    let j = d.at(root).first
-    while j.is_some() {
-        if d.is_element(j, base.atom.SLOT) {
-            if d.attr(j, base.atom.NAME) is .Some(v) {
-                if name == v { return j }
-            } else if name == "" { return j }
-        }
-        j = d.next_in(j, root)
-    }
-    base.NO_NODE
+    d.first_slot(root, d.attr_bytes(n, base.atom.SLOT))
 }
 priv fn crosses(c: Compound, k: u16) -> bool {
     for t in c.tests { if t.k == k { return true } }

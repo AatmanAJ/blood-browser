@@ -44,3 +44,21 @@ test "script textContent preserves accepted UTF-16 units under Trusted Types" {
     """)? == "true"
     }
 }
+
+test "srcdoc enforces TrustedHTML and preserves units accepted by explicit and default policies" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = types_page("require-trusted-types-for 'script'")?
+    defer p.close()
+    assert p.evaluate("""
+        const frame=document.createElement('iframe'), [hi,lo]='😀'.split('');
+        let blocked=false;
+        try { frame.srcdoc=hi } catch(e) { blocked=e.name==='TypeError' }
+        const policy=trustedTypes.createPolicy('allow',{createHTML:s=>s});
+        frame.srcdoc=policy.createHTML(hi);
+        const exact=frame.srcdoc===hi && frame.getAttribute('srcdoc')===hi;
+        trustedTypes.createPolicy('default',{createHTML:s=>s+'!'});
+        frame.srcdoc=lo;
+        blocked && exact && frame.srcdoc===lo+'!' && frame.getAttribute('srcdoc')===lo+'!'
+    """)? == "true"
+    }
+}

@@ -991,3 +991,31 @@ test "HTML: selectedcontent counts only live bytes after a large scalar overwrit
         """, "true")?
     }
 }
+
+test "HTML: reflected enum setters retain DOMString units while getters normalize keywords" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("", """
+        const img=doc.createElement('img'), div=doc.createElement('div'), hi=String.fromCharCode(0xd800);
+        img.crossOrigin=hi; div.dir=hi; div.popover=hi;
+        const stored=img.getAttribute('crossorigin')===hi && img.crossOrigin==='anonymous' &&
+            div.getAttribute('dir')===hi && div.dir==='' && div.getAttribute('popover')===hi;
+        img.crossOrigin=null; div.popover=undefined;
+        stored && !img.hasAttribute('crossorigin') && img.crossOrigin===null && !div.hasAttribute('popover')
+        """, "true")?
+    }
+}
+
+test "HTML: srcdoc preserves both direct and trusted DOMString assignments" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("", """
+        const frame=doc.createElement('iframe'), hi=String.fromCharCode(0xd800);
+        frame.srcdoc=hi;
+        const exact=frame.srcdoc===hi && frame.getAttribute('srcdoc')===hi;
+        const policy=trustedTypes.createPolicy('pass',{createHTML:s=>s});
+        const value=String.fromCharCode(0)+hi+'😀', trusted=policy.createHTML(value);
+        frame.srcdoc=trusted;
+        exact && String(trusted)===value && trusted.toJSON()===value &&
+            frame.srcdoc===value && frame.getAttribute('srcdoc')===value
+        """, "true")?
+    }
+}

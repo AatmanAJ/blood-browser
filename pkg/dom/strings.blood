@@ -150,3 +150,28 @@ pub fn Document.attached_attr(d: Document, n: base.NodeId) -> Option<view Attr> 
     }
     .None
 }
+
+/// Compare exact DOMString values without allocating or decoding on every
+/// slot lookup. Scalar UTF-8 is also its canonical WTF-8 representation.
+/// A missing attribute is equivalent to the empty name.
+pub fn Document.attr_bytes(d: Document, n: base.NodeId, name: base.Atom) -> [u8] from { d } {
+    let attrs: [Attr] = d.nodes[n.ix].attrs
+    for i in 0..attrs.len() {
+        if attrs[i].name != name || !(attrs[i].ns is .None) { continue }
+        if d.attr_raw_len(attrs[i]) != 0 { return d.raw_text[attrs[i].raw - 1] }
+        let bytes: [u8] = attrs[i].value
+        return bytes
+    }
+    b""
+}
+
+/// Only the first slot of a given name receives assigned nodes.
+pub fn Document.first_slot(d: Document, shadow: base.NodeId, name: [u8]) -> base.NodeId {
+    if shadow.is_none() { return base.NO_NODE }
+    let at = d.at(shadow).first
+    while at.is_some() {
+        if d.is_element(at, base.atom.SLOT) && d.attr_bytes(at, base.atom.NAME) == name { return at }
+        at = d.next_in(at, shadow)
+    }
+    base.NO_NODE
+}
