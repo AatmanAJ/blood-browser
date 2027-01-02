@@ -281,7 +281,8 @@ priv fn wheel_scroll(mut h: Host, n: base.NodeId, delta: base.Point) -> bool {
             let end = snapped_end(mut h, .Box(at), base.Point { x, y }, true)
             if wheel_to(mut h, .Box(at), end) { return true }
         }
-        at = h.doc.at(at).parent
+        // The scroll chain follows assigned slots and crosses shadow roots to their hosts.
+        at = shown_parent(h, at)
     }
     // The viewport takes both overflow axes from one source. Borrow body
     // only when the root has visible overflow on both axes; otherwise the
