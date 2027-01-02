@@ -114,6 +114,9 @@ pub fn Runtime.alloc_slow(mut rt: Runtime, words: u32) -> u32 {
         if at != 0 {
             rt.free_lists[class] = rt.heap[at + 1].to_u32()
             hand_out(mut rt, at, at + words)
+            // Compiled code allocates from the bump range alone. Without a new one each of its allocations
+            // would leave it and end up here, once for every hole there is of this size.
+            if !rt.tier.is_empty() && rt.bump_end - rt.bump < 64 && (rt.max_run >= 64 || rt.debt + REGION.to_u64() * 8 <= rt.gc_at) { rt.ensure_bump(64) }
             return at
         }
     }
@@ -742,7 +745,9 @@ priv fn last_chance(mut rt: Runtime, result: Value) needs { jsjit.RunGenerated }
     // A collection further in has been through part of it already. With natives inside natives each would
     // else begin again on the way out.
     let seen = rt.sifted_to.saturating_sub(std.num.max(rt.sifted_from, rt.entry.handed))
-    let words = rt.handed - rt.entry.handed - seen
+    // Restoring a suspended entry can restore a watermark from before a
+    // full collection reset the counter. Never charge wrapped work.
+    let words = rt.handed.saturating_sub(rt.entry.handed).saturating_sub(seen)
     if !worth_collecting(rt, words) { return }
     let top = rt.top
     let _ = rt.push(result)
@@ -903,6 +908,12 @@ priv fn collection(mut rt: Runtime, partial: bool) needs { jsjit.RunGenerated } 
         rt.gc_at = rt.gc_baseline
     }
     let size = jsjit.RunGenerated.resident_bytes() ?? 0
+    if !partial && size > page_limit(rt) && release_spare_capacity(mut rt) {
+        // weigh may already have trimmed while these stores were live.
+        // Give the allocator a chance to return their pages before sampling.
+        let _ = std.mem.trim_heap()
+        size = jsjit.RunGenerated.resident_bytes() ?? size
+    }
     rt.gc_size = enough(size)
     if !partial { budget_after_growth(mut rt, previous, debt, size) }
     rt.gc_ns += std.perf.now_ns() - t0
@@ -913,6 +924,26 @@ priv fn collection(mut rt: Runtime, partial: bool) needs { jsjit.RunGenerated } 
     if !partial && rt.full_due && rt.live_bytes <= rt.heap_limit { rt.out_of_memory = false }
     rt.full_due = partial && (rt.full_due || heap_pressure(rt) || rt.live_bytes > rt.gc_baseline.saturating_mul(2))
     if rt.live_bytes > rt.heap_limit { rt.out_of_memory = true }
+}
+
+/// Truncation leaves the backing allocation resident, beyond the reach of
+/// allocator trimming. Only relocate after a full sweep, when no native
+/// prefix is pinned. Bound the temporary copy even under live pressure.
+priv fn release_spare_capacity(mut rt: Runtime) -> bool {
+    let released = false
+    if rt.heap.len() <= WEIGH_STEP / 8 && rt.heap.cap() - rt.heap.len() >= WEIGH_STEP / 8 {
+        rt.heap = rt.heap.view_of().to_vec()
+        released = true
+    }
+    if rt.latin.len() <= WEIGH_STEP && rt.latin.cap() - rt.latin.len() >= WEIGH_STEP {
+        rt.latin = rt.latin.view_of().to_vec()
+        released = true
+    }
+    if rt.wide.len() <= WEIGH_STEP / 2 && rt.wide.cap() - rt.wide.len() >= WEIGH_STEP / 2 {
+        rt.wide = rt.wide.view_of().to_vec()
+        released = true
+    }
+    released
 }
 
 priv fn mark_roots(mut rt: Runtime) {

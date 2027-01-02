@@ -77,7 +77,7 @@ priv fn pin_held(mut a: Alive, rt: js.Runtime) {
     for s in h.view.scripts.items { a.pin(d, s.node) }
     // A reachable MediaSource keeps its player alive. A cycle containing
     // only a detached player, its buffers and their listeners can disappear.
-    h.html_api.media_ix.for_each { key, i => if (key >> 32).to_u32() == h.at {
+    h.html_api.media_ix.entries.for_each { key, i => if (key >> 32).to_u32() == h.at {
         let media: view HtmlMedia = h.html_api.media[i]
         if media.provider.is_object() {
             if rt.reached(media.provider.ix()) { a.pin(d, media.node) }
@@ -90,7 +90,7 @@ priv fn pin_held(mut a: Alive, rt: js.Runtime) {
     for n in h.dom.custom.pending_nodes() { a.pin(d, n) }
     h.dom.attr_nodes.for_each { owner, list => { for x in list { a.hold(d, x.ix) }; let _ = owner } }
     let s: view Slots = h.slots
-    for o in s.mutation_observer.at {
+    for o in s.mutation_observer.at.slice(0, s.mutation_observer.at.len()) {
         for q in o.queue {
             let r: view MutationRecord = s.mutation_record.at[q.ix]
             a.pin(d, r.target)
@@ -161,7 +161,7 @@ priv fn Alive.revive(mut a: Alive, mut rt: js.Runtime) -> bool {
     // Follow the reverse edge only from live trees. Marking these values
     // can reach listeners on other detached nodes, so run another round.
     let held: Vec<js.Value> = []
-    rt.host.html_api.media_ix.for_each { key, i => if (key >> 32).to_u32() == rt.host.at {
+    rt.host.html_api.media_ix.entries.for_each { key, i => if (key >> 32).to_u32() == rt.host.at {
         let media: view HtmlMedia = rt.host.html_api.media[i]
         if a.lives(rt.host.doc, media.node) {
             for v in [media.source, media.provider, media.tracks] {

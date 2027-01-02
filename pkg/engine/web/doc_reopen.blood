@@ -16,7 +16,7 @@ pub fn document_open(mut rt: js.Runtime) {
     // document.open replaces the input while retaining the realm. Detach
     // its sources before tearing down the old tree and pending selections.
     let media: Vec<u32> = []
-    rt.host.html_api.media_ix.for_each { key, i => if (key >> 32).to_u32() == rt.host.at { media.push(i) } }
+    rt.host.html_api.media_ix.entries.for_each { key, i => if (key >> 32).to_u32() == rt.host.at { media.push(i) } }
     for i in media {
         if unwrap(rt, rt.host.html_api.media[i].source).cls == CLS_MEDIA_SOURCE { rt.host.html_api.media[i].source = js.NULL }
         if unwrap(rt, rt.host.html_api.media[i].provider).cls == CLS_MEDIA_SOURCE { mse_detach(mut rt, i) }
