@@ -85,6 +85,44 @@ def run(sock):
         call("Runtime.collectGarbage")
     assert evaluate("slotRefs.every(pair => pair.every(ref => !ref.deref()))")
 
+    # Detached descendants keep their owner document, not vice versa.
+    # A CSSOM rule can still lead to a removed sheet.
+    assert evaluate("""
+        var weakDocs, weakStyles, keptChild, keptRule;
+        (() => {
+            const docs = [new Document(), document.implementation.createHTMLDocument('gone'),
+                new DOMParser().parseFromString('<p>gone</p>', 'text/html')];
+            const doc = document.implementation.createHTMLDocument('saved');
+            doc.saved = 42;
+            const parent = doc.createElement('div');
+            keptChild = parent.appendChild(doc.createElement('i'));
+            weakDocs = [...docs, doc].map(x => new WeakRef(x));
+            weakStyles = [false, true].map(keep => {
+                const style = document.createElement('style');
+                style.textContent = 'body { color: red }';
+                document.head.append(style);
+                if (keep) keptRule = style.sheet.cssRules[0];
+                style.remove();
+                return new WeakRef(style);
+            });
+        })();
+        document.body.offsetWidth;
+        true
+    """)
+    for _ in range(2):
+        call("Runtime.collectGarbage")
+    alive = evaluate("weakDocs.concat(weakStyles).map(ref => !!ref.deref())")
+    assert alive == [False, False, False, True, False, True], alive
+    assert evaluate("""
+        for (let i=0; i<200; i++) document.createElement('span');
+        keptChild.ownerDocument.saved === 42 && keptChild.ownerDocument.title === 'saved' &&
+            keptRule.parentStyleSheet.cssRules[0] === keptRule
+    """)
+    assert evaluate("keptChild = keptRule = null; true")
+    for _ in range(2):
+        call("Runtime.collectGarbage")
+    assert evaluate("weakDocs.concat(weakStyles).every(ref => !ref.deref())")
+
     # Query only the button. Neither its parent nor its text is returned
     # as a node, but both IDs escape. Split all three into separate trees
     # so the published button cannot keep either relative alive.

@@ -328,6 +328,78 @@ test "detached preload owners and duplicate links survive request and event queu
     }
 }
 
+test "secondary documents follow live detached descendants and release their metadata" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    html_fixture(mut rt, "<body></body>")
+    let start = rt.host.doc.nodes.len()
+    check_html(mut rt, """
+        var leaf;
+        (() => {
+            const d=document.implementation.createHTMLDocument('saved');
+            d.saved=42;
+            leaf=d.createElement('div').appendChild(d.createElement('b'));
+        })(); true
+        """)?
+    for _round in 0..5 {
+        check_html(mut rt, """
+            for (let i=0;i<20;i++) {
+                new Document();
+                document.implementation.createHTMLDocument('gone');
+                const d=new DOMParser().parseFromString('<template><i></i></template>', 'text/html');
+                d.querySelector('template').content;
+            }
+            true
+            """)?
+        rt.collect()
+        assert rt.host.doc.more.len() == 1 && rt.host.dom.inert.is_empty()
+        assert rt.host.doc.allocated() < start + 16
+        assert rt.host.doc.nodes.len() < start + 512
+        check_html(mut rt, "leaf.ownerDocument.title==='saved' && leaf.ownerDocument.saved===42")?
+    }
+    check_html(mut rt, "leaf=null; true")?
+    rt.collect()
+    assert rt.host.doc.more.is_empty() && rt.host.doc.occupied(dom.PAGE)
+    }
+}
+
+test "dead sheet slots release removed styles after loads and CSSOM handles expire" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<body></body>")?
+    defer p.close()
+    let _ = p.evaluate("""
+        var held;
+        for (let i=0;i<3;i++) {
+            const style=document.createElement('style');
+            style.textContent='b {color:red}';
+            document.head.append(style);
+            if (i===1) held=style.sheet;
+            style.remove();
+        }
+        true
+        """)?
+    let _ = script_tasks(mut p)
+    p.host.ensure_layout()
+    let last = p.host.view.sheets.len() - 1
+    let gone = p.host.view.sheets[last-2].owner
+    let held = p.host.view.sheets[last-1].owner
+    let pending = p.host.view.sheets[last].owner
+    assert p.host.view.sheets[last].dead
+    p.host.view.sheets[last].state = .Loading
+    p.collect_garbage(0)
+    assert !p.host.doc.occupied(gone) && p.host.view.sheets[last-2].owner.is_none()
+    assert p.host.doc.occupied(held) && p.host.doc.occupied(pending)
+    p.host.view.sheets[last].state = .Done
+    assert p.evaluate("held.cssRules.length===1 && held.ownerNode===null")? == "true"
+    let _ = p.evaluate("held=null; true")?
+    p.collect_garbage(0)
+    p.collect_garbage(0)
+    assert !p.host.doc.occupied(held) && !p.host.doc.occupied(pending)
+    assert p.host.view.sheets[last-1].owner.is_none() && p.host.view.sheets[last].owner.is_none()
+    }
+}
+
 test "manual assignment tables and detached trees stay bounded across full collections" {
     provide { jsjit.RunGenerated.Off } {
     for mode in ["empty", "clear", "move", "assigned"] {
