@@ -55,7 +55,7 @@ priv fn mouse_caret(mut rt: js.Runtime, node: base.NodeId, detail: i32) {
     let x = rt.host.events.input.point.x - r.x - bx.padding.l - bx.border.l + bx.scroll_x
     let pos = input_line(mut rt.host, node, .Some(x))
     if detail <= 1 { edit_set(mut rt.host, node, pos, pos); return }
-    let value = HTMLInputElement_value(rt, node)
+    let value = input_value_text(rt, node)
     let left = unit_to_byte(value, pos)
     let right = left
     if detail > 2 { edit_set(mut rt.host, node, 0, html_units(value)); return }

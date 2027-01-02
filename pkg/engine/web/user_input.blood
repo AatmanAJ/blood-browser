@@ -542,7 +542,7 @@ pub fn user_pick(mut rt: js.Runtime, n: base.NodeId, value: str) -> bool needs {
     if !connected(rt.host.doc, n) || !user_picks(rt.host.doc, n) { return false }
     if control_disabled(rt.host.doc, n) || has_html(rt.host.doc, n, "readonly") { return false }
     if !user_takes(rt.host.doc, n, value) { return false }
-    HTMLInputElement_set_value(mut rt, n, value) catch { js.Throw { .. } => return false }
+    set_input_value(mut rt, n, value) catch { js.Throw { .. } => return false }
     let target = node_target(rt.host.doc, n)
     let _ = fire_event(mut rt, target, "input", true, false, true)
     let _ = fire_event(mut rt, target, "change", true, false, false)

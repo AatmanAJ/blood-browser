@@ -243,8 +243,9 @@ priv fn take_part(mut rt: js.Runtime, n: base.NodeId, s: Bound, e: Bound, how: T
 priv fn take_text(mut rt: js.Runtime, n: base.NodeId, from: u32, to: u32, how: Take, out: base.NodeId) needs { jsjit.RunGenerated } fails { js.Throw } {
     if !(how is .Delete) {
         let c = clone_into(mut rt, n, false, doc_of(rt.host.doc, n))
-        let part = units_slice(rt.host.doc.nodes[n.ix].text, from, to)
-        rt.host.doc.nodes[c.ix].text = move part
+        let part = data_slice(rt.host.doc, n, from, to)
+        rt.host.doc.keep_raw(c, part)
+        rt.host.doc.nodes[c.ix].text = move part.text
         insert_node(mut rt, out, c, base.NO_NODE)
     }
     if !(how is .Clone) { replace_data(mut rt, n, from, to - from, "")? }

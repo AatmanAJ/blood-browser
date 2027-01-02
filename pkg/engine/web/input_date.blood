@@ -148,7 +148,7 @@ priv fn date_store(mut f: FieldState, move e: DateEdit) {
 priv fn date_open(mut rt: js.Runtime, n: base.NodeId, t: str) -> DateEdit {
     let i = field_ix(mut rt.host, n)
     let e = date_read(rt.host.html_api.data[i])
-    let x = input_parse(t, HTMLInputElement_value(rt, n))
+    let x = input_parse(t, input_value_text(rt, n))
     let mine = input_parse(t, date_join(e))
     let same = e.kind == t && (if x.is_finite() { x == mine } else { !mine.is_finite() && (rt.host.html_api.data[i].bad_input || !date_partial(e)) })
     if !same {
@@ -176,11 +176,11 @@ priv fn date_close(mut rt: js.Runtime, n: base.NodeId, move e: DateEdit) needs {
     let i = field_ix(mut rt.host, n)
     let text = date_join(e)
     let bad = text == "" && date_partial(e)
-    let old = input_parse(e.kind, HTMLInputElement_value(rt, n))
+    let old = input_parse(e.kind, input_value_text(rt, n))
     let new = input_parse(e.kind, text)
     let changed = if new.is_finite() { new != old } else { old.is_finite() }
     date_store(mut rt.host.html_api.data[i], move e)
-    if changed { HTMLInputElement_set_value(mut rt, n, text) catch { js.Throw { .. } => return } }
+    if changed { set_input_value(mut rt, n, text) catch { js.Throw { .. } => return } }
     if rt.host.html_api.data[i].bad_input != bad {
         rt.host.html_api.data[i].bad_input = bad
         rt.host.doc.note_state(n)

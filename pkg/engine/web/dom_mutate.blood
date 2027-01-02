@@ -537,19 +537,22 @@ pub fn units(s: str) -> u32 {
 
 /// The byte where UTF-16 unit `at` of `s` starts; the end when it's past it. An offset inside a
 /// surrogate pair gives the start of the character.
-pub fn unit_to_byte(s: str, at: u32) -> u64 {
+pub fn unit_to_byte(s: str, at: u32) -> u64 { unit_position(s, at).0 }
+
+/// Also report whether a UTF-16 boundary bisects a scalar.
+priv fn unit_position(s: str, at: u32) -> (u64, bool) {
     let b: [u8] = s
     let n: u32 = 0
     let i: u64 = 0
     while i < b.len() {
-        if n >= at { return i }
+        if n >= at { return (i, false) }
         let c = b[i]
         let len: u64 = if c < 0x80 { 1 } else if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else { 4 }
         n += if len == 4 { 2 } else { 1 }
-        if n > at { return i }
+        if n > at { return (i, true) }
         i += len
     }
-    b.len()
+    (b.len(), false)
 }
 
 /// The part of `s` between two UTF-16 offsets.
@@ -559,36 +562,63 @@ pub fn units_slice(s: str, from: u32, to: u32) -> str {
     base.own(s[a..std.num.max(a, z)])
 }
 
-/// "Replace data": `count` units at `offset` become `data`. Every change of text goes through here.
+priv fn data_slice(d: dom.Document, n: base.NodeId, start: u32, end: u32) -> dom.DomString {
+    let a = unit_position(d.at(n).text, start)
+    let b = unit_position(d.at(n).text, end)
+    if !a.1 && !b.1 && !d.has_raw(n) { return dom.DomString { text: base.own(d.at(n).text[a.0..b.0]) } }
+    let u = d.data(n).units()
+    dom.DomString.from_units(u[start.to_u64()..end.to_u64()])
+}
+
 pub fn replace_data(mut rt: js.Runtime, n: base.NodeId, offset: u32, count: u32, data: str) needs { jsjit.RunGenerated } fails { js.Throw } {
+    replace_dom_data(mut rt, n, offset, count, dom.DomString { text: base.own(data) })?
+}
+
+/// "Replace data": keep aligned scalar edits on the UTF-8 path.
+priv fn replace_dom_data(mut rt: js.Runtime, n: base.NodeId, offset: u32, count: u32, data: dom.DomString) needs { jsjit.RunGenerated } fails { js.Throw } {
     let len = units(rt.host.doc.at(n).text)
     if offset > len { fail dom_error(mut rt, "IndexSizeError", "The offset $offset is larger than the length $len") }
     let removed = std.num.min(count, len - offset)
-    let from = unit_to_byte(rt.host.doc.at(n).text, offset)
-    let to = unit_to_byte(rt.host.doc.at(n).text, offset + removed)
-    let text = base.own(rt.host.doc.at(n).text[..from])
-    text.push(data)
-    text.push(rt.host.doc.at(n).text[to..])
-    if rt.host.dom.live_ranges > 0 { ranges_data(mut rt, n, offset, removed, units(data)) }
-    write_text(mut rt, n, text)
+    let from = unit_position(rt.host.doc.at(n).text, offset)
+    let to = unit_position(rt.host.doc.at(n).text, offset + removed)
+    let result = if from.1 || to.1 || !data.raw.is_empty() || rt.host.doc.has_raw(n) {
+        rt.host.doc.data(n).splice(offset, offset + removed, data)
+    } else {
+        let text = base.own(rt.host.doc.at(n).text[..from.0])
+        text.push(data.text)
+        text.push(rt.host.doc.at(n).text[to.0..])
+        dom.DomString { text: move text }
+    }
+    if rt.host.dom.live_ranges > 0 { ranges_data(mut rt, n, offset, removed, units(data.text)) }
+    write_text(mut rt, n, result)
 }
 
-/// Set all the text of a text, comment or processing instruction.
 pub fn set_data(mut rt: js.Runtime, n: base.NodeId, data: str) needs { jsjit.RunGenerated } {
-    if rt.host.dom.live_ranges > 0 { ranges_data(mut rt, n, 0, units(rt.host.doc.at(n).text), units(data)) }
+    set_dom_data(mut rt, n, dom.DomString { text: base.own(data) })
+}
+
+priv fn set_dom_data(mut rt: js.Runtime, n: base.NodeId, data: dom.DomString) needs { jsjit.RunGenerated } {
+    if rt.host.dom.live_ranges > 0 { ranges_data(mut rt, n, 0, units(rt.host.doc.at(n).text), units(data.text)) }
     write_text(mut rt, n, data)
 }
 
-/// `replace_data` at the end, where no range moves and nothing has to be counted.
-priv fn append_text(mut rt: js.Runtime, n: base.NodeId, data: str) needs { jsjit.RunGenerated } {
-    let text = base.own(rt.host.doc.at(n).text)
-    text.push(data)
-    write_text(mut rt, n, text)
+/// At the end no ranges move. Ordinary appends need no UTF-16 conversion.
+priv fn append_text(mut rt: js.Runtime, n: base.NodeId, data: dom.DomString) needs { jsjit.RunGenerated } {
+    let text = rt.host.doc.data(n)
+    if data.raw.is_empty() && text.raw.is_empty() {
+        text.text.push(data.text)
+        write_text(mut rt, n, text)
+    } else {
+        let end = units(text.text)
+        write_text(mut rt, n, text.splice(end, end, data))
+    }
 }
-priv fn write_text(mut rt: js.Runtime, n: base.NodeId, text: str) needs { jsjit.RunGenerated } {
+
+priv fn write_text(mut rt: js.Runtime, n: base.NodeId, data: dom.DomString) needs { jsjit.RunGenerated } {
     if rt.host.dom.watched.len() > 0 { record_text(mut rt, n) }
-    if rt.host.observe { observe_write(mut rt.host, n, "text", base.NO_NODE, "", text) }
-    rt.host.doc.set_text(n, text)
+    if rt.host.observe { observe_write(mut rt.host, n, "text", base.NO_NODE, "", data.text) }
+    rt.host.doc.set_text(n, data.text)
+    rt.host.doc.keep_raw(n, data)
     let parent = rt.host.doc.at(n).parent
     if parent.is_some() { children_changed(mut rt, parent) }
 }

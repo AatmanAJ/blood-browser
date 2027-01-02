@@ -37,8 +37,9 @@ pub struct MutationRecord {
     prev: base.NodeId = base.NO_NODE
     next: base.NodeId = base.NO_NODE
     name: base.Atom = base.NO_ATOM
-    ns: Option<dom.Namespace> = .None
-    old: Option<str> = .None
+    ns: str = ""
+    old: Vec<u8> = []
+    has_old: bool = false
 }
 
 const REC_CHILDREN: u8 = 0
@@ -183,8 +184,9 @@ priv fn nodes_of(list: [base.NodeId]) -> Vec<base.NodeId> {
 priv fn record_attr(mut rt: js.Runtime, target: base.NodeId, name: base.Atom, ns: dom.Namespace, old: Option<str>) {
     let who = interested(rt.host, target, REC_ATTR, name, ns.ns is .None)
     for w in who {
-        let was: Option<str> = if w.old && old is .Some(o) { .Some(base.own(o)) } else { .None }
-        enqueue_record(mut rt, w.observer, MutationRecord { kind: REC_ATTR, target, name, ns: .Some(ns), old: move was })
+        let was: Vec<u8> = if w.old && old is .Some(o) { std.bytes.of_str(o) } else { [] }
+        let uri = base.own(rt.host.doc.ns_uri(ns.ns, ns.uri))
+        enqueue_record(mut rt, w.observer, MutationRecord { kind: REC_ATTR, target, name, ns: move uri, old: move was, has_old: w.old && old.is_some() })
     }
 }
 
@@ -192,8 +194,8 @@ priv fn record_attr(mut rt: js.Runtime, target: base.NodeId, name: base.Atom, ns
 priv fn record_text(mut rt: js.Runtime, target: base.NodeId) {
     let who = interested(rt.host, target, REC_TEXT, base.NO_ATOM, true)
     for w in who {
-        let was: Option<str> = if w.old { .Some(rt.host.doc.at(target).text.clone()) } else { .None }
-        enqueue_record(mut rt, w.observer, MutationRecord { kind: REC_TEXT, target, old: move was })
+        let was: Vec<u8> = if w.old { rt.host.doc.data_bytes(target) } else { [] }
+        enqueue_record(mut rt, w.observer, MutationRecord { kind: REC_TEXT, target, old: move was, has_old: w.old })
     }
 }
 
@@ -284,10 +286,11 @@ pub fn MutationRecord_attribute_name(rt: js.Runtime, this: Handle) -> Option<str
     .Some(base.own(rt.host.doc.atoms.text(r.name)))
 }
 pub fn MutationRecord_attribute_namespace(rt: js.Runtime, this: Handle) -> Option<str> {
-    if rt.host.slots.mutation_record.at[this.ix].ns is .Some(ns) {
-        let t = base.own(rt.host.doc.ns_uri(ns.ns, ns.uri))
-        if !t.is_empty() { return .Some(move t) }
-    }
-    .None
+    let ns = rt.host.slots.mutation_record.at[this.ix].ns.clone()
+    if ns.is_empty() { .None } else { .Some(move ns) }
 }
-pub fn MutationRecord_old_value(rt: js.Runtime, this: Handle) -> Option<str> { rt.host.slots.mutation_record.at[this.ix].old.clone() }
+pub fn MutationRecord_old_value(mut rt: js.Runtime, this: Handle) -> js.Value {
+    if !rt.host.slots.mutation_record.at[this.ix].has_old { return js.NULL }
+    let old = rt.host.slots.mutation_record.at[this.ix].old.clone()
+    rt.str_wtf8(old)
+}

@@ -11,8 +11,8 @@ priv fn ax_off(h: web.Host, n: base.NodeId) -> bool {
 /// What a form control holds and whether that's allowed. The heap of its document has to be open.
 priv fn ax_field(rt: js.Runtime, n: base.NodeId) -> AxControl {
     let v = match tag_of(rt.host.doc, n) {
-        "input" => web.HTMLInputElement_value(rt, n)
-        "textarea" => web.HTMLTextAreaElement_value(rt, n)
+        "input" => web.input_value_text(rt, n)
+        "textarea" => web.textarea_value_text(rt, n)
         _ => ""
     }
     if lower_ascii(attr_text(rt.host.doc, n, "type")) is "checkbox" | "radio" | "submit" | "button" | "reset" | "hidden" { v = "" }

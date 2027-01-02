@@ -158,6 +158,12 @@ class Gen:
         k, n = t.kind, t.name
         if want == 'js.Value' and c != 'js.Value':
             return v
+        # Opt in only for DOMString signatures that retain individual UTF-16 units.
+        if n == 'DOMString' and 'Trusted' not in t.ext:
+            if want == 'Option<dom.DomString>' and t.nullable:
+                return '(if %s.is_nullish() { .None } else { .Some(%sto_dom_string(mut rt, %s)?) })' % (v, B, v)
+            if want == 'dom.DomString' and not t.nullable:
+                return B + 'to_dom_string(mut rt, %s%s)?' % (v, ', true' if 'LegacyNullToEmptyString' in t.ext else '')
         if want != c:
             if want.startswith('Option<') and not c.startswith('Option<') and c not in SENTINEL:
                 return '.Some(%s)' % self.conv(t, v, want[7:-1])
@@ -302,6 +308,8 @@ class Gen:
             none = 'js.NULL' if t.nullable else 'js.UNDEFINED'
             x = self.back(t.with_(nullable=False), inner, 'x', split)
             return '(match %s { .Some(x) => %s, .None => %s })' % (e, x, none)
+        if r == 'dom.DomString' and t.name == 'DOMString':
+            return B + 'dom_string(mut rt, %s)' % e
         if r in ('str', 'view str'):
             return B + 'text(mut rt, %s)' % e
         if r == 'Atom':
@@ -416,7 +424,11 @@ class Gen:
             alts = [(self.m.type_name(a), a) for a in t.args]
             for _, a in alts:
                 self.want_type(a)
-            o += 'pub enum %s { %s }\n\n' % (name, ', '.join('%s(%s)' % (n, show(self.canon(a))) for n, a in alts))
+            def member_type(a):
+                if name == 'NodeOrText' and a.name == 'DOMString':
+                    return 'dom.DomString'
+                return self.canon(a)
+            o += 'pub enum %s { %s }\n\n' % (name, ', '.join('%s(%s)' % (n, show(member_type(a))) for n, a in alts))
             o += 'pub fn %s.from_js(mut rt: js.Runtime, v: js.Value) -> %s fails { js.Throw } {\n' % (name, name)
             # Methods that insert nodes take them from any document, also from another frame's.
             if name == 'NodeOrText': o += '    if web.bring_node(mut rt, v)? is .Some(n) { return .Node(n) }\n'
@@ -425,7 +437,7 @@ class Gen:
             last = None
             tests = self.union_tests([a for _, a in alts], 'v')
             for cond, a in tests:
-                e = '.%s(%s)' % (self.m.type_name(a), self.conv(a, 'v'))
+                e = '.%s(%s)' % (self.m.type_name(a), self.conv(a, 'v', member_type(a)))
                 if cond is None:
                     last = e
                     break
@@ -434,7 +446,7 @@ class Gen:
             o += '\npub fn %s.to_js(mut rt: js.Runtime, u: %s) -> js.Value {\n    match u {\n' % (name, name)
             for n, a in alts:
                 try:
-                    o += '        .%s(x) => %s\n' % (n, self.back(a, self.canon(a), 'x'))
+                    o += '        .%s(x) => %s\n' % (n, self.back(a, member_type(a), 'x'))
                 except BadFn:
                     o += '        .%s(_) => js.UNDEFINED\n' % n
             o += '    }\n}\n'
@@ -592,6 +604,8 @@ class Gen:
                             dv = 'js.UNDEFINED'
                         else:
                             dv = self.literal(a.type, a.default)
+                            if ty == 'dom.DomString':
+                                dv = 'dom.DomString { text: %s }' % dv
                             if ty == 'Atom':
                                 dv = 'rt.host.doc.atoms.intern(%s)' % dv
                     else:

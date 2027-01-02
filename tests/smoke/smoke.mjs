@@ -196,6 +196,18 @@ if (process.argv.includes('--js')) {
   check('js: timer before networkidle', (await run('markdown', `${base}/js`, '--wait-until', 'networkidle')).out.toString().includes('from a timer'));
   const v = await run('eval', `${base}/js`, '--script', 'document.title + document.querySelectorAll("li").length');
   check('js: eval', v.out.toString().trim() === '"After3"', v.out + v.err);
+  const units = await run('eval', 'data:text/html,<p></p><input><textarea></textarea>', '--script', String.raw`
+    const [p, input, area] = document.body.children, t = document.createTextNode('');
+    for (const unit of "\u{1F600}".split("")) {
+      p.textContent += unit; t.appendData(unit); input.value += unit; area.value += unit;
+    }
+    const values = [p.textContent, t.data, input.value, area.value].map(escape);
+    p.textContent += '\uD800';
+    [values, p.innerHTML, escape(p.textContent), p.offsetHeight > 0]
+  `);
+  check('js: DOMString preserves UTF-16 units through edits and layout',
+    units.out.toString().trim() === JSON.stringify([Array(4).fill('%uD83D%uDE00'), '😀�', '%uD83D%uDE00%uD800', true]),
+    units.out + units.err);
   const display = await run('eval', '--html',
     '<select><button><selectedcontent></selectedcontent></button><option>A<option>B</select>', '--script', `
     const s = document.querySelector('select');

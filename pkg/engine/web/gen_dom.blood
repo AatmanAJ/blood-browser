@@ -196,14 +196,14 @@ pub fn call_dom(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> bool needs
             83 => {
                 let this = web.bind.this_node(mut rt, a, web.CLS_NODE, web.CLS_NODE_END)?
                 let r = web.Node_node_value(rt.host.doc, this)
-                rt.ret = (match r { .Some(x) => web.bind.text(mut rt, x), .None => js.NULL })
+                rt.ret = (match r { .Some(x) => web.bind.dom_string(mut rt, x), .None => js.NULL })
             }
             84 => dom_84(mut rt, a)?
             // Node.textContent
             85 => {
                 let this = web.bind.this_node(mut rt, a, web.CLS_NODE, web.CLS_NODE_END)?
                 let r = web.Node_text_content(rt.host.doc, this)
-                rt.ret = (match r { .Some(x) => web.bind.text(mut rt, x), .None => js.NULL })
+                rt.ret = (match r { .Some(x) => web.bind.dom_string(mut rt, x), .None => js.NULL })
             }
             86 => dom_86(mut rt, a)?
             87 => dom_87(mut rt, a)?
@@ -264,7 +264,7 @@ pub fn call_dom(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> bool needs
             114 => {
                 let this = web.bind.this_node(mut rt, a, web.CLS_CHARACTER_DATA, web.CLS_CHARACTER_DATA_END)?
                 let r = web.CharacterData_data(rt.host.doc, this)
-                rt.ret = web.bind.text(mut rt, r)
+                rt.ret = web.bind.dom_string(mut rt, r)
             }
             115 => dom_115(mut rt, a)?
             // CharacterData.length
@@ -323,7 +323,7 @@ pub fn call_dom(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> bool needs
             144 => {
                 let this = web.bind.this_node(mut rt, a, web.CLS_TEXT, web.CLS_TEXT_END)?
                 let r = web.Text_whole_text(rt.host.doc, this)
-                rt.ret = web.bind.text(mut rt, r)
+                rt.ret = web.bind.dom_string(mut rt, r)
             }
             // Text.assignedSlot
             146 => {
@@ -706,8 +706,7 @@ pub fn call_dom(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> bool needs
             // MutationRecord.oldValue
             344 => {
                 let this = web.bind.this_slot(mut rt, a, web.CLS_MUTATION_RECORD, web.CLS_MUTATION_RECORD)?
-                let r = web.MutationRecord_old_value(rt, this)
-                rt.ret = (match r { .Some(x) => web.bind.text(mut rt, x), .None => js.NULL })
+                rt.ret = web.MutationRecord_old_value(mut rt, this)
             }
             // NamedNodeMap.length
             346 => {
@@ -1299,7 +1298,7 @@ priv fn dom_84(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fail
     rt.ret = js.UNDEFINED
     let this = web.bind.this_node(mut rt, a, web.CLS_NODE, web.CLS_NODE_END)?
     let v = web.bind.arg(rt, a, 0)
-    let x: Option<str> = (if v.is_nullish() { .None } else { .Some(web.bind.to_text(mut rt, v)?) })
+    let x: Option<dom.DomString> = (if v.is_nullish() { .None } else { .Some(web.bind.to_dom_string(mut rt, v)?) })
     let previous = rt.host.changes.source
     defer { rt.host.changes.source = previous }
     if rt.host.observe { rt.host.changes.source = web.text_source(rt, this, v) }
@@ -1315,7 +1314,7 @@ priv fn dom_86(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fail
     rt.ret = js.UNDEFINED
     let this = web.bind.this_node(mut rt, a, web.CLS_NODE, web.CLS_NODE_END)?
     let v = web.bind.arg(rt, a, 0)
-    let x: Option<str> = (if v.is_nullish() { .None } else { .Some(web.bind.to_text(mut rt, v)?) })
+    let x: Option<dom.DomString> = (if v.is_nullish() { .None } else { .Some(web.bind.to_dom_string(mut rt, v)?) })
     let previous = rt.host.changes.source
     defer { rt.host.changes.source = previous }
     if rt.host.observe { rt.host.changes.source = web.text_source(rt, this, v) }
@@ -1500,7 +1499,7 @@ priv fn dom_115(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fai
     rt.ret = js.UNDEFINED
     let this = web.bind.this_node(mut rt, a, web.CLS_CHARACTER_DATA, web.CLS_CHARACTER_DATA_END)?
     let v = web.bind.arg(rt, a, 0)
-    let x: str = web.bind.to_text_or_empty(mut rt, v)?
+    let x: dom.DomString = web.bind.to_dom_string(mut rt, v, true)?
     web.CharacterData_set_data(mut rt, this, x)
     rt.ret = js.UNDEFINED
 }
@@ -1515,7 +1514,7 @@ priv fn dom_118(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fai
     let v1 = web.bind.arg(rt, a, 1)
     let x1: u32 = web.bind.to_u32(mut rt, v1)?
     let r = web.CharacterData_substring_data(mut rt, this, x0, x1)?
-    rt.ret = web.bind.text(mut rt, r)
+    rt.ret = web.bind.dom_string(mut rt, r)
 }
 
 /// CharacterData.appendData
@@ -1524,7 +1523,7 @@ priv fn dom_119(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fai
     let this = web.bind.this_node(mut rt, a, web.CLS_CHARACTER_DATA, web.CLS_CHARACTER_DATA_END)?
     web.bind.need(mut rt, a, 1, "CharacterData.appendData")?
     let v0 = web.bind.arg(rt, a, 0)
-    let x0: str = web.bind.to_text(mut rt, v0)?
+    let x0: dom.DomString = web.bind.to_dom_string(mut rt, v0)?
     web.CharacterData_append_data(mut rt, this, x0)?
     rt.ret = js.UNDEFINED
 }
@@ -1537,7 +1536,7 @@ priv fn dom_120(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fai
     let v0 = web.bind.arg(rt, a, 0)
     let x0: u32 = web.bind.to_u32(mut rt, v0)?
     let v1 = web.bind.arg(rt, a, 1)
-    let x1: str = web.bind.to_text(mut rt, v1)?
+    let x1: dom.DomString = web.bind.to_dom_string(mut rt, v1)?
     web.CharacterData_insert_data(mut rt, this, x0, x1)?
     rt.ret = js.UNDEFINED
 }
@@ -1565,7 +1564,7 @@ priv fn dom_122(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fai
     let v1 = web.bind.arg(rt, a, 1)
     let x1: u32 = web.bind.to_u32(mut rt, v1)?
     let v2 = web.bind.arg(rt, a, 2)
-    let x2: str = web.bind.to_text(mut rt, v2)?
+    let x2: dom.DomString = web.bind.to_dom_string(mut rt, v2)?
     web.CharacterData_replace_data(mut rt, this, x0, x1, x2)?
     rt.ret = js.UNDEFINED
 }
@@ -1635,7 +1634,7 @@ priv fn dom_131(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fai
     web.bind.need_new(mut rt, a, "Comment")?
     let target = rt.new_target
     let v0 = web.bind.arg(rt, a, 0)
-    let x0: str = if v0 == js.UNDEFINED { "" } else { web.bind.to_text(mut rt, v0)? }
+    let x0: dom.DomString = if v0 == js.UNDEFINED { dom.DomString { text: "" } } else { web.bind.to_dom_string(mut rt, v0)? }
     let r = web.Comment_new(mut rt, x0)
     rt.ret = web.bind.construct_node(mut rt, target, web.CLS_COMMENT, r)?
 }
@@ -1649,7 +1648,7 @@ priv fn dom_132(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fai
     let v0 = web.bind.arg(rt, a, 0)
     let x0: str = web.bind.to_text(mut rt, v0)?
     let v1 = web.bind.arg(rt, a, 1)
-    let x1: str = if v1 == js.UNDEFINED { "" } else { web.bind.to_text(mut rt, v1)? }
+    let x1: dom.DomString = if v1 == js.UNDEFINED { dom.DomString { text: "" } } else { web.bind.to_dom_string(mut rt, v1)? }
     let r = web.ProcessingInstruction_new(mut rt, x0, x1)?
     rt.ret = web.bind.construct_node(mut rt, target, web.CLS_PROCESSING_INSTRUCTION, r)?
 }
@@ -1717,7 +1716,7 @@ priv fn dom_142(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fai
     web.bind.need_new(mut rt, a, "Text")?
     let target = rt.new_target
     let v0 = web.bind.arg(rt, a, 0)
-    let x0: str = if v0 == js.UNDEFINED { "" } else { web.bind.to_text(mut rt, v0)? }
+    let x0: dom.DomString = if v0 == js.UNDEFINED { dom.DomString { text: "" } } else { web.bind.to_dom_string(mut rt, v0)? }
     let r = web.Text_new(mut rt, x0)
     rt.ret = web.bind.construct_node(mut rt, target, web.CLS_TEXT, r)?
 }
@@ -1827,7 +1826,7 @@ priv fn dom_175(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fai
     let this = web.bind.this_node(mut rt, a, web.CLS_DOCUMENT, web.CLS_DOCUMENT_END)?
     web.bind.need(mut rt, a, 1, "Document.createTextNode")?
     let v0 = web.bind.arg(rt, a, 0)
-    let x0: str = web.bind.to_text(mut rt, v0)?
+    let x0: dom.DomString = web.bind.to_dom_string(mut rt, v0)?
     let r = web.Document_create_text_node(mut rt, this, x0)
     rt.ret = web.wrap_node(mut rt, r)
 }
@@ -1838,7 +1837,7 @@ priv fn dom_176(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fai
     let this = web.bind.this_node(mut rt, a, web.CLS_DOCUMENT, web.CLS_DOCUMENT_END)?
     web.bind.need(mut rt, a, 1, "Document.createCDATASection")?
     let v0 = web.bind.arg(rt, a, 0)
-    let x0: str = web.bind.to_text(mut rt, v0)?
+    let x0: dom.DomString = web.bind.to_dom_string(mut rt, v0)?
     let r = web.Document_create_cdata_section(mut rt, this, x0)?
     rt.ret = web.wrap_node(mut rt, r)
 }
@@ -1849,7 +1848,7 @@ priv fn dom_177(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fai
     let this = web.bind.this_node(mut rt, a, web.CLS_DOCUMENT, web.CLS_DOCUMENT_END)?
     web.bind.need(mut rt, a, 1, "Document.createComment")?
     let v0 = web.bind.arg(rt, a, 0)
-    let x0: str = web.bind.to_text(mut rt, v0)?
+    let x0: dom.DomString = web.bind.to_dom_string(mut rt, v0)?
     let r = web.Document_create_comment(mut rt, this, x0)
     rt.ret = web.wrap_node(mut rt, r)
 }
@@ -1862,7 +1861,7 @@ priv fn dom_178(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fai
     let v0 = web.bind.arg(rt, a, 0)
     let x0: str = web.bind.to_text(mut rt, v0)?
     let v1 = web.bind.arg(rt, a, 1)
-    let x1: str = web.bind.to_text(mut rt, v1)?
+    let x1: dom.DomString = web.bind.to_dom_string(mut rt, v1)?
     let r = web.Document_create_processing_instruction(mut rt, this, x0, x1)?
     rt.ret = web.wrap_node(mut rt, r)
 }
@@ -2595,7 +2594,7 @@ priv fn dom_295(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fai
     let v0 = web.bind.arg(rt, a, 0)
     let x0: str = web.bind.to_text(mut rt, v0)?
     let v1 = web.bind.arg(rt, a, 1)
-    let x1: str = web.bind.to_text(mut rt, v1)?
+    let x1: dom.DomString = web.bind.to_dom_string(mut rt, v1)?
     web.Element_insert_adjacent_text(mut rt, this, x0, x1)?
     rt.ret = js.UNDEFINED
 }

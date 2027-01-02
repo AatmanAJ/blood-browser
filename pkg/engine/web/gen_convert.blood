@@ -6530,18 +6530,18 @@ pub fn NavigationUpdateCurrentEntryOptions.fill(d: NavigationUpdateCurrentEntryO
     }
 }
 
-pub enum NodeOrText { Node(base.NodeId), Text(str) }
+pub enum NodeOrText { Node(base.NodeId), Text(dom.DomString) }
 
 pub fn NodeOrText.from_js(mut rt: js.Runtime, v: js.Value) -> NodeOrText needs { jsjit.RunGenerated } fails { js.Throw } {
     if web.bring_node(mut rt, v)? is .Some(n) { return .Node(n) }
     if web.bind.branded(rt, v, web.CLS_NODE, web.CLS_NODE_END) { return .Node(web.bind.to_node(mut rt, v, web.CLS_NODE, web.CLS_NODE_END)?) }
-    .Text(web.bind.to_text(mut rt, v)?)
+    .Text(web.bind.to_dom_string(mut rt, v)?)
 }
 
 pub fn NodeOrText.to_js(mut rt: js.Runtime, u: NodeOrText) -> js.Value needs { jsjit.RunGenerated } {
     match u {
         .Node(x) => web.wrap_node(mut rt, x)
-        .Text(x) => web.bind.text(mut rt, x)
+        .Text(x) => web.bind.dom_string(mut rt, x)
     }
 }
 

@@ -55,6 +55,8 @@ pub struct Node {
     pub classes: Vec<base.Atom> = []
     /// Text of a text, comment or CDATA node. A doctype keeps "public\0system" here.
     pub text: str = ""
+    /// One-based raw_text slot, allocated only for non-scalar character data.
+    priv raw: u32 = 0
     /// `<template>` content.
     pub content: base.NodeId = base.NO_NODE
     /// The shadow root this element hosts, and for a shadow root, its host.
@@ -136,6 +138,8 @@ pub struct Document {
     /// Keyed by node index, with the document version on entry as the rank.
     pub top_layer: Map<u32,u64> = Map.new()
     pub nodes: Vec<Node>
+    /// Original WTF-8 when Node.text has to replace isolated UTF-16 surrogates.
+    priv raw_text: Vec<Vec<u8>> = []
     pub atoms: base.Atoms
     pub root: base.NodeId
     pub quirks: Quirks = .No
@@ -204,17 +208,10 @@ pub struct Document {
     pub unstyled: Set<u32> = Set.new()
     /// Inputs that a script made `indeterminate`, by index. It shows only while they are checkboxes.
     pub mixed: Set<u32> = Set.new()
-    /// Small direct-mapped cache of parsed `class` attribute token lists, lazily initialized.
-    priv class_cache: Vec<ClassCache> = []
+    /// Reuse a previous element's class tokens on an exact match. A flat cache
+    /// keeps the document within the compiler's ownership graph limit.
+    priv class_cache: [u32; 128] = [0; 128]
 }
-
-priv struct ClassCache {
-    seen: u64 = 0
-    key: str = ""
-    atoms: Vec<base.Atom> = []
-}
-
-priv const CLASS_CACHE_SLOTS: u64 = 64
 
 /// An HTML document with only its document node.
 pub fn Document.new() -> Document {
@@ -367,6 +364,7 @@ pub fn Document.insert(mut d: Document, parent: base.NodeId, n: base.NodeId, bef
 pub fn Document.append(mut d: Document, parent: base.NodeId, n: base.NodeId) { d.insert(parent, n, base.NO_NODE) }
 
 pub fn Document.set_text(mut d: Document, n: base.NodeId, text: str) {
+    if d.has_raw(n) { d.raw_text[d.nodes[n.ix].raw - 1] = [] }
     let old = std.mem.replace(mut d.nodes[n.ix].text, base.own(text))
     let up = d.nodes[n.ix].parent
     if up.is_some() && d.nodes[up.ix].name == base.atom.STYLE { d.style_edits += 1 }
@@ -428,28 +426,30 @@ priv fn tokens(mut atoms: base.Atoms, s: str) -> Vec<base.Atom> {
     out
 }
 
-priv fn cached_tokens(mut d: Document, s: str) -> Vec<base.Atom> {
+priv const CLASS_CACHE_SLOTS: u64 = 64
+
+priv fn cached_tokens(mut d: Document, s: str, target: u32) -> Vec<base.Atom> {
     let b: [u8] = s
-    if b.len() == 0 { return [] }
+    if b.is_empty() { return [] }
     if b.len() > 256 { return tokens(mut d.atoms, s) }
-    if d.class_cache.is_empty() {
-        d.class_cache = Vec.with_capacity(CLASS_CACHE_SLOTS)
-        for _ in 0..CLASS_CACHE_SLOTS { d.class_cache.push(ClassCache {}) }
+    let slot = (hash_class_key(b) ^ b.len()) & (CLASS_CACHE_SLOTS - 1)
+    let old = d.class_cache[slot]
+    // A setter may have already changed the attribute on the target.
+    if old != 0 && old != target && old < d.nodes.len() {
+        let n = base.NodeId { ix: old }
+        if d.attr(n, base.atom.CLASS) is .Some(key) && key == s { return d.nodes[old].classes.clone() }
     }
-    let hash = hash_class_key(b) ^ b.len()
-    let slot = hash & (CLASS_CACHE_SLOTS - 1)
-    if d.class_cache[slot].key == s {
-        return d.class_cache[slot].atoms.clone()
+    // Admit a key only after seeing it twice, so one-off lists don't evict it.
+    let candidate = d.class_cache[slot + CLASS_CACHE_SLOTS]
+    if candidate != 0 && candidate != target && candidate < d.nodes.len() {
+        let n = base.NodeId { ix: candidate }
+        if d.attr(n, base.atom.CLASS) is .Some(key) && key == s {
+            d.class_cache[slot] = candidate
+            return d.nodes[candidate].classes.clone()
+        }
     }
-    // Avoid copying one-off class lists. A hash hit only admits an entry;
-    // a cached result still requires an exact key match above.
-    if d.class_cache[slot].seen != hash {
-        d.class_cache[slot].seen = hash
-        return tokens(mut d.atoms, s)
-    }
-    let list = tokens(mut d.atoms, s)
-    d.class_cache[slot] = ClassCache { seen: hash, key: base.own(s), atoms: list.clone() }
-    list
+    d.class_cache[slot + CLASS_CACHE_SLOTS] = target
+    tokens(mut d.atoms, s)
 }
 
 /// Add or change an attribute. Every write goes through here so `id`, `classes`, `version` and
@@ -567,7 +567,7 @@ priv fn index_attr(mut d: Document, n: base.NodeId, name: base.Atom, value: str,
         return
     }
     if name == base.atom.CLASS {
-        let list = cached_tokens(mut d, value)
+        let list = cached_tokens(mut d, value, n.ix)
         d.nodes[n.ix].classes = move list
         return
     }

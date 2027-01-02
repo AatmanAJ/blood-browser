@@ -85,7 +85,7 @@ priv fn delete_between(mut rt: js.Runtime, top: base.NodeId, a: Bound, b: Bound)
     if text_node(rt.host.doc, at.node) && at.at == html_units(rt.host.doc.at(at.node).text) {
         let next = rt.host.doc.nodes[at.node.ix].next
         if text_node(rt.host.doc, next) {
-            let more = rt.host.doc.at(next).text.clone()
+            let more = rt.host.doc.data(next)
             remove_node(mut rt, next)
             CharacterData_append_data(mut rt, at.node, more)?
         }

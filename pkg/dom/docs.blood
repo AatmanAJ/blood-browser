@@ -218,6 +218,7 @@ pub fn Document.clone_one(mut d: Document, n: base.NodeId, owner: base.NodeId) -
     let made = add(mut d, move copy)
     if id != base.NO_ATOM { reindex_id(mut d, made, id) }
     if d.mixed.contains(n.ix) { let _ = d.mixed.insert(made.ix) }
+    if d.has_raw(n) { let data = d.data(n); d.keep_raw(made, data) }
     if template {
         let c = add(mut d, Node { kind: .Fragment, host: made, owner })
         d.nodes[made.ix].content = c
@@ -306,7 +307,9 @@ priv fn graft_one(mut d: Document, from: Document, n: base.NodeId) -> base.NodeI
         if from.mixed.contains(n.ix) { let _ = d.mixed.insert(id.ix) }
         return id
     }
-    add(mut d, Node { kind: e.kind, name, text: e.text.clone() })
+    let made = add(mut d, Node { kind: e.kind, name, text: e.text.clone() })
+    if from.has_raw(n) { d.keep_raw(made, from.data(n)) }
+    made
 }
 
 pub const HTML_NS: str = "http://www.w3.org/1999/xhtml"

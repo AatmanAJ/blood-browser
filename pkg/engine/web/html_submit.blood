@@ -22,6 +22,7 @@ pub fn HTMLFormElement_reset(mut rt: js.Runtime, this: base.NodeId) needs { jsji
             rt.host.html_api.data[k].bad_input = false
             rt.host.html_api.data[k].typed = ""
             rt.host.html_api.data[k].value = ""
+            if rt.host.doc.has_raw(n) && !input_default_mode(input_type(rt.host.doc, n)) { rt.host.doc.keep_raw(n, dom.DomString {}) }
             rt.host.html_api.data[k].start = 0
             rt.host.html_api.data[k].end = 0
             rt.host.html_api.data[k].direction = "none"
@@ -111,10 +112,10 @@ pub fn html_entries(rt: js.Runtime, form: base.NodeId, submitter: base.NodeId, c
             }
             continue
         }
-        let value = if tag == "textarea" { HTMLTextAreaElement_value(rt, n) }
+        let value = if tag == "textarea" { textarea_value_text(rt, n) }
             else if tag == "button" { base.own(ha(rt.host.doc, n, "value")) }
             else if t == "hidden" && std.text.eq_ignore_ascii_case(name, "_charset_") { base.own(charset) }
-            else { HTMLInputElement_value(rt, n) }
+            else { input_value_text(rt, n) }
         let rtl = has_html(rt.host.doc, n, "dirname") && css.control_rtl(rt.host.doc, n, value)
         out.push(HtmlEntry { key: base.own(name), value: move value, file: if t == "file" { n } else { base.NO_NODE } })
         let dir: view str = ha(rt.host.doc, n, "dirname")

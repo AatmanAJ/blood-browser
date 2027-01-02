@@ -16,6 +16,7 @@ pub fn node_projection(mut rt: js.Runtime, o: js.Value, op: u32) -> js.Value nee
         // Node.textContent fast path for text nodes, empty elements, and single-text-child elements.
         let k = rt.host.doc.nodes[id.ix].kind
         if k is .Text | .Comment | .CData {
+            if rt.host.doc.has_raw(id) { return js.EMPTY }
             return rt.str_wtf8(rt.host.doc.nodes[id.ix].text)
         }
         if k is .Element | .Fragment {
@@ -24,6 +25,7 @@ pub fn node_projection(mut rt: js.Runtime, o: js.Value, op: u32) -> js.Value nee
             if first == rt.host.doc.nodes[id.ix].last {
                 let ck = rt.host.doc.nodes[first.ix].kind
                 if ck is .Text | .CData {
+                    if rt.host.doc.has_raw(first) { return js.EMPTY }
                     return rt.str_wtf8(rt.host.doc.nodes[first.ix].text)
                 }
             }

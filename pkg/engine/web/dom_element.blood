@@ -353,9 +353,9 @@ pub fn Element_insert_adjacent_element(mut rt: js.Runtime, this: base.NodeId, po
     pre_insert(mut rt, p.parent, node, p.before)?
     node
 }
-pub fn Element_insert_adjacent_text(mut rt: js.Runtime, this: base.NodeId, position: str, data: str) needs { jsjit.RunGenerated } fails { js.Throw } {
+pub fn Element_insert_adjacent_text(mut rt: js.Runtime, this: base.NodeId, position: str, data: dom.DomString) needs { jsjit.RunGenerated } fails { js.Throw } {
     let p = adjacent(mut rt, this, position)?
     if p.parent.is_none() { return }
-    let t = new_text(mut rt, data, doc_of(rt.host.doc, this))
+    let t = new_dom_text(mut rt, data, doc_of(rt.host.doc, this))
     pre_insert(mut rt, p.parent, t, p.before)?
 }

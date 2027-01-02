@@ -65,14 +65,14 @@ test "one-off class lists do not evict repeated ones or alias their tokens" {
     let key = "card row card"
     let slot = (hash_class_key(key) ^ key.len()) & (CLASS_CACHE_SLOTS - 1)
     d.set_attr(a, base.atom.CLASS, key)
-    assert d.class_cache[slot].key.is_empty()
+    assert d.class_cache[slot] == 0
     assert d.set_attr_plain_owned(b, base.atom.CLASS, key.clone())
-    assert d.class_cache[slot].key == key
+    assert d.class_cache[slot] == a.ix && d.attr(a, base.atom.CLASS) == .Some(key)
     for i in 0..256 {
         d.set_attr(b, base.atom.CLASS, "row item$i")
         assert d.at(b).classes.len() == 2 && d.atoms.text(d.at(b).classes[1]) == "item$i"
     }
-    assert d.class_cache[slot].key == key
+    assert d.class_cache[slot] == a.ix && d.attr(a, base.atom.CLASS) == .Some(key)
     assert d.set_attr_plain_owned(b, base.atom.CLASS, key.clone())
     assert d.at(a).classes == d.at(b).classes && d.at(a).classes.len() == 2
 }
@@ -126,4 +126,50 @@ test "a title is found wherever it was made, and not looked for before there is 
     assert d.title_of(d.root).is_none()
     d.append(html, copy)
     assert d.title_of(d.root) == copy
+}
+
+test "DOMString keeps isolated code units out of scalar text and rejoins a pair" {
+    let high = DomString.from_units([0xd83d])
+    let low = DomString.from_units([0xde00])
+    assert high.text == "�" && low.text == "�"
+    let pair = high.splice(1, 1, low)
+    assert pair.text == "😀" && pair.raw.is_empty()
+    let reversed = low.splice(1, 1, high)
+    assert reversed.text == "��" && reversed.raw == [0xde00, 0xd83d]
+    let separated = pair.splice(1, 1, DomString { text: "x" })
+    assert separated.raw == [0xd83d, 120, 0xde00]
+    assert separated.splice(1, 2, DomString {}).text == "😀"
+    assert DomString.from_units([0xfffd]).raw.is_empty()
+}
+
+test "DOMString follows a text node through copies, parser append and scalar replacement" {
+    let d = Document.new()
+    let s = DomString.from_units([0xd800, 0xfffd])
+    let n = d.create_text(s.text)
+    d.keep_raw(n, s)
+    let c = d.clone_one(n, d.root)
+    d.append_text(n, "z")
+    assert d.data(n).raw == [0xd800, 0xfffd, 122]
+    assert d.data(c).raw == s.raw
+    let other = Document.new()
+    let g = other.graft(d, c)
+    assert other.data(g).raw == s.raw
+    d.set_text(n, "��z")
+    assert !d.has_raw(n) && d.data(n).text == "��z"
+}
+
+test "joining separate text nodes pairs adjacent surrogates and keeps the suffix" {
+    let d = Document.new()
+    let p = d.create_element("p")
+    let hi = DomString.from_units([97, 0xd83d])
+    let lo = DomString.from_units([0xde00, 98])
+    let a = d.create_text(hi.text)
+    let b = d.create_text(lo.text)
+    d.keep_raw(a, hi)
+    d.keep_raw(b, lo)
+    d.append(p, a)
+    d.append(p, b)
+    let joined = d.dom_content(p, true)
+    assert joined.text == "a😀b" && joined.raw.is_empty()
+    assert d.data(a).raw == hi.raw && d.data(b).raw == lo.raw
 }

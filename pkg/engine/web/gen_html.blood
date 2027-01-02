@@ -1591,7 +1591,7 @@ priv fn call_html_block_3(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> 
             957 => {
                 let this = web.bind.this_node(mut rt, a, web.CLS_HTML_INPUT_ELEMENT, web.CLS_HTML_INPUT_ELEMENT)?
                 let r = web.HTMLInputElement_value(rt, this)
-                rt.ret = web.bind.text(mut rt, r)
+                rt.ret = web.bind.dom_string(mut rt, r)
             }
             958 => html_958(mut rt, a)?
             // HTMLInputElement.valueAsDate
@@ -2304,14 +2304,14 @@ priv fn call_html_block_6(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> 
             1564 => {
                 let this = web.bind.this_node(mut rt, a, web.CLS_HTML_TEXT_AREA_ELEMENT, web.CLS_HTML_TEXT_AREA_ELEMENT)?
                 let r = web.HTMLTextAreaElement_default_value(rt.host.doc, this)
-                rt.ret = web.bind.text(mut rt, r)
+                rt.ret = web.bind.dom_string(mut rt, r)
             }
             1565 => html_1565(mut rt, a)?
             // HTMLTextAreaElement.value
             1566 => {
                 let this = web.bind.this_node(mut rt, a, web.CLS_HTML_TEXT_AREA_ELEMENT, web.CLS_HTML_TEXT_AREA_ELEMENT)?
                 let r = web.HTMLTextAreaElement_value(rt, this)
-                rt.ret = web.bind.text(mut rt, r)
+                rt.ret = web.bind.dom_string(mut rt, r)
             }
             1567 => html_1567(mut rt, a)?
             // HTMLTextAreaElement.textLength
@@ -6436,7 +6436,7 @@ priv fn html_958(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fa
     rt.ret = js.UNDEFINED
     let this = web.bind.this_node(mut rt, a, web.CLS_HTML_INPUT_ELEMENT, web.CLS_HTML_INPUT_ELEMENT)?
     let v = web.bind.arg(rt, a, 0)
-    let x: str = web.bind.to_text_or_empty(mut rt, v)?
+    let x: dom.DomString = web.bind.to_dom_string(mut rt, v, true)?
     let ce = web.bind.ce_enter(mut rt)
     let r = try web.HTMLInputElement_set_value(mut rt, this, x)
     web.bind.ce_leave(mut rt, ce)
@@ -6550,13 +6550,13 @@ priv fn html_985(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fa
     if k == 0 {
         let this = web.bind.this_node(mut rt, a, web.CLS_HTML_INPUT_ELEMENT, web.CLS_HTML_INPUT_ELEMENT)?
         let v0 = web.bind.arg(rt, a, 0)
-        let x0: str = web.bind.to_text(mut rt, v0)?
+        let x0: dom.DomString = web.bind.to_dom_string(mut rt, v0)?
         web.HTMLInputElement_set_range_text(mut rt, this, x0)?
         rt.ret = js.UNDEFINED
     } else {
         let this = web.bind.this_node(mut rt, a, web.CLS_HTML_INPUT_ELEMENT, web.CLS_HTML_INPUT_ELEMENT)?
         let v0 = web.bind.arg(rt, a, 0)
-        let x0: str = web.bind.to_text(mut rt, v0)?
+        let x0: dom.DomString = web.bind.to_dom_string(mut rt, v0)?
         let v1 = web.bind.arg(rt, a, 1)
         let x1: u32 = web.bind.to_u32(mut rt, v1)?
         let v2 = web.bind.arg(rt, a, 2)
@@ -7441,7 +7441,7 @@ priv fn html_1565(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } f
     rt.ret = js.UNDEFINED
     let this = web.bind.this_node(mut rt, a, web.CLS_HTML_TEXT_AREA_ELEMENT, web.CLS_HTML_TEXT_AREA_ELEMENT)?
     let v = web.bind.arg(rt, a, 0)
-    let x: str = web.bind.to_text(mut rt, v)?
+    let x: dom.DomString = web.bind.to_dom_string(mut rt, v)?
     let ce = web.bind.ce_enter(mut rt)
     web.HTMLTextAreaElement_set_default_value(mut rt, this, x)
     web.bind.ce_leave(mut rt, ce)
@@ -7454,7 +7454,7 @@ priv fn html_1567(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } f
     rt.ret = js.UNDEFINED
     let this = web.bind.this_node(mut rt, a, web.CLS_HTML_TEXT_AREA_ELEMENT, web.CLS_HTML_TEXT_AREA_ELEMENT)?
     let v = web.bind.arg(rt, a, 0)
-    let x: str = web.bind.to_text_or_empty(mut rt, v)?
+    let x: dom.DomString = web.bind.to_dom_string(mut rt, v, true)?
     web.HTMLTextAreaElement_set_value(mut rt, this, x)
     rt.ret = js.UNDEFINED
 }
@@ -7533,13 +7533,13 @@ priv fn html_1588(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } f
     if k == 0 {
         let this = web.bind.this_node(mut rt, a, web.CLS_HTML_TEXT_AREA_ELEMENT, web.CLS_HTML_TEXT_AREA_ELEMENT)?
         let v0 = web.bind.arg(rt, a, 0)
-        let x0: str = web.bind.to_text(mut rt, v0)?
+        let x0: dom.DomString = web.bind.to_dom_string(mut rt, v0)?
         web.HTMLTextAreaElement_set_range_text(mut rt, this, x0)?
         rt.ret = js.UNDEFINED
     } else {
         let this = web.bind.this_node(mut rt, a, web.CLS_HTML_TEXT_AREA_ELEMENT, web.CLS_HTML_TEXT_AREA_ELEMENT)?
         let v0 = web.bind.arg(rt, a, 0)
-        let x0: str = web.bind.to_text(mut rt, v0)?
+        let x0: dom.DomString = web.bind.to_dom_string(mut rt, v0)?
         let v1 = web.bind.arg(rt, a, 1)
         let x1: u32 = web.bind.to_u32(mut rt, v1)?
         let v2 = web.bind.arg(rt, a, 2)

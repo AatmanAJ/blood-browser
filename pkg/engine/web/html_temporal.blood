@@ -120,14 +120,14 @@ priv fn input_datetime_text(t: str, x: f64) -> str {
 
 pub fn HTMLInputElement_value_as_number(rt: js.Runtime, this: base.NodeId) -> f64 {
     let t = input_type(rt.host.doc, this)
-    input_parse(t, HTMLInputElement_value(rt, this))
+    input_parse(t, input_value_text(rt, this))
 }
 pub fn HTMLInputElement_set_value_as_number(mut rt: js.Runtime, this: base.NodeId, x: f64) needs { jsjit.RunGenerated } fails { js.Throw } {
     if !x.is_finite() && !x.is_nan() { fail rt.type_error("Infinite value") }
     let t = input_type(rt.host.doc, this)
     if !numeric_input(t) { fail dom_error(mut rt, "InvalidStateError", "This input element does not support Number values.") }
     let s = input_datetime_text(t, x)
-    HTMLInputElement_set_value(mut rt, this, s)?
+    set_input_value(mut rt, this, s)?
 }
 pub fn HTMLInputElement_value_as_date(mut rt: js.Runtime, this: base.NodeId) -> js.Value {
     let t = input_type(rt.host.doc, this)

@@ -72,23 +72,25 @@ priv fn owned_by(mut rt: js.Runtime, n: base.NodeId, owner: base.NodeId) -> base
 }
 
 pub fn Document_create_document_fragment(mut rt: js.Runtime, this: base.NodeId) -> base.NodeId { let n = rt.host.doc.create_fragment(); owned_by(mut rt, n, this) }
-pub fn Document_create_text_node(mut rt: js.Runtime, this: base.NodeId, data: str) -> base.NodeId { new_text(mut rt, data, this) }
-pub fn Document_create_comment(mut rt: js.Runtime, this: base.NodeId, data: str) -> base.NodeId { let n = rt.host.doc.create_comment(data); owned_by(mut rt, n, this) }
+pub fn Document_create_text_node(mut rt: js.Runtime, this: base.NodeId, data: dom.DomString) -> base.NodeId { new_dom_text(mut rt, data, this) }
+pub fn Document_create_comment(mut rt: js.Runtime, this: base.NodeId, data: dom.DomString) -> base.NodeId { let n = rt.host.doc.create_comment(data.text); rt.host.doc.keep_raw(n, data); owned_by(mut rt, n, this) }
 
-pub fn Document_create_cdata_section(mut rt: js.Runtime, this: base.NodeId, data: str) -> base.NodeId needs { jsjit.RunGenerated } fails { js.Throw } {
+pub fn Document_create_cdata_section(mut rt: js.Runtime, this: base.NodeId, data: dom.DomString) -> base.NodeId needs { jsjit.RunGenerated } fails { js.Throw } {
     if rt.host.doc.is_html(this) { fail dom_error(mut rt, "NotSupportedError", "HTML documents have no CDATA sections") }
-    if data.contains("]]>") { fail dom_error(mut rt, "InvalidCharacterError", "The data contains ']]>'") }
-    let n = rt.host.doc.create_cdata(data)
+    if data.text.contains("]]>") { fail dom_error(mut rt, "InvalidCharacterError", "The data contains ']]>'") }
+    let n = rt.host.doc.create_cdata(data.text)
+    rt.host.doc.keep_raw(n, data)
     owned_by(mut rt, n, this)
 }
 
-priv fn make_pi(mut rt: js.Runtime, target: str, data: str, owner: base.NodeId) -> base.NodeId needs { jsjit.RunGenerated } fails { js.Throw } {
-    if !valid_xml_name(target) || data.contains("?>") { fail dom_error(mut rt, "InvalidCharacterError", "Not a valid processing instruction") }
-    let n = rt.host.doc.create_pi(target, data)
+priv fn make_pi(mut rt: js.Runtime, target: str, data: dom.DomString, owner: base.NodeId) -> base.NodeId needs { jsjit.RunGenerated } fails { js.Throw } {
+    if !valid_xml_name(target) || data.text.contains("?>") { fail dom_error(mut rt, "InvalidCharacterError", "Not a valid processing instruction") }
+    let n = rt.host.doc.create_pi(target, data.text)
+    rt.host.doc.keep_raw(n, data)
     owned_by(mut rt, n, owner)
 }
-pub fn Document_create_processing_instruction(mut rt: js.Runtime, this: base.NodeId, target: str, data: str) -> base.NodeId needs { jsjit.RunGenerated } fails { js.Throw } { make_pi(mut rt, target, data, this)? }
-pub fn ProcessingInstruction_new(mut rt: js.Runtime, target: str, data: str) -> base.NodeId needs { jsjit.RunGenerated } fails { js.Throw } { make_pi(mut rt, target, data, dom.PAGE)? }
+pub fn Document_create_processing_instruction(mut rt: js.Runtime, this: base.NodeId, target: str, data: dom.DomString) -> base.NodeId needs { jsjit.RunGenerated } fails { js.Throw } { make_pi(mut rt, target, data, this)? }
+pub fn ProcessingInstruction_new(mut rt: js.Runtime, target: str, data: dom.DomString) -> base.NodeId needs { jsjit.RunGenerated } fails { js.Throw } { make_pi(mut rt, target, data, dom.PAGE)? }
 
 /// A character of the `NCName` production of XML; `first` for the first one.
 pub fn xml_name_char(c: u32, first: bool) -> bool {

@@ -377,7 +377,7 @@ priv fn range_jump(mut rt: js.Runtime, n: base.NodeId, key: str) needs { jsjit.R
     if !lo.is_finite() { lo = 0.0 }
     if !hi.is_finite() { hi = 100.0 }
     if hi <= lo { return }
-    let old = HTMLInputElement_value(rt, n)
+    let old = input_value_text(rt, n)
     let now_at = HTMLInputElement_value_as_number(rt, n)
     // Opposite finite endpoints can have an infinite difference.
     let span = hi - lo
@@ -386,22 +386,22 @@ priv fn range_jump(mut rt: js.Runtime, n: base.NodeId, key: str) needs { jsjit.R
     let x = if key == "Home" { lo } else if key == "End" { hi } else if key == "PageUp" { now_at + far } else { now_at - far }
     // Setting the value keeps it inside the range and on a step.
     HTMLInputElement_set_value_as_number(mut rt, n, std.num.clamp(x, lo, hi)) catch { js.Throw { .. } => return }
-    if HTMLInputElement_value(rt, n) != old { input_changed(mut rt, n) }
+    if input_value_text(rt, n) != old { input_changed(mut rt, n) }
 }
 
 priv fn step_input(mut rt: js.Runtime, n: base.NodeId, up: bool) needs { jsjit.RunGenerated } {
     if has_html(rt.host.doc, n, "readonly") { return }
-    let old = HTMLInputElement_value(rt, n)
+    let old = input_value_text(rt, n)
     if up { HTMLInputElement_step_up(mut rt, n, 1) catch { js.Throw { .. } => return } }
     else { HTMLInputElement_step_down(mut rt, n, 1) catch { js.Throw { .. } => return } }
-    if HTMLInputElement_value(rt, n) != old { input_changed(mut rt, n) }
+    if input_value_text(rt, n) != old { input_changed(mut rt, n) }
 }
 
 priv fn edit_value(rt: js.Runtime, n: base.NodeId) -> str {
-    if rt.host.doc.is_element(n, base.atom.TEXTAREA) { return HTMLTextAreaElement_value(rt, n) }
+    if rt.host.doc.is_element(n, base.atom.TEXTAREA) { return textarea_value_text(rt, n) }
     if rt.host.doc.is_element(n, base.atom.INPUT) {
         let typed = number_typed(rt.host, n)
-        return if typed == "" { HTMLInputElement_value(rt, n) } else { typed }
+        return if typed == "" { input_value_text(rt, n) } else { typed }
     }
     rt.host.doc.text_content(n)
 }
@@ -549,7 +549,7 @@ priv fn field_edit(mut rt: js.Runtime, n: base.NodeId, kind: str, mut data: Opti
     // nothing went in: listeners hear of it, but the value has not changed.
     if next == current && added == 0 && kind != "insertFromPaste" { return false }
     let changed = next != current
-    if tag == "textarea" { HTMLTextAreaElement_set_value(mut rt, n, next) }
+    if tag == "textarea" { set_textarea_value(mut rt, n, next) }
     else { set_typed(mut rt, n, next) catch { js.Throw { .. } => return false } }
     let caret = std.num.min(a.to_u64() + added.to_u64(), html_units(edit_value(rt, n)).to_u64()).to_u32()
     edit_set(mut rt.host, n, caret, caret)

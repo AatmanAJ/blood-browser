@@ -440,3 +440,93 @@ test "innerHTML folds changed text without retaining the old buffers for style" 
     assert run(mut rt, "t.textContent==='b'.repeat(8192) && t.offsetHeight>0") == "true"
     }
 }
+
+test "DOMString incremental astral characters in text and form controls" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<p></p><input><textarea></textarea>", """
+        const [p,i,a] = doc.body.children, t = doc.createTextNode('');
+        const log = [];
+        for (const u of '😀'.split('')) {
+            p.textContent += u; t.appendData(u); i.value += u; a.value += u;
+            log.push([p.textContent, t.nodeValue, i.value, a.value].map(escape).join());
+        }
+        log.join('|')
+        """, "%uD83D,%uD83D,%uD83D,%uD83D|%uD83D%uDE00,%uD83D%uDE00,%uD83D%uDE00,%uD83D%uDE00")?
+    verify_page("<p></p>", """
+        const p = doc.body.firstChild, hi = String.fromCharCode(0xd800), lo = String.fromCharCode(0xdfff);
+        const t = doc.createTextNode(lo);
+        p.appendChild(t);
+        const o = new MutationObserver(()=>{});
+        o.observe(t, {characterDataOldValue:true});
+        t.nodeValue += hi;
+        const seen = [t.data, t.textContent, p.textContent, o.takeRecords()[0].oldValue, p.cloneNode(true).textContent];
+        t.data = hi; seen.push(t.nodeValue);
+        t.textContent = lo; seen.push(t.data);
+        t.nodeValue = null; seen.push(t.length);
+        seen.map(escape).join()
+        """, "%uDFFF%uD800,%uDFFF%uD800,%uDFFF%uD800,%uDFFF,%uDFFF%uD800,%uD800,%uDFFF,0")?
+    }
+}
+
+test "CharacterData offsets may bisect a pair" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<p></p>", """
+        const p = doc.body.firstChild, t = new Text('a😀b');
+        p.appendChild(t);
+        const hi = t.substringData(1,1), lo = t.substringData(2,1);
+        const seen = [t.length, hi, lo, t.substringData(2, 0xffffffff)];
+        t.insertData(2,'x'); seen.push(t.data, t.length);
+        t.deleteData(2,1); seen.push(t.data);
+        t.replaceData(1,2,lo); t.insertData(1,hi);
+        const r = t.splitText(2);
+        seen.push(t.data,r.data,t.length,r.length,p.textContent,t.wholeText);
+        p.normalize(); seen.push(t.data,p.childNodes.length);
+        t.deleteData(1,1); seen.push(t.data);
+        t.replaceData(1,1,hi); seen.push(t.data);
+        try { t.substringData(4,0) } catch(e) { seen.push(e.name) }
+        seen.map(escape).join()
+        """, "4,%uD83D,%uDE00,%uDE00b,a%uD83Dx%uDE00b,5,a%uD83D%uDE00b,a%uD83D,%uDE00b,2,2,a%uD83D%uDE00b,a%uD83D%uDE00b,a%uD83D%uDE00b,1,a%uDE00b,a%uD83Db,IndexSizeError")?
+    }
+}
+
+test "control cleaning, selection, cloning and reset preserve DOMString semantics" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<input><input type=hidden>", """
+        const [i,h] = doc.body.children, hi = '😀'[0], seen = [];
+        i.value = ' '+hi; i.type = 'url'; seen.push(i.value);
+        i.type = 'hidden'; seen.push(i.value);
+        h.value = hi; h.type = 'number'; seen.push(h.value);
+        h.type = 'file'; seen.push(h.value);
+        h.type = 'text'; h.setAttribute('value','x�'); seen.push(h.value);
+        seen.map(escape).join()
+        """, "%uD83D,%uD83D,,,x%uFFFD")?
+    verify_page("<form><input><textarea></textarea></form>", """
+        const f = doc.body.firstChild, [i,a] = f.children, [hi,lo] = '😀'.split('');
+        const seen = [];
+        for (const e of [i,a]) {
+            e.value = lo+hi; seen.push(e.cloneNode().value, e.selectionEnd);
+            e.value = '😀'; e.setRangeText('x',1,1); seen.push(e.value);
+            e.setRangeText('',1,2); seen.push(e.value);
+            e.value = hi; e.value = '�'; seen.push(e.value);
+        }
+        i.value = hi+String.fromCharCode(10)+lo;
+        a.value = lo+String.fromCharCode(13,10)+hi;
+        seen.push(i.value,a.value,a.textLength);
+        a.defaultValue = hi; f.reset(); seen.push(i.value,a.value);
+        seen.map(escape).join()
+        """, "%uDE00%uD83D,2,%uD83Dx%uDE00,%uD83D%uDE00,%uFFFD,%uDE00%uD83D,2,%uD83Dx%uDE00,%uD83D%uDE00,%uFFFD,%uD83D%uDE00,%uDE00%0A%uD83D,3,,%uD83D")?
+    }
+}
+
+test "serialization and USVString convert isolated units without mutating DOMString" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<p></p>", """
+        const p = doc.body.firstChild, [hi,lo] = '😀'.split('');
+        p.textContent = lo+hi+'😀&';
+        const u = new URL('https://example.org/');
+        u.pathname = p.textContent;
+        const x = JSON.parse(JSON.stringify(p.textContent));
+        [p.innerHTML, u.pathname, escape(x), escape(p.textContent)].join('|')
+        """, "��😀&amp;|/%EF%BF%BD%EF%BF%BD%F0%9F%98%80&|%uDE00%uD83D%uD83D%uDE00%26|%uDE00%uD83D%uD83D%uDE00%26")?
+    }
+}

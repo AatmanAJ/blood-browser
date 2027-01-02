@@ -239,22 +239,22 @@ priv fn element_input(mut c: Cdp, mut p: web.Page, a: NodeAt, action: str, v: st
     let text = if action == "value" { wd_string(v, "text")? } else { "" }
     follow_focus(mut p, a.doc)
     let h = p.open_heap(a.doc) ?? fail no_window()
-    if action == "clear" && ((tag == "input" && web.HTMLInputElement_value(p.runtimes[h.ix], n) == "") || (tag == "textarea" && web.HTMLTextAreaElement_value(p.runtimes[h.ix], n) == "")) {
+    if action == "clear" && ((tag == "input" && web.input_value_text(p.runtimes[h.ix], n) == "") || (tag == "textarea" && web.textarea_value_text(p.runtimes[h.ix], n) == "")) {
         p.close_heap(h)
         return "null"
     }
     if action == "value" { web.user_focus_end(mut p.runtimes[h.ix], target) } else { web.user_focus(mut p.runtimes[h.ix], target) }
     if action == "clear" {
-        if tag == "textarea" { web.HTMLTextAreaElement_set_value(mut p.runtimes[h.ix], n, "") }
+        if tag == "textarea" { web.set_textarea_value(mut p.runtimes[h.ix], n, "") }
         else if editable { web.set_text_content(mut p.runtimes[h.ix], n, "") }
-        else { let _ = try web.HTMLInputElement_set_value(mut p.runtimes[h.ix], n, "") }
+        else { let _ = try web.set_input_value(mut p.runtimes[h.ix], n, "") }
         let target = web.node_target(p.runtimes[h.ix].host.doc, n)
         if !editable { let _ = web.fire_event(mut p.runtimes[h.ix], target, "change", true, false, false) }
         web.HTMLOrSVGOrMathMLElement_blur(mut p.runtimes[h.ix], n)
     } else if tag == "input" && kind == "color" {
         // No key types a color. The standard has its value set as it is.
         c.touched = true
-        let _ = try web.HTMLInputElement_set_value(mut p.runtimes[h.ix], n, text)
+        let _ = try web.set_input_value(mut p.runtimes[h.ix], n, text)
     } else {
         c.touched = true
         if page { web.user_focus_page(mut p.runtimes[h.ix], n) }
