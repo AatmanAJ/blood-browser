@@ -1107,3 +1107,111 @@ test "POST leaves new query rules that distinguish its target reusable" {
         }
     }
 }
+
+test "evicting a newer memory-only variant cannot reopen its language to a delayed 304" {
+    provide { std.sys.Host } {
+        for clear in [true, false] {
+            let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
+            defer events.release()
+            let io = variant_test_io(events, "")?
+            defer io.close()
+            io.config.accept_language = "en"
+            seed_variant(mut io, 0, true, false)?
+            let en = start_validation(mut io)?
+            store_french_variant(mut io, events, VARY_URL, true)?
+            // Force real LRU eviction without a disk copy to consult.
+            let other = "https://example.test/other"
+            io.cache.limit = io.cache.used
+            let filler = variant_job(mut io, .Default, other)?
+            io.cache_begin(filler.to_u64(), 200, "OK", [Header { name: "cache-control", value: "max-age=3600" }])
+            io.cache_end(filler.to_u64())
+            io.job_free(filler)
+            check_variant_index(io.cache, false, other)
+            io.cache.limit = io.config.cache_bytes
+            let vary = if clear { "" } else { "Accept-Language, X-Test" }
+            assert !io.job_head(en, 304, "Not Modified", [
+                Header { name: "cache-control", value: "max-age=3600" },
+                Header { name: "vary", value: vary.clone() }
+            ], "http/1.1")
+            assert events.try_recv() is .Ok(.Head { .. })
+            assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("en")
+            let fr = variant_job(mut io, .Default)?
+            assert !io.cache_try(fr) && io.jobs[fr.to_u64()].keep.is_empty()
+            io.config.accept_language = "en"
+            let again = variant_job(mut io, .Default)?
+            assert io.cache_try(again) == !clear
+        }
+    }
+}
+
+priv fn check_peer_validation(dir: str, next: str)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process }
+    fails { std.Malformed, std.sys.IoError } {
+    let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
+    defer events.release()
+    let io = variant_test_io(events, dir)?
+    defer io.close()
+    io.config.accept_language = "en"
+    seed_variant(mut io, 0, false, false)?
+    let a = start_validation(mut io)?
+    let b = start_validation(mut io)?
+    assert !io.job_head(a, 304, "Not Modified", [
+        Header { name: "date", value: "Thu, 01 Jan 1970 00:01:30 GMT" },
+        Header { name: "cache-control", value: "max-age=3600" }
+    ], "http/1.1")
+    assert events.try_recv() is .Ok(.Head { .. })
+    assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("en")
+    check_variant_index(io.cache, false)
+    if next == "invalidate" {
+        let post = io.job_place(Job { req: Request { url: VARY_URL }, url: std.url.parse(VARY_URL)?, method: "POST", phase: .Sent })
+        io.cache_begin(post.to_u64(), 200, "OK", [])
+        io.job_free(post)
+    }
+    if next == "replace" {
+        replace_variant(mut io, "max-age=3600")?
+        assert events.try_recv() is .Ok(.Head { .. })
+        assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("second")
+    }
+    let date = if next == "older" { "Thu, 01 Jan 1970 00:01:20 GMT" } else { "Thu, 01 Jan 1970 00:01:40 GMT" }
+    assert !io.job_head(b, 304, "Not Modified", [
+        Header { name: "date", value: date.clone() },
+        Header { name: "vary", value: "Accept-Language" }
+    ], "http/1.1")
+    assert events.try_recv() is .Ok(.Head { .. })
+    assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("en")
+    if next == "invalidate" {
+        check_empty_cache(io.cache)
+        assert cache_load(dir, VARY_URL, 65536).is_none()
+        return
+    }
+    io.config.accept_language = "fr"
+    let fr = variant_job(mut io, .Default)?
+    if next == "newer" {
+        assert !io.cache_try(fr) && io.jobs[fr.to_u64()].keep.is_empty()
+        io.config.accept_language = "en"
+        let en = variant_job(mut io, .Default)?
+        assert io.cache_try(en)
+    } else { assert io.cache_try(fr) }
+    check_variant_index(io.cache, false)
+    let .Some(disk) = cache_load(dir, VARY_URL, 65536) else { assert false; return }
+    assert disk.bytes == std.bytes.of_str(if next == "replace" { "second" } else { "en" })
+    assert has_header(disk.meta.vary, "accept-language") == (next == "newer")
+}
+
+test "a newer concurrent 304 can narrow an unchanged refresh of the same disk key" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        check_peer_validation(dir.path(), "newer")?
+    }
+}
+
+test "peer 304 cannot undo a later Date, full replacement or invalidation" {
+    provide { std.sys.Host } {
+        for next in ["older", "replace", "invalidate"] {
+            let dir = std.test.TempDir.new()?
+            defer dir.close_quiet()
+            check_peer_validation(dir.path(), next)?
+        }
+    }
+}
