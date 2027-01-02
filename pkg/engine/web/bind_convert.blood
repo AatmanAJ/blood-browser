@@ -21,15 +21,21 @@ pub fn in_member(mut rt: js.Runtime, e: js.Value, dict: str, field: str) -> js.T
 }
 pub fn required(mut rt: js.Runtime, name: str, field: str) -> js.Throw needs { jsjit.RunGenerated } { rt.type_error("Failed to read the '$field' property from '$name': Required member is undefined.") }
 
+// EventTarget extensions can follow the original contiguous class ranges.
+@inline
+priv fn in_brand(c: u16, lo: u16, hi: u16) -> bool {
+    c >= lo && c <= hi || lo == web.CLS_EVENT_TARGET && c < web.IFACES.len() && web.IFACES[c].parent == lo
+}
+
 @inline
 pub fn branded(rt: js.Runtime, v: js.Value, lo: u16, hi: u16) -> bool {
     let c = web.unwrap(rt, v).cls
-    c >= lo && c <= hi
+    in_brand(c, lo, hi)
 }
 @inline
 pub fn to_ref(mut rt: js.Runtime, v: js.Value, lo: u16, hi: u16) -> web.Ref needs { jsjit.RunGenerated } fails { js.Throw } {
     let r = web.unwrap(rt, v)
-    if r.cls < lo || r.cls > hi {
+    if !in_brand(r.cls, lo, hi) {
         // Events keep only that there is a view.
         if lo == web.CLS_WINDOW && web.is_far_window(rt, v) { return web.WINDOW }
         fail web.far_missed(mut rt, v, no_match(mut rt, v, web.IFACES[lo].name))
