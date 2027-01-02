@@ -626,11 +626,17 @@ pub fn Io.cache_revalidated(mut io: Io, j: u32, headers: Vec<Header>) needs { st
 
 priv fn Io.cache_invalidate(mut io: Io, url: str) needs { std.sys.Fs } {
     for i in 0..io.jobs.len() {
-        if io.jobs[i].phase == .Body || io.jobs[i].keep.is_empty() { continue }
+        if io.jobs[i].keep.is_empty() { continue }
         let pending: view Metadata = io.jobs[i].keep[0].meta
         if search_match(pending.url, url, pending.headers) {
             if pending.url != url { io.cache.invalidate_alias(pending.url, url) }
-            io.jobs[i].validation_save = .Discard
+            if io.jobs[i].phase == .Body {
+                // A streaming response owns a pending store, not a validator.
+                // Drop only the cache copy; delivery continues to the caller.
+                io.jobs[i].keep = []
+            } else {
+                io.jobs[i].validation_save = .Discard
+            }
         }
     }
     io.cache.invalidate(url)
