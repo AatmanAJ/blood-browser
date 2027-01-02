@@ -166,7 +166,8 @@ priv fn matches_vary(meta: Metadata, h: Vec<Header>) -> bool {
 }
 
 priv fn cache_path(dir: str, url: str) -> str {
-    std.path.join(dir, "${std.enc.hex_32(std.hash.blake3(url))}.response")
+    // Unversioned files may carry pre-304 keys or field-qualified private responses.
+    std.path.join(dir, "v2-${std.enc.hex_32(std.hash.blake3(url))}.response")
 }
 
 priv fn cache_load(dir: str, url: str, limit: u64) -> Option<CacheKeep> needs { std.sys.Fs } {
@@ -372,7 +373,7 @@ pub fn Io.cache_try(mut io: Io, j: u32) -> bool needs { std.sys.Fs, std.sys.Net,
     }
     if io.jobs[ji].preflight { return false }
     if mode == .NoStore || mode == .Reload || !(io.jobs[ji].method is "GET" | "HEAD") ||
-        has_header(io.jobs[ji].req.headers, "if-none-match") || has_header(io.jobs[ji].req.headers, "if-modified-since") {
+        has_conditions(io.config.headers) || has_header(io.jobs[ji].req.headers, "if-none-match") || has_header(io.jobs[ji].req.headers, "if-modified-since") {
         if mode == .OnlyIfCached { cache_miss(mut io,j); return true }
         return false
     }
@@ -729,6 +730,13 @@ priv fn restore_entry(mut cache: Cache, move item: CacheKeep) needs { std.sys.Fs
     cache.save(move item, .Restore)
 }
 
+priv fn has_conditions(headers: Vec<Header>) -> bool {
+    for h in headers {
+        if net.lower(h.name) is "if-modified-since" | "if-none-match" | "if-unmodified-since" | "if-match" | "if-range" { return true }
+    }
+    false
+}
+
 /// Conditional requests are author-controlled validations. Do not mix
 /// their validators or response with the browser's own cached copy.
 priv fn fetch_cache_mode(r: Request) -> CacheMode {
@@ -736,9 +744,7 @@ priv fn fetch_cache_mode(r: Request) -> CacheMode {
         let cc = header_all(r.headers,"cache-control")
         if cache_has(cc,"no-store") { return .NoStore }
         if cache_has(cc,"only-if-cached") { return .OnlyIfCached }
-        for h in r.headers {
-            if net.lower(h.name) is "if-modified-since" | "if-none-match" | "if-unmodified-since" | "if-match" | "if-range" { return .NoStore }
-        }
+        if has_conditions(r.headers) { return .NoStore }
     }
     r.cache
 }
