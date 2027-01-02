@@ -424,12 +424,18 @@ priv fn ax_controls(mut p: web.Page, doc: u32) -> Map<u32, AxControl> needs { js
     out
 }
 
+// Relationship IDs escape even when the referenced item is filtered out.
+// Synthetic items have snapshot-local IDs and no DOM slot to reserve.
+priv fn ax_reference(mut h: web.Host, x: AxItem) -> i64 {
+    if x.node.is_some() { h.doc.publish(x.node) }
+    x.id
+}
+
 priv fn ax_write(m: AxMaker, i: u32, frame: str, mut h: web.Host, leaf: bool) -> str {
     let x: view AxItem = m.items[i]
-    let up = if x.up != NONE_IX { ",\"parentId\":\"${m.items[x.up].id}\"" } else { ",\"frameId\":\"$frame\"" }
+    let up = if x.up != NONE_IX { ",\"parentId\":\"${ax_reference(mut h, m.items[x.up])}\"" } else { ",\"frameId\":\"$frame\"" }
     let kids: Vec<str> = []
-    if !leaf { for k in x.kids { kids.push("\"${m.items[k].id}\"") } }
-    // Only backend IDs in the response escape this snapshot.
+    if !leaf { for k in x.kids { kids.push("\"${ax_reference(mut h, m.items[k])}\"") } }
     if x.node.is_some() { h.doc.publish(x.node) }
     let dom_id = if x.node.is_some() { ",\"backendDOMNodeId\":${node_number(h.at, x.node)}" } else { "" }
     if x.ignored != "" {
@@ -512,13 +518,14 @@ priv fn accessibility_command(mut c: Cdp, mut p: web.Page, session: u32, method:
                 // It hangs where it would be: below the nearest node there is, above those that are in it.
                 let up = web.shown_parent(p.host, at.node)
                 while up.is_some() && m.items.find_index({ x => x.node == up }) is .None { up = web.shown_parent(p.host, up) }
+                if up.is_some() { p.host.doc.publish(up) }
                 let parent = if up.is_some() { ",\"parentId\":\"${node_number(p.host.at, up)}\"" } else { "" }
                 let kids: Vec<str> = []
                 for x in m.items {
                     if x.node.is_none() || x.up == NONE_IX || m.items[x.up].node != up { continue }
                     let k = web.shown_parent(p.host, x.node)
                     while k.is_some() && k != up && k != at.node { k = web.shown_parent(p.host, k) }
-                    if k == at.node { kids.push("\"${x.id}\"") }
+                    if k == at.node { kids.push("\"${ax_reference(mut p.host, x)}\"") }
                 }
                 nodes.push("{\"nodeId\":\"$id\",\"ignored\":true,\"ignoredReasons\":[${ax_why(mut p.host, m.labels, at.node)}],\"role\":{\"type\":\"role\",\"value\":\"none\"}$parent,\"childIds\":[${std.text.join(kids, ",")}],\"backendDOMNodeId\":$id}")
             }

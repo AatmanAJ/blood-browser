@@ -36,7 +36,7 @@ test "DOM.getNodeForLocation uses document coordinates with and without page scr
     }
 }
 
-test "partial accessibility replies publish only emitted backend IDs and their relationships" {
+test "partial accessibility replies publish only emitted DOM-backed IDs and their relationships" {
     provide { jsjit.RunGenerated.Off } {
     let c = Cdp {
         id: "target", config: CdpPageConfig {}, objects: Map.new(), functions: Map.new()
@@ -48,7 +48,7 @@ test "partial accessibility replies publish only emitted backend IDs and their r
     c.frames.push(FrameRec { doc: p.top, id: "target", loader: "first", url: "about:blank" })
     let _ = p.set_content("""
         <!doctype html><body>
-        <button aria-controls="panel">Open</button>
+        <main><button aria-controls="panel">Open</button></main>
         <div id="panel" aria-hidden="true">Hidden</div>
         <p>Unrelated</p>
         """, "about:blank")
@@ -67,12 +67,23 @@ test "partial accessibility replies publish only emitted backend IDs and their r
         assert reply.contains("\"backendDOMNodeId\":${node_number(p.top, n)}")
         assert p.host.doc.at(n).published()
     }
+    let parent = p.host.doc.at(button).parent
+    let child = p.host.doc.at(button).first
+    assert reply.contains("\"parentId\":\"${node_number(p.top, parent)}\"")
+    assert reply.contains("\"childIds\":[\"${node_number(p.top, child)}\"]")
+    for n in [parent, child] { assert p.host.doc.at(n).published() }
     assert !p.host.doc.at(other).published()
-    let _ = p.evaluate("document.body.replaceChildren(); true")?
+    let _ = p.evaluate("""
+        document.querySelector('button').replaceChildren()
+        document.querySelector('button').remove()
+        document.body.replaceChildren()
+        true
+        """)?
     p.host.ensure_layout()
     p.collect_garbage(p.top)
     p.collect_garbage(p.top)
     assert !p.host.doc.occupied(other)
+    assert p.host.doc.occupied(parent) && p.host.doc.occupied(child)
     assert p.host.doc.occupied(button) && p.host.doc.occupied(panel)
     }
 }
