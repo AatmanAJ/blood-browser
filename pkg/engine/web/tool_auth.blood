@@ -234,7 +234,7 @@ priv fn create_test_key(mut rt: js.Runtime, at: u64, req: AuthRequest) -> js.Val
 priv fn auth_notice(mut tools: Tools, at: u64, r: TestRegistration, added: bool) {
     let d: view TestAuthenticator = tools.test_devices[at]
     if d.owner == web.NO_SLOT { return }
-    tools.auth_events.push(AuthEvent { window: d.window, device: d.id.clone(), id: r.id.clone(), counter: r.counter, added })
+    tools.auth_events.push(AuthEvent { window: d.window, owner: d.owner, device: d.id.clone(), credential: r.clone(), added })
 }
 
 priv fn matching_credential(d: TestAuthenticator, req: AuthRequest) -> Option<u64> {
@@ -252,8 +252,25 @@ priv fn accepts_request(d: TestAuthenticator, req: AuthRequest) -> bool {
         (req.attachment == "" || (req.attachment == "platform") == (d.transport == "internal"))
 }
 
+priv enum AuthChoice { Ready(u64), Waiting, Missing }
+
+/// Presence is a property of a device, not a reservation by the ceremony.
+/// Select again on each change using the original normalized request.
+priv fn choose_authenticator(rt: js.Runtime, req: AuthRequest, local: bool, ip: bool) -> AuthChoice {
+    let win = rt.host.window_of(rt.host.at)
+    let pending = false
+    for i in 0..rt.host.tools.test_devices.len() {
+        let d: view TestAuthenticator = rt.host.tools.test_devices[i]
+        if d.window != win { continue }
+        let cdp = d.owner != web.NO_SLOT
+        if (if cdp { ip } else { !local }) || !accepts_request(d,req) { continue }
+        if d.consent { return .Ready(i) }
+        if cdp { pending = true }
+    }
+    if pending { .Waiting } else { .Missing }
+}
+
 priv fn finish_auth(mut rt: js.Runtime, i: u64, req: AuthRequest) -> js.Value needs { jsjit.RunGenerated } fails { js.Throw } {
-    if !accepts_request(rt.host.tools.test_devices[i],req) { fail auth_error(mut rt,"NotAllowedError") }
     if req.create { return create_test_key(mut rt,i,req)? }
     let at = matching_credential(rt.host.tools.test_devices[i],req) ?? fail auth_error(mut rt,"NotAllowedError")
     let record = rt.host.tools.test_devices[i].records[at].clone()
@@ -283,15 +300,14 @@ priv fn finish_auth(mut rt: js.Runtime, i: u64, req: AuthRequest) -> js.Value ne
 /// The document owns the scheduled job. Its hidden slots keep the promise,
 /// signal and normalized inputs alive in the originating heap. Only the job
 /// root goes in WindowState, as with the other platform callbacks.
-priv fn wait_for_presence(mut rt: js.Runtime, device: str, req: AuthRequest, signal: js.Value, timeout: u32) -> js.Value needs { jsjit.RunGenerated } fails { js.Throw } {
+priv fn wait_for_presence(mut rt: js.Runtime, req: AuthRequest, signal: js.Value, timeout: u32) -> js.Value needs { jsjit.RunGenerated } fails { js.Throw } {
     if rt.host.platform.realm.auth_pending.len() >= 16 { fail auth_error(mut rt,"NotAllowedError") }
     let promise = rt.new_promise()
     let m = auth_module(mut rt)
-    let id = rt.str(device)
     let snapshot = rt.str(std.json.encode(req))
-    let job = rt.new_native_with(m,9,"",0,[promise,signal,id,js.Value.uint(rt.realm.to_u64()),snapshot,js.UNDEFINED])
+    let job = rt.new_native_with(m,9,"",0,[promise,signal,js.UNDEFINED,js.Value.uint(rt.realm.to_u64()),snapshot])
     let timer = rt.root(job)
-    rt.set_hidden(job,7,js.Value.uint(timer.ix.to_u64()))
+    rt.set_hidden(job,4,js.Value.uint(timer.ix.to_u64()))
     rt.host.schedule(.Platform,timer.ix,timeout,false)
     rt.host.platform.realm.auth_pending.push(timer)
     promise
@@ -323,7 +339,7 @@ priv fn auth_aborted(mut rt: js.Runtime, signal: js.Value) needs { jsjit.RunGene
 priv fn auth_expired(mut rt: js.Runtime, job: js.Value) needs { jsjit.RunGenerated } {
     for i in 0..rt.host.platform.realm.auth_pending.len() {
         let timer = rt.host.platform.realm.auth_pending[i]
-        if timer.ix != rt.hidden(job,7).as_num().to_u32() { continue }
+        if timer.ix != rt.hidden(job,4).as_num().to_u32() { continue }
         let promise = rt.hidden(job,2)
         let _ = try rt.host.platform.realm.auth_pending.remove(i)
         let error = auth_error(mut rt,"NotAllowedError")
@@ -332,29 +348,52 @@ priv fn auth_expired(mut rt: js.Runtime, job: js.Value) needs { jsjit.RunGenerat
     }
 }
 
-/// Called in each live world after a presence change or device teardown.
-pub fn resume_test_credentials(mut rt: js.Runtime) needs { jsjit.RunGenerated } {
+priv fn resume_test_credentials(mut rt: js.Runtime) needs { jsjit.RunGenerated } {
     let i: u64 = 0
     while i < rt.host.platform.realm.auth_pending.len() {
         let job = auth_job(rt,i)
         if rt.hidden(job,5).as_num().to_u32() != rt.realm { i += 1; continue }
-        let id = rt.to_utf8(rt.hidden(job,4))
-        let win = rt.host.window_of(rt.host.at)
-        let device = rt.host.tools.test_devices.find_index({ d => d.window == win && d.id == id })
-        if device is .Some(k) && !rt.host.tools.test_devices[k].consent { i += 1; continue }
         let promise = rt.hidden(job,2)
         let snapshot = rt.to_utf8(rt.hidden(job,6))
-        cancel_auth(mut rt,i)
-        if device is .Some(k) && (try std.json.decode<AuthRequest>(snapshot)) is .Ok(req) {
-            match try finish_auth(mut rt,k,req) {
-                .Ok(value) => rt.resolve(promise,value)
-                .Err(error) => rt.reject(promise,error.v)
+        if (try std.json.decode<AuthRequest>(snapshot)) is .Ok(req) {
+            // IP origins are WebDriver-only and never wait for presence.
+            let choice = choose_authenticator(rt,req,local_auth_origin(rt),false)
+            if choice is .Waiting { i += 1; continue }
+            if choice is .Ready(k) {
+                cancel_auth(mut rt,i)
+                match try finish_auth(mut rt,k,req) {
+                    .Ok(value) => rt.resolve(promise,value)
+                    .Err(error) => rt.reject(promise,error.v)
+                }
+                continue
             }
-        } else {
-            let error = auth_error(mut rt,"NotAllowedError")
-            rt.reject(promise,error.v)
         }
+        cancel_auth(mut rt,i)
+        let error = auth_error(mut rt,"NotAllowedError")
+        rt.reject(promise,error.v)
     }
+}
+
+/// A restored heap may contain isolated worlds no longer listed by the
+/// inspector. Update all its binding caches before running promise jobs.
+pub fn Page.refresh_webauthn(mut p: Page) needs { jsjit.RunGenerated } {
+    if frame_view(p.host,p.top).scripts.realm == NO_SLOT { return }
+    let h = p.open_heap(p.top) ?? return
+    refresh_auth_worlds(mut p.runtimes[h.ix])
+    p.close_heap(h)
+}
+
+priv fn refresh_auth_worlds(mut rt: js.Runtime) needs { jsjit.RunGenerated } {
+    let back = rt.realm
+    let count = rt.host.bindings.worlds.len()
+    if count == 0 { count = 1 }
+    for i in 0..count {
+        rt.realm = if i == 0 { 0 } else { rt.host.bindings.worlds[i].realm }
+        expose_test_credentials(mut rt)
+        resume_test_credentials(mut rt)
+    }
+    rt.realm = back
+    sync_world(mut rt)
 }
 
 priv fn local_auth_origin(rt: js.Runtime) -> bool {
@@ -406,16 +445,11 @@ priv fn test_credentials(mut rt: js.Runtime, create: bool, opts: js.Value, optio
         let handle = web.bind.to_slot(mut rt,signal,CLS_ABORT_SIGNAL,CLS_ABORT_SIGNAL_END)?
         AbortSignal_throw_if_aborted(rt,handle)?
     }
-    let pending = ""
-    for i in 0..rt.host.tools.test_devices.len() {
-        if rt.host.tools.test_devices[i].window != win { continue }
-        let cdp = rt.host.tools.test_devices[i].owner != web.NO_SLOT
-        if (if cdp { ip } else { !local }) || !accepts_request(rt.host.tools.test_devices[i],req) { continue }
-        if rt.host.tools.test_devices[i].consent { return finish_auth(mut rt,i,req)? }
-        if cdp && pending == "" { pending = rt.host.tools.test_devices[i].id.clone() }
+    match choose_authenticator(rt,req,local,ip) {
+        .Ready(k) => finish_auth(mut rt,k,req)?
+        .Waiting => wait_for_presence(mut rt,req,signal,timeout)?
+        .Missing => fail auth_error(mut rt,"NotAllowedError")
     }
-    if pending != "" { return wait_for_presence(mut rt,pending,req,signal,timeout)? }
-    fail auth_error(mut rt,"NotAllowedError")
 }
 
 priv const AUTH_CREDENTIAL: u8 = 63

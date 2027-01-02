@@ -1,29 +1,14 @@
 namespace app
 
-/// The Window and its isolated worlds have separate binding caches.
-priv fn refresh_webauthn(c: Cdp, mut p: web.Page) needs { jsjit.RunGenerated } {
-    if p.open_heap(p.top) is .Some(h) {
-        web.expose_test_credentials(mut p.runtimes[h.ix])
-        web.resume_test_credentials(mut p.runtimes[h.ix])
-        p.close_heap(h)
-    }
-    for w in c.worlds {
-        if !w.live || w.frame != 0 || w.main { continue }
-        let h = open_context(c,mut p,w.id) ?? continue
-        web.expose_test_credentials(mut p.runtimes[h.ix])
-        web.resume_test_credentials(mut p.runtimes[h.ix])
-        p.close_heap(h)
-    }
-}
-
 /// An authenticator belongs to its creating session. Never transfer its
 /// credentials to another client, even one attached to the same window.
 priv fn disable_webauthn(mut c: Cdp, mut p: web.Page, session: u32) needs { jsjit.RunGenerated } {
     let at = c.sess.find_index({ s => s.ix == session && s.webauthn }) ?? return
     c.sess[at].webauthn = false
     p.host.tools.test_devices.retain { a => a.window != c.window || a.owner != session }
+    p.host.tools.auth_events.retain { e => e.window != c.window || e.owner != session }
     if !c.sess.any({ s => s.webauthn }) { release_webauthn(mut p.host.tools,c.window) }
-    refresh_webauthn(c,mut p)
+    p.refresh_webauthn()
 }
 
 priv fn release_webauthn(mut tools: web.Tools, window: u32) {
@@ -65,8 +50,8 @@ priv fn auth_binary(s: str) -> str {
     text
 }
 
-priv fn webauthn_json(r: web.TestRegistration, counter: Option<u32>) -> str {
-    let count = if counter is .Some(n) { "$n" } else { "-1" }
+priv fn webauthn_json(r: web.TestRegistration) -> str {
+    let count = if r.counter is .Some(n) { "$n" } else { "-1" }
     let extra = ""
     if r.user != "" { extra.push(",\"userHandle\":${q(auth_binary(r.user))}") }
     if r.blob != "" { extra.push(",\"largeBlob\":${q(auth_binary(r.blob))}") }
@@ -75,21 +60,17 @@ priv fn webauthn_json(r: web.TestRegistration, counter: Option<u32>) -> str {
     "{\"credentialId\":${q(auth_binary(r.id))},\"isResidentCredential\":${r.resident},\"rpId\":${q(r.rp)},\"privateKey\":${q(std.enc.base64_str(r.key,.Standard))},\"signCount\":$count,\"backupEligibility\":${r.eligible},\"backupState\":${r.backup}$extra}"
 }
 
-priv fn webauthn_event(mut c: Cdp, device: web.TestAuthenticator, r: web.TestRegistration, counter: Option<u32>, added: bool) {
+priv fn webauthn_event(mut c: Cdp, owner: u32, device: str, r: web.TestRegistration, added: bool) {
     let method = if added { "WebAuthn.credentialAdded" } else { "WebAuthn.credentialAsserted" }
-    let owner = device.owner
     if !c.sess.any({ s => s.ix == owner && s.webauthn }) { return }
-    c.emit_to(owner,method,"{\"authenticatorId\":${q(device.id)},\"credential\":${webauthn_json(r,counter)}}")
+    c.emit_to(owner,method,"{\"authenticatorId\":${q(device)},\"credential\":${webauthn_json(r)}}")
 }
 
 priv fn webauthn_events(mut c: Cdp, mut tools: web.Tools) {
     if tools.auth_events.is_empty() { return }
     for e in tools.auth_events {
         if e.window != c.window { continue }
-        let i = tools.test_devices.find_index({ d => d.window == c.window && d.id == e.device }) ?? continue
-        let d: view web.TestAuthenticator = tools.test_devices[i]
-        let j = d.records.find_index({ r => r.id == e.id }) ?? continue
-        webauthn_event(mut c,d,d.records[j],e.counter,e.added)
+        webauthn_event(mut c,e.owner,e.device,e.credential,e.added)
     }
     tools.auth_events.retain { e => e.window != c.window }
 }
@@ -125,19 +106,19 @@ priv fn webauthn_device(mut c: Cdp, mut d: web.TestAuthenticator, method: str, v
             if d.protocol == "ctap1/u2f" && r.algorithm != "P-256" { fail invalid_arg("U2F requires ES256") }
             if credential.get_view("userName").is_some() { r.name = wd_string(credential,"userName")? }
             if credential.get_view("userDisplayName").is_some() { r.display_name = wd_string(credential,"userDisplayName")? }
-            webauthn_event(mut c,d,r,r.counter,true)
+            webauthn_event(mut c,d.owner,d.id,r,true)
             d.records.push(move r)
         }
         "WebAuthn.getCredentials" => {
             let items: Vec<str> = []
-            for r in d.records { items.push(webauthn_json(r,r.counter)) }
+            for r in d.records { items.push(webauthn_json(r)) }
             return "{\"credentials\":[${std.text.join(items,",")}]}"
         }
         "WebAuthn.clearCredentials" => d.records = []
         _ => {
             let id = credential_id(wd_string(v,"credentialId")?,true)?
             let i = d.records.find_index({ r => r.id == id }) ?? fail invalid_arg("No such credential")
-            if method == "WebAuthn.getCredential" { return "{\"credential\":${webauthn_json(d.records[i],d.records[i].counter)}}" }
+            if method == "WebAuthn.getCredential" { return "{\"credential\":${webauthn_json(d.records[i])}}" }
             if method == "WebAuthn.removeCredential" { let _ = try d.records.remove(i) }
             else {
                 check_credential_extensions(v)?
@@ -158,7 +139,7 @@ priv fn webauthn_command(mut c: Cdp, mut p: web.Page, session: u32, method: str,
             c.sess[at].webauthn = true
             if !p.host.tools.auth_windows.contains(c.window) {
                 p.host.tools.auth_windows.push(c.window)
-                refresh_webauthn(c,mut p)
+                p.refresh_webauthn()
             }
             return "{}"
         }
@@ -177,16 +158,17 @@ priv fn webauthn_command(mut c: Cdp, mut p: web.Page, session: u32, method: str,
             fail cdp_params("An internal authenticator already exists")
         }
         p.host.tools.test_devices.push(move device)
+        p.refresh_webauthn()
         return "{\"authenticatorId\":${q(id)}}"
     }
     let id = j_str(v,"authenticatorId")
     let i = p.host.tools.test_devices.find_index({ a => a.window == c.window && a.owner == session && a.id == id }) ?? fail cdp_params("Unknown authenticator")
     if method == "WebAuthn.removeVirtualAuthenticator" {
         let _ = try p.host.tools.test_devices.remove(i)
-        refresh_webauthn(c,mut p)
+        p.refresh_webauthn()
         return "{}"
     }
     let result = webauthn_device(mut c,mut p.host.tools.test_devices[i],method,v) catch { DriverError { message, .. } => fail cdp_params(message) }
-    if method == "WebAuthn.setAutomaticPresenceSimulation" { refresh_webauthn(c,mut p) }
+    if method is "WebAuthn.setAutomaticPresenceSimulation" | "WebAuthn.addCredential" { p.refresh_webauthn() }
     result
 }

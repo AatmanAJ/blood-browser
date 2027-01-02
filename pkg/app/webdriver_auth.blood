@@ -89,7 +89,7 @@ priv fn device_command(mut c: Cdp, mut p: web.Page, op: str, v: std.json.Value) 
         if p.host.tools.test_devices.len() >= 16 { fail wd_error("unknown error","Virtual device limit") }
         let id = c.fresh_id()
         p.host.tools.test_devices.push(web.TestAuthenticator { id: id.clone(), window: c.window, protocol, transport, resident, verification, consent, verified })
-        refresh_webauthn(c,mut p)
+        p.refresh_webauthn()
         return q(id)
     }
     let parts = op.split("/")
@@ -97,7 +97,7 @@ priv fn device_command(mut c: Cdp, mut p: web.Page, op: str, v: std.json.Value) 
     let at = p.host.tools.test_devices.find_index({ a => a.window == c.window && a.owner == web.NO_SLOT && a.id == parts[2] }) ?? fail invalid_arg("Unknown authenticator")
     if parts.len() == 3 && parts[0] == "DELETE webauthn" {
         let _ = try p.host.tools.test_devices.remove(at)
-        refresh_webauthn(c,mut p)
+        p.refresh_webauthn()
         return "null"
     }
     if parts.len() == 4 {

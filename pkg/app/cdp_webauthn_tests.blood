@@ -13,7 +13,7 @@ test "WebAuthn options, wire format and counter sentinel" {
     let params = std.json.Value.parse("{\"signCount\":-1,\"backupEligibility\":true}")?
     assert (try registration_properties(mut r,params)).is_err()
     registration_properties(mut r,params,true)?
-    let wire = std.json.Value.parse(webauthn_json(r,r.counter))?
+    let wire = std.json.Value.parse(webauthn_json(r))?
     assert j_str(wire,"credentialId") == "+/8=" && j_str(wire,"userHandle") == "/w=="
     assert j_num(wire,"signCount",0.0) == -1.0 && j_bool(wire,"backupEligibility",false)
     assert credential_id(j_str(wire,"credentialId"))? == r.id

@@ -1068,8 +1068,8 @@ pub struct TestRegistration {
     pub name: str = "", pub display_name: str = ""
 }
 
-/// Capture each counter at the operation, even when several promises settle
-/// in one turn. Keep the private key in the registration only.
+/// A later registration in the same turn may replace the resident record
+/// before the owning session receives this event.
 pub struct AuthEvent {
-    pub window: u32, pub device: str, pub id: str, pub counter: Option<u32>, pub added: bool
+    pub window: u32, pub owner: u32, pub device: str, pub credential: TestRegistration, pub added: bool
 }

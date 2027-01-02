@@ -1,6 +1,7 @@
 // node tests/cdp/webauthn.mjs out/blood-browser
 import assert from 'node:assert/strict';
 import { createHash, createPublicKey, verify } from 'node:crypto';
+import { createServer } from 'node:http';
 import { withPage } from '../platform/browser.mjs';
 
 const sha256 = data => createHash('sha256').update(data).digest();
@@ -16,15 +17,17 @@ function sameCredential(actual, expected) {
   assert.deepEqual(fields, wanted);
 }
 
+const evaluator = page => async (expression, contextId) => {
+  const { result, exceptionDetails } = await page('Runtime.evaluate', {
+    expression, contextId, returnByValue: true, awaitPromise: true,
+  });
+  assert.equal(exceptionDetails, undefined, exceptionDetails?.exception?.description);
+  return result.value;
+};
+
 await withPage('data:text/html,initial', async ({ page, send, sessionId, event, until, log }) => {
+  const evaluate = evaluator(page);
   const auth = (method, params) => page('WebAuthn.' + method, params);
-  const evaluate = async (expression, contextId) => {
-    const { result, exceptionDetails } = await page('Runtime.evaluate', {
-      expression, contextId, returnByValue: true, awaitPromise: true,
-    });
-    assert.equal(exceptionDetails, undefined, exceptionDetails?.exception?.description);
-    return result.value;
-  };
   const { targetInfo: { targetId } } = await page('Target.getTargetInfo');
   const { sessionId: other } = await send('Target.attachToTarget', { targetId, flatten: true });
   const options = {
@@ -118,6 +121,27 @@ await withPage('data:text/html,initial', async ({ page, send, sessionId, event, 
   await assert.rejects(send('WebAuthn.getCredentials', device, other), invalid);
   assert.equal(await evaluate("login('co.uk').catch(e=>e.name)"), 'SecurityError');
   assert.equal(await evaluate("login('other.co.uk').catch(e=>e.name)"), 'SecurityError');
+
+  // Both ceremonies complete in one evaluation, before CDP drains the queue.
+  const notices = start => log.slice(start).filter(e => e.method?.startsWith('WebAuthn.'));
+  const asBinary = id => Buffer.from(id, 'base64url').toString('base64');
+  const additions = log.length;
+  const [[firstId], [secondId]] = await evaluate('Promise.all([register(-7), register(-7)])');
+  const [current] = await credentials();
+  assert.notEqual(firstId, secondId);
+  assert.deepEqual(notices(additions).map(e => [e.sessionId, e.method, e.params.credential.credentialId]), [
+    [sessionId, 'WebAuthn.credentialAdded', asBinary(firstId)],
+    [sessionId, 'WebAuthn.credentialAdded', asBinary(secondId)],
+  ]);
+  sameCredential(notices(additions)[1].params.credential, current);
+  const assertion = log.length;
+  await evaluate('Promise.all([login(), register(-7)])');
+  const [latest] = await credentials();
+  const pair = notices(assertion);
+  assert.deepEqual(pair.map(e => e.method), ['WebAuthn.credentialAsserted', 'WebAuthn.credentialAdded']);
+  sameCredential(pair[0].params.credential, { ...current, signCount: current.signCount + 1 });
+  sameCredential(pair[1].params.credential, latest);
+  await command('clearCredentials');
 
   for (const alg of [-7, -257]) {
     const [id, instance, response, algorithm, transports, extensions, spki, data, attestation, client] =
@@ -247,6 +271,31 @@ await withPage('data:text/html,initial', async ({ page, send, sessionId, event, 
   await command('removeVirtualAuthenticator');
   assert.equal(await evaluate('statusText'), 'NotAllowedError');
   await assert.rejects(credentials(), invalid);
+  const usb = { ...options, transport: 'usb', automaticPresenceSimulation: false };
+  const first = await auth('addVirtualAuthenticator', { options: usb });
+  const secondUsb = await auth('addVirtualAuthenticator', { options: usb });
+  await evaluate('pending(register(-7))');
+  assert.equal(await evaluate('statusText'), 'pending');
+  await auth('setAutomaticPresenceSimulation', { ...secondUsb, enabled: true });
+  assert.equal(await evaluate('statusText'), 'done');
+  assert.equal(events('credentialAdded').at(-1).params.authenticatorId, secondUsb.authenticatorId);
+  const [saved] = (await auth('getCredentials', secondUsb)).credentials;
+  await auth('addCredential', { ...first, credential: saved });
+  await auth('setAutomaticPresenceSimulation', { ...secondUsb, enabled: false });
+  await evaluate('pending(login())');
+  await auth('removeVirtualAuthenticator', first);
+  assert.equal(await evaluate('statusText'), 'pending');
+  await auth('setAutomaticPresenceSimulation', { ...secondUsb, enabled: true });
+  assert.equal(await evaluate('statusText'), 'done');
+  assert.equal(events('credentialAsserted').at(-1).params.authenticatorId, secondUsb.authenticatorId);
+  await auth('setAutomaticPresenceSimulation', { ...secondUsb, enabled: false });
+  await evaluate('pending(register(-7))');
+  const added = await auth('addVirtualAuthenticator', { options: { ...usb, automaticPresenceSimulation: true } });
+  assert.equal(await evaluate('statusText'), 'done');
+  assert.equal(events('credentialAdded').at(-1).params.authenticatorId, added.authenticatorId);
+  await auth('removeVirtualAuthenticator', added);
+  await auth('removeVirtualAuthenticator', secondUsb);
+
   const owned = await send('WebAuthn.addVirtualAuthenticator', { options }, other);
   await evaluate('register(-7)');
   assert.equal(events('credentialAdded').at(-1).sessionId, other);
@@ -268,4 +317,70 @@ await withPage('data:text/html,initial', async ({ page, send, sessionId, event, 
   await assert.rejects(auth('getCredentials', last), invalid);
   await auth('disable');
 });
+
+// The cache keeps the original heaps while WebAuthn settings follow the tab.
+const server = createServer((req, res) => {
+  res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'public, max-age=60' });
+  res.end('<!doctype html><title>Cache</title>');
+});
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+const local = 'http://localhost:' + server.address().port;
+try {
+  await withPage(local, async ({ page, until, log }) => {
+    const evaluate = evaluator(page);
+    const { frameTree } = await page('Page.getFrameTree');
+    const sandbox = async () => (await page('Page.createIsolatedWorld', {
+      frameId: frameTree.frame.id, worldName: 'cached',
+    })).executionContextId;
+    const watch = `
+      var state = 'idle', seen;
+      addEventListener('pageshow', e => {
+        if (e.persisted) seen = [typeof PublicKeyCredential, state];
+      });
+      var start = () => {
+        state = 'pending';
+        navigator.credentials.create({publicKey:{
+          rp:{name:'Local'}, user:{name:'alice', displayName:'Alice', id:new Uint8Array([1])},
+          challenge:new Uint8Array([2]), pubKeyCredParams:[{type:'public-key',alg:-7}]
+        }}).then(() => state = 'done', e => state = e.name);
+        return state;
+      };
+      typeof PublicKeyCredential
+    `;
+    assert.equal(await evaluate(watch), 'undefined');
+    assert.equal(await evaluate(watch, await sandbox()), 'undefined');
+    const start = log.length;
+    await page('Page.navigate', { url: local + '/settings' });
+    await until((e, i) => i >= start && e.method === 'Page.loadEventFired', 'settings page');
+    const { currentIndex, entries } = await page('Page.getNavigationHistory');
+    const restore = async index => {
+      const cursor = log.length;
+      await page('Page.navigateToHistoryEntry', { entryId: entries[index].id });
+      await until((e, i) => i >= cursor && e.method === 'Page.frameNavigated' &&
+        e.params.type === 'BackForwardCacheRestore', 'cached page');
+    };
+    await page('WebAuthn.enable');
+    const device = await page('WebAuthn.addVirtualAuthenticator', {
+      options: { protocol: 'ctap2', transport: 'usb', automaticPresenceSimulation: false },
+    });
+    await restore(currentIndex - 1);
+    assert.deepEqual(await evaluate('seen'), ['function', 'idle']);
+    assert.deepEqual(await evaluate('seen', await sandbox()), ['function', 'idle']);
+    assert.equal(await evaluate('start()', await sandbox()), 'pending');
+    await restore(currentIndex);
+    await page('WebAuthn.setAutomaticPresenceSimulation', { ...device, enabled: true });
+    await restore(currentIndex - 1);
+    assert.deepEqual(await evaluate('seen', await sandbox()), ['function', 'done']);
+    await page('WebAuthn.setAutomaticPresenceSimulation', { ...device, enabled: false });
+    assert.equal(await evaluate('start()'), 'pending');
+    await restore(currentIndex);
+    await page('WebAuthn.disable');
+    await restore(currentIndex - 1);
+    assert.deepEqual(await evaluate('seen'), ['undefined', 'NotAllowedError']);
+    assert.deepEqual(await evaluate('seen', await sandbox()), ['undefined', 'done']);
+  }, ['--enable-back-forward-cache']);
+} finally {
+  server.closeAllConnections();
+  server.close();
+}
 console.log('WebAuthn CDP registration, assertion, import, overrides and session events passed (ES256 and RS256)');
