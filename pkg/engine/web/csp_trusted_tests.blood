@@ -26,3 +26,39 @@ test "trusted-types says which policies there may be" {
     assert goes(mut p, "bad(()=>trustedTypes.createPolicy('one',{}).name); bad(()=>trustedTypes.createPolicy('one',{}).name); bad(()=>trustedTypes.createPolicy('three',{}).name); d.innerHTML='free'; put(d.innerHTML)", "one|one|TypeError: Failed to execute 'createPolicy' on 'TrustedTypePolicyFactory': Policy \"three\" disallowed.|free|trusted-types,trusted-types-policy,three,enforce")?
     }
 }
+
+test "script textContent preserves accepted UTF-16 units under Trusted Types" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = types_page("require-trusted-types-for 'script'")?
+    defer p.close()
+    assert p.evaluate("""
+        const s=document.createElement('script'), [hi,lo]='😀'.split('');
+        let blocked=false;
+        try { s.textContent=hi } catch(e) { blocked=e.name==='TypeError' }
+        const policy=trustedTypes.createPolicy('allow',{createScript:s=>s});
+        s.textContent=policy.createScript(hi);
+        const exact=s.textContent===hi;
+        trustedTypes.createPolicy('default',{createScript:s=>s+'!'});
+        s.textContent=lo;
+        blocked && exact && s.textContent===lo+'!'
+    """)? == "true"
+    }
+}
+
+test "srcdoc enforces TrustedHTML and preserves units accepted by explicit and default policies" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = types_page("require-trusted-types-for 'script'")?
+    defer p.close()
+    assert p.evaluate("""
+        const frame=document.createElement('iframe'), [hi,lo]='😀'.split('');
+        let blocked=false;
+        try { frame.srcdoc=hi } catch(e) { blocked=e.name==='TypeError' }
+        const policy=trustedTypes.createPolicy('allow',{createHTML:s=>s});
+        frame.srcdoc=policy.createHTML(hi);
+        const exact=frame.srcdoc===hi && frame.getAttribute('srcdoc')===hi;
+        trustedTypes.createPolicy('default',{createHTML:s=>s+'!'});
+        frame.srcdoc=lo;
+        blocked && exact && frame.srcdoc===lo+'!' && frame.getAttribute('srcdoc')===lo+'!'
+    """)? == "true"
+    }
+}

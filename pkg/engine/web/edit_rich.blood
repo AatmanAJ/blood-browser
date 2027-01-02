@@ -85,7 +85,7 @@ priv fn delete_between(mut rt: js.Runtime, top: base.NodeId, a: Bound, b: Bound)
     if text_node(rt.host.doc, at.node) && at.at == html_units(rt.host.doc.at(at.node).text) {
         let next = rt.host.doc.nodes[at.node.ix].next
         if text_node(rt.host.doc, next) {
-            let more = rt.host.doc.at(next).text.clone()
+            let more = rt.host.doc.data(next)
             remove_node(mut rt, next)
             CharacterData_append_data(mut rt, at.node, more)?
         }
@@ -175,13 +175,14 @@ priv fn show_spaces(mut rt: js.Runtime, n: base.NodeId, from: u32, to: u32) need
         while a < len && units_slice(old, a, a + 1) == units_slice(out, a, a + 1) { a += 1 }
         let z = len
         while z > a && units_slice(old, z - 1, z) == units_slice(out, z - 1, z) { z -= 1 }
-        replace_data(mut rt, n, a, z - a, units_slice(out, a, z))?
+        let original = data_slice(rt.host.doc, n, a, z)
+        replace_dom_data(mut rt, n, a, z - a, clean_dom_value(original, units_slice(out, a, z)))?
     }
 }
 
 /// Put `text`, which has no line breaks, at `b`. Returns the place after it.
-priv fn put_text(mut rt: js.Runtime, top: base.NodeId, b: Bound, text: str) -> Bound needs { jsjit.RunGenerated } fails { js.Throw } {
-    if text.is_empty() { return b }
+priv fn put_text(mut rt: js.Runtime, top: base.NodeId, b: Bound, text: dom.DomString) -> Bound needs { jsjit.RunGenerated } fails { js.Throw } {
+    if text.text.is_empty() { return b }
     let n = b.node
     let at = b.at
     // Into the text beside or inside the place, if there is some.
@@ -208,8 +209,8 @@ priv fn put_text(mut rt: js.Runtime, top: base.NodeId, b: Bound, text: str) -> B
     }
     if !text_node(rt.host.doc, n) { return b }
     let keep = space_kept(mut rt, n)
-    replace_data(mut rt, n, at, 0, text)?
-    let end = at + html_units(text)
+    replace_dom_data(mut rt, n, at, 0, text)?
+    let end = at + html_units(text.text)
     if !keep { show_spaces(mut rt, n, at, end)? }
     Bound { node: n, at: end }
 }
@@ -392,8 +393,29 @@ priv fn edit_target_ranges(mut rt: js.Runtime, n: base.NodeId, kind: str) -> Vec
     [r]
 }
 
+/// Split on CR, LF or CRLF without converting isolated units to scalars.
+priv fn edit_lines(value: dom.DomString) -> Vec<dom.DomString> {
+    let lines: Vec<dom.DomString> = []
+    if value.raw.is_empty() {
+        for line in html_lf(value.text).split("\n") { lines.push(dom.DomString { text: base.own(line) }) }
+        return lines
+    }
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < value.raw.len() {
+        let c = value.raw[i]
+        i += 1
+        if c != '\r' && c != '\n' { continue }
+        lines.push(dom.DomString.from_units(value.raw[start..i-1]))
+        if c == '\r' && i < value.raw.len() && value.raw[i] == '\n' { i += 1 }
+        start = i
+    }
+    lines.push(dom.DomString.from_units(value.raw[start..]))
+    move lines
+}
+
 /// One edit of the editable element `top`. False when it changes nothing.
-priv fn rich_edit(mut rt: js.Runtime, top: base.NodeId, kind: str, data: str) -> bool needs { jsjit.RunGenerated } fails { js.Throw } {
+priv fn rich_edit(mut rt: js.Runtime, top: base.NodeId, kind: str, data: dom.DomString) -> bool needs { jsjit.RunGenerated } fails { js.Throw } {
     let (a, b) = edit_bounds(mut rt, top, kind)
     let deletes = kind.starts_with("delete")
     if a == b && deletes { return false }
@@ -425,7 +447,7 @@ priv fn rich_edit(mut rt: js.Runtime, top: base.NodeId, kind: str, data: str) ->
         "insertLineBreak" => at = put_break(mut rt, top, at)?
         "insertHTML" => {
             let r = new_range(mut rt, at, at)
-            let part = Range_create_contextual_fragment(mut rt, r, data)?
+            let part = Range_create_contextual_fragment(mut rt, r, data.text)?
             let last = rt.host.doc.nodes[part.ix].last
             if last.is_some() {
                 Range_insert_node(mut rt, r, part)?
@@ -433,11 +455,12 @@ priv fn rich_edit(mut rt: js.Runtime, top: base.NodeId, kind: str, data: str) ->
                     else { Bound { node: rt.host.doc.nodes[last.ix].parent, at: rt.host.doc.index_of(last) + 1 } }
             }
         }
+        "insertText" => at = put_text(mut rt, top, at, data)?
         _ => if !deletes {
             let first = true
-            for line in data.replace("\r\n", "\n").replace("\r", "\n").split("\n") {
+            for line in edit_lines(data) {
                 if !first {
-                    at = if space_kept(mut rt, at.node) { put_text(mut rt, top, at, "\n")? } else if plain { put_break(mut rt, top, at)? } else { put_paragraph(mut rt, top, at)? }
+                    at = if space_kept(mut rt, at.node) { put_text(mut rt, top, at, dom.DomString { text: "\n" })? } else if plain { put_break(mut rt, top, at)? } else { put_paragraph(mut rt, top, at)? }
                 }
                 first = false
                 at = put_text(mut rt, top, at, line)?

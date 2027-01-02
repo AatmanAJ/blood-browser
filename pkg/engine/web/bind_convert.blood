@@ -126,6 +126,24 @@ pub fn to_text(mut rt: js.Runtime, v: js.Value) -> str needs { jsjit.RunGenerate
     if s.len() > 1_048_576 { rt.room(s.len() * 3)? }
     s
 }
+/// Preserve isolated code units only for bindings that explicitly take DOMString.
+pub fn to_dom_string(mut rt: js.Runtime, v: js.Value, null_empty: bool = false) -> dom.DomString needs { jsjit.RunGenerated } fails { js.Throw } {
+    if null_empty && v == js.NULL { return dom.DomString {} }
+    let s = rt.to_string(v)?
+    let text = rt.to_utf8(s)
+    if text.len() > 1_048_576 { rt.room(text.len() * 3)? }
+    let c = rt.chars(s)
+    if c.wide && text.contains("�") && dom.has_lone(rt.units(c)) {
+        rt.room(c.len.to_u64() * 2)?
+        return dom.DomString { text: move text, raw: rt.units(c).to_vec() }
+    }
+    dom.DomString { text: move text }
+}
+
+pub fn dom_string(mut rt: js.Runtime, s: dom.DomString) -> js.Value {
+    if s.raw.is_empty() { rt.str(s.text) } else { rt.str_utf16(s.raw) }
+}
+
 pub fn to_text_or_empty(mut rt: js.Runtime, v: js.Value) -> str needs { jsjit.RunGenerated } fails { js.Throw } {
     if v == js.NULL { return "" }
     to_text(mut rt, v)?

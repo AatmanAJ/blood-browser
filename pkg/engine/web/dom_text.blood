@@ -356,7 +356,7 @@ priv fn join_next(mut rt: js.Runtime, n: base.NodeId) needs { jsjit.RunGenerated
     if n.is_none() || !(rt.host.doc.nodes[n.ix].kind is .Text) { return }
     let x = rt.host.doc.nodes[n.ix].next
     if x.is_none() || !(rt.host.doc.nodes[x.ix].kind is .Text) { return }
-    let more = rt.host.doc.nodes[x.ix].text.clone()
+    let more = rt.host.doc.data(x)
     CharacterData_append_data(mut rt, n, more)?
     remove_node(mut rt, x)
 }

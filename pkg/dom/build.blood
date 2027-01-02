@@ -25,7 +25,8 @@ pub fn Document.create_element_with(mut d: Document, name: base.Atom, ns: Ns, pr
         if attrs[i].ns is .None {
             let k = attrs[i].name
             if k == base.atom.CLASS {
-                classes = cached_tokens(mut d, attrs[i].value)
+                let target = d.nodes.len().to_u32()
+                classes = cached_tokens(mut d, attrs[i].value, target)
             } else if k == base.atom.ID || k == base.atom.NAME {
                 has_id_or_name = true
             }
@@ -75,6 +76,10 @@ pub fn Document.append_text(mut d: Document, n: base.NodeId, text: str) {
         let old = if d.nodes[n.ix].text.len() > KEPT_TEXT { "" } else { base.own(d.nodes[n.ix].text) }
         d.changes.push(.Text { target: n, old: move old })
         changed_at(mut d, n, PLACE_TEXT)
+    }
+    if d.has_raw(n) {
+        let slot = d.at(n).raw
+        d.raw_text[slot - 1].push_bytes(text)
     }
     d.nodes[n.ix].text.push(text)
     d.version += 1

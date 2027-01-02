@@ -1,0 +1,177 @@
+namespace dom
+
+/// The scalar projection is always valid UTF-8, including for layout, HTML and wire formats.
+/// Only strings containing unpaired surrogates also keep the exact UTF-16 code units.
+@derive(Eq)
+pub struct DomString {
+    pub text: str = ""
+    pub raw: Vec<u16> = []
+}
+
+pub fn has_lone(u: [u16]) -> bool {
+    let i: u64 = 0
+    while i < u.len() {
+        let c = u[i]
+        i += 1
+        if std.utf16.is_high_surrogate(c) {
+            if i == u.len() || !std.utf16.is_low_surrogate(u[i]) { return true }
+            i += 1
+        } else if std.utf16.is_low_surrogate(c) { return true }
+    }
+    false
+}
+
+pub fn DomString.from_units(u: [u16]) -> DomString {
+    let text = std.utf16.utf16_to_utf8_lossy(u)
+    if has_lone(u) { return DomString { text: move text, raw: u.to_vec() } }
+    DomString { text: move text }
+}
+
+pub fn DomString.units(s: DomString) -> Vec<u16> {
+    if s.raw.is_empty() { std.utf16.utf8_to_utf16(s.text) } else { s.raw.clone() }
+}
+
+/// Joining a high and a low surrogate must also repair the scalar projection.
+pub fn DomString.splice(s: DomString, start: u32, end: u32, data: DomString) -> DomString {
+    let u = s.units()
+    let out = u[..start.to_u64()].to_vec()
+    if data.raw.is_empty() { std.utf16.utf8_to_utf16_into(data.text, mut out) }
+    else { for c in data.raw { out.push(c) } }
+    for c in u[end.to_u64()..] { out.push(c) }
+    DomString.from_units(out)
+}
+
+/// A scalar overwrite empties the slot but keeps its index for reuse.
+/// Account for the bytes still stored when copying a node or attribute.
+priv fn raw_slot_len(d: Document, slot: u32) -> u64 {
+    if slot == 0 { 0 } else { d.raw_text[slot - 1].len() }
+}
+
+pub fn Document.raw_len(d: Document, n: base.NodeId) -> u64 { raw_slot_len(d, d.at(n).raw) }
+pub fn Document.attr_raw_len(d: Document, a: Attr) -> u64 { raw_slot_len(d, a.raw) }
+pub fn Document.has_raw(d: Document, n: base.NodeId) -> bool { d.raw_len(n) != 0 }
+
+/// Non-scalar CharacterData and control values share the same sparse backing.
+pub fn Document.raw_units(d: Document, n: base.NodeId) -> Vec<u16> {
+    if !d.has_raw(n) { return [] }
+    std.utf16.wtf8_to_utf16(d.raw_text[d.at(n).raw - 1]) ?? []
+}
+
+pub fn Document.data(d: Document, n: base.NodeId) -> DomString {
+    DomString { text: d.at(n).text.clone(), raw: d.raw_units(n) }
+}
+
+pub fn Document.keep_raw(mut d: Document, n: base.NodeId, data: DomString) {
+    let slot = store_units(mut d, d.at(n).raw, data.raw)
+    d.nodes[n.ix].raw = slot
+}
+
+/// Concatenate in one pass. Switch to code units only at the first non-scalar node.
+pub fn Document.push_data(d: Document, mut out: DomString, n: base.NodeId) {
+    if d.has_raw(n) {
+        if out.raw.is_empty() { out.raw = std.utf16.utf8_to_utf16(out.text) }
+        // Decode each node independently. Adjacent surrogate halves across nodes
+        // are valid UTF-16, but not a canonical pair of three-byte WTF-8 sequences.
+        let raw = d.raw_units(n)
+        for c in raw { out.raw.push(c) }
+    } else if !out.raw.is_empty() {
+        std.utf16.utf8_to_utf16_into(d.at(n).text, mut out.raw)
+    } else { out.text.push(d.at(n).text) }
+}
+
+pub fn DomString.finish(move s: DomString) -> DomString {
+    if s.raw.is_empty() { return s }
+    DomString.from_units(s.raw)
+}
+
+pub fn Document.dom_content(d: Document, top: base.NodeId, deep: bool) -> DomString {
+    if deep && d.raw_text.is_empty() { return DomString { text: d.text_content(top) } }
+    let out = DomString {}
+    let at = d.at(top).first
+    while at.is_some() {
+        if d.at(at).kind is .Text | .CData { d.push_data(mut out, at) }
+        at = if deep { d.next_in(at, top) } else { d.at(at).next }
+    }
+    out.finish()
+}
+
+pub fn Document.data_bytes(d: Document, n: base.NodeId) -> Vec<u8> {
+    if d.has_raw(n) { d.raw_text[d.at(n).raw - 1].clone() } else { std.bytes.of_str(d.at(n).text) }
+}
+
+pub fn DomString.bytes(s: DomString) -> Vec<u8> {
+    if s.raw.is_empty() { std.bytes.of_str(s.text) } else { std.utf16.utf16_to_wtf8(s.raw) }
+}
+
+pub fn DomString.decode(bytes: [u8]) -> DomString {
+    DomString.from_units(std.utf16.wtf8_to_utf16(bytes) ?? [])
+}
+
+pub fn DomString.append(mut s: DomString, part: DomString) {
+    if s.raw.is_empty() && part.raw.is_empty() { s.text.push(part.text); return }
+    if s.raw.is_empty() { s.raw = std.utf16.utf8_to_utf16(s.text) }
+    if part.raw.is_empty() { std.utf16.utf8_to_utf16_into(part.text, mut s.raw) }
+    else { for c in part.raw { s.raw.push(c) } }
+}
+
+pub fn DomString.slice(s: DomString, start: u32, end: u32) -> DomString {
+    let u = s.units()
+    let b = std.num.min(end.to_u64(), u.len())
+    DomString.from_units(u[std.num.min(start.to_u64(), b)..b])
+}
+
+/// Attribute storage is independent of an input's live value. Slots are local
+/// to the document and must be copied before changing a clone.
+pub fn Document.attr_data(d: Document, a: Attr) -> DomString {
+    if d.attr_raw_len(a) == 0 { return DomString { text: a.value.clone() } }
+    DomString.decode(d.raw_text[a.raw - 1])
+}
+
+pub fn Document.dom_attr(d: Document, n: base.NodeId, name: base.Atom) -> DomString {
+    for a in d.at(n).attrs { if a.name == name && a.ns is .None { return d.attr_data(a) } }
+    DomString {}
+}
+
+priv fn store_units(mut d: Document, slot: u32, u: [u16]) -> u32 {
+    if slot != 0 { d.raw_text[slot - 1] = std.utf16.utf16_to_wtf8(u); return slot }
+    if u.is_empty() { return 0 }
+    d.raw_text.push(std.utf16.utf16_to_wtf8(u))
+    d.raw_text.len().to_u32()
+}
+
+/// An attached Attr reads the owner's live entry. Only detached wrappers
+/// keep the value on the node itself.
+pub fn Document.attached_attr(d: Document, n: base.NodeId) -> Option<view Attr> from { d } {
+    let e = d.at(n)
+    if e.host.is_none() { return .None }
+    for i in 0..d.at(e.host).attrs.len() {
+        let a: view Attr = d.nodes[e.host.ix].attrs[i]
+        if a.name == e.name && a.ns == e.ns && a.uri == e.uri { return .Some(d.nodes[e.host.ix].attrs[i]) }
+    }
+    .None
+}
+
+/// Compare exact DOMString values without allocating or decoding on every
+/// slot lookup. Scalar UTF-8 is also its canonical WTF-8 representation.
+/// A missing attribute is equivalent to the empty name.
+pub fn Document.attr_bytes(d: Document, n: base.NodeId, name: base.Atom) -> [u8] from { d } {
+    let attrs: [Attr] = d.nodes[n.ix].attrs
+    for i in 0..attrs.len() {
+        if attrs[i].name != name || !(attrs[i].ns is .None) { continue }
+        if d.attr_raw_len(attrs[i]) != 0 { return d.raw_text[attrs[i].raw - 1] }
+        let bytes: [u8] = attrs[i].value
+        return bytes
+    }
+    b""
+}
+
+/// Only the first slot of a given name receives assigned nodes.
+pub fn Document.first_slot(d: Document, shadow: base.NodeId, name: [u8]) -> base.NodeId {
+    if shadow.is_none() { return base.NO_NODE }
+    let at = d.at(shadow).first
+    while at.is_some() {
+        if d.is_element(at, base.atom.SLOT) && d.attr_bytes(at, base.atom.NAME) == name { return at }
+        at = d.next_in(at, shadow)
+    }
+    base.NO_NODE
+}

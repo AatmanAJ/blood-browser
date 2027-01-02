@@ -98,35 +98,46 @@ pub fn Node_last_child(d: dom.Document, this: base.NodeId) -> base.NodeId { d.no
 pub fn Node_previous_sibling(d: dom.Document, this: base.NodeId) -> base.NodeId { d.nodes[this.ix].prev }
 pub fn Node_next_sibling(d: dom.Document, this: base.NodeId) -> base.NodeId { d.nodes[this.ix].next }
 
-pub fn Node_node_value(d: dom.Document, this: base.NodeId) -> Option<str> {
+pub fn Node_node_value(d: dom.Document, this: base.NodeId) -> Option<dom.DomString> {
     match d.nodes[this.ix].kind {
-        .Attribute => .Some(attr_node_value(d, this))
-        .Text | .CData | .Comment | .ProcessingInstruction => .Some(d.nodes[this.ix].text.clone())
+        .Attribute => .Some(Attr_value(d, this))
+        .Text | .CData | .Comment | .ProcessingInstruction => .Some(d.data(this))
         _ => .None
     }
 }
 
-pub fn Node_set_node_value(mut rt: js.Runtime, this: base.NodeId, v: Option<str>) needs { jsjit.RunGenerated } {
-    let s = v ?? ""
+pub fn Node_set_node_value(mut rt: js.Runtime, this: base.NodeId, v: Option<dom.DomString>) needs { jsjit.RunGenerated } {
+    let s = v ?? dom.DomString {}
     match rt.host.doc.nodes[this.ix].kind {
         .Attribute => set_attr_node_value(mut rt, this, s)
-        .Text | .CData | .Comment | .ProcessingInstruction => set_data(mut rt, this, s)
+        .Text | .CData | .Comment | .ProcessingInstruction => set_dom_data(mut rt, this, s)
         _ => {}
     }
 }
 
-pub fn Node_text_content(d: dom.Document, this: base.NodeId) -> Option<str> {
+pub fn Node_text_content(d: dom.Document, this: base.NodeId) -> Option<dom.DomString> {
     match d.nodes[this.ix].kind {
-        .Element | .Fragment => .Some(d.text_content(this))
+        .Element | .Fragment => .Some(d.dom_content(this, true))
         .Document | .Doctype => .None
         _ => Node_node_value(d, this)
     }
 }
 
-pub fn Node_set_text_content(mut rt: js.Runtime, this: base.NodeId, v: Option<str>) needs { jsjit.RunGenerated } {
+pub fn Node_set_text_content(mut rt: js.Runtime, this: base.NodeId, v: Option<dom.DomString>) needs { jsjit.RunGenerated } {
     let k = rt.host.doc.nodes[this.ix].kind
-    if k is .Element | .Fragment { return set_text_content(mut rt, this, v ?? "") }
+    if k is .Element | .Fragment { return set_dom_content(mut rt, this, v ?? dom.DomString {}) }
     Node_set_node_value(mut rt, this, v)
+}
+
+priv fn new_dom_text(mut rt: js.Runtime, s: dom.DomString, owner: base.NodeId) -> base.NodeId {
+    let t = new_text(mut rt, s.text, owner)
+    rt.host.doc.keep_raw(t, s)
+    t
+}
+
+priv fn set_dom_content(mut rt: js.Runtime, n: base.NodeId, s: dom.DomString) needs { jsjit.RunGenerated } {
+    let t = if s.text.is_empty() { base.NO_NODE } else { new_dom_text(mut rt, s, doc_of(rt.host.doc, n)) }
+    replace_all(mut rt, n, t)
 }
 
 /// "String replace all".
@@ -157,11 +168,11 @@ pub fn Node_normalize(mut rt: js.Runtime, this: base.NodeId) needs { jsjit.RunGe
         let len = units(rt.host.doc.nodes[at.ix].text)
         let c = rt.host.doc.nodes[at.ix].next
         while c.is_some() && rt.host.doc.nodes[c.ix].kind is .Text {
-            let data = rt.host.doc.nodes[c.ix].text.clone()
-            if !data.is_empty() {
+            let data = rt.host.doc.data(c)
+            if !data.text.is_empty() {
                 append_text(mut rt, at, data)
                 if rt.host.dom.live_ranges > 0 { ranges_merge(mut rt, c, at, len) }
-                len += units(data)
+                len += units(data.text)
             }
             let next = rt.host.doc.nodes[c.ix].next
             remove_node(mut rt, c)
@@ -181,6 +192,23 @@ pub fn Node_clone_node(mut rt: js.Runtime, this: base.NodeId, subtree: bool) -> 
     copy
 }
 
+/// A deep copy includes both the template fragment and any ordinary children.
+/// Walk both for the memory check and for copying live state after cloning or importing.
+priv fn next_copied(d: dom.Document, n: base.NodeId, top: base.NodeId) -> base.NodeId {
+    if d.at(n).content.is_some() { return d.at(n).content }
+    if d.at(n).first.is_some() { return d.at(n).first }
+    let at = n
+    while at.is_some() && at != top {
+        let node = d.at(at)
+        if node.next.is_some() { return node.next }
+        if node.kind is .Fragment && node.host.is_some() {
+            at = node.host
+            if d.at(at).first.is_some() { return d.at(at).first }
+        } else { at = node.parent }
+    }
+    base.NO_NODE
+}
+
 /// "Clone a node" for document `owner`.
 pub fn clone_into(mut rt: js.Runtime, n: base.NodeId, subtree: bool, owner: base.NodeId) -> base.NodeId {
     let made = rt.host.doc.nodes.len()
@@ -193,9 +221,10 @@ priv fn clone_using(mut rt: js.Runtime, n: base.NodeId, subtree: bool, owner: ba
     match rt.host.doc.nodes[n.ix].kind {
         .Document => return clone_document(mut rt, n, subtree)
         .Attribute => {
-            let v = attr_node_value(rt.host.doc, n)
+            let v = Attr_value(rt.host.doc, n)
             let c = rt.host.doc.clone_one(n, owner)
-            rt.host.doc.nodes[c.ix].text = move v
+            rt.host.doc.keep_raw(c, v)
+            rt.host.doc.nodes[c.ix].text = move v.text
             return c
         }
         _ => {}
@@ -254,19 +283,19 @@ priv fn same_node(d: dom.Document, a: base.NodeId, b: base.NodeId) -> bool {
     let x: view dom.Node = d.nodes[a.ix]
     let y: view dom.Node = d.nodes[b.ix]
     if x.kind != y.kind || x.name != y.name { return false }
-    if x.kind is .Attribute { return x.ns == y.ns && x.uri == y.uri && attr_node_value(d, a) == attr_node_value(d, b) }
+    if x.kind is .Attribute { return x.ns == y.ns && x.uri == y.uri && Attr_value(d, a) == Attr_value(d, b) }
     if x.kind is .Element {
         if x.ns != y.ns || x.uri != y.uri || x.prefix != y.prefix || x.attrs.len() != y.attrs.len() { return false }
         for i in 0..x.attrs.len() {
             let found = false
             for j in 0..y.attrs.len() {
-                if x.attrs[i].name == y.attrs[j].name && x.attrs[i].ns == y.attrs[j].ns && x.attrs[i].uri == y.attrs[j].uri && x.attrs[i].value == y.attrs[j].value { found = true }
+                if x.attrs[i].name == y.attrs[j].name && x.attrs[i].ns == y.attrs[j].ns && x.attrs[i].uri == y.attrs[j].uri && x.attrs[i].value == y.attrs[j].value && (x.attrs[i].raw == y.attrs[j].raw || d.attr_data(x.attrs[i]) == d.attr_data(y.attrs[j])) { found = true }
             }
             if !found { return false }
         }
         return true
     }
-    x.text == y.text
+    x.text == y.text && (!(d.has_raw(a) || d.has_raw(b)) || d.data(a).raw == d.data(b).raw)
 }
 
 pub fn Node_is_same_node(this: base.NodeId, other: base.NodeId) -> bool { this == other }
@@ -415,7 +444,7 @@ priv fn nodes_to_node(mut rt: js.Runtime, list: Vec<NodeOrText>, owner: base.Nod
 priv fn one_node(mut rt: js.Runtime, x: NodeOrText, owner: base.NodeId) -> base.NodeId {
     match x {
         .Node(n) => n
-        .Text(s) => new_text(mut rt, s, owner)
+        .Text(s) => new_dom_text(mut rt, s, owner)
     }
 }
 
@@ -520,24 +549,24 @@ pub fn ChildNode_replace_with(mut rt: js.Runtime, this: base.NodeId, list: Vec<N
 
 // Text
 
-pub fn CharacterData_data(d: dom.Document, this: base.NodeId) -> str { d.nodes[this.ix].text.clone() }
-pub fn CharacterData_set_data(mut rt: js.Runtime, this: base.NodeId, v: str) needs { jsjit.RunGenerated } { set_data(mut rt, this, v) }
+pub fn CharacterData_data(d: dom.Document, this: base.NodeId) -> dom.DomString { d.data(this) }
+pub fn CharacterData_set_data(mut rt: js.Runtime, this: base.NodeId, v: dom.DomString) needs { jsjit.RunGenerated } { set_dom_data(mut rt, this, v) }
 pub fn CharacterData_length(d: dom.Document, this: base.NodeId) -> u32 { units(d.nodes[this.ix].text) }
 
-pub fn CharacterData_substring_data(mut rt: js.Runtime, this: base.NodeId, offset: u32, count: u32) -> str needs { jsjit.RunGenerated } fails { js.Throw } {
+pub fn CharacterData_substring_data(mut rt: js.Runtime, this: base.NodeId, offset: u32, count: u32) -> dom.DomString needs { jsjit.RunGenerated } fails { js.Throw } {
     let len = units(rt.host.doc.nodes[this.ix].text)
     if offset > len { fail dom_error(mut rt, "IndexSizeError", "The offset $offset is larger than the length $len") }
-    units_slice(rt.host.doc.nodes[this.ix].text, offset, offset + std.num.min(count, len - offset))
+    data_slice(rt.host.doc, this, offset, offset + std.num.min(count, len - offset))
 }
-pub fn CharacterData_append_data(mut rt: js.Runtime, this: base.NodeId, data: str) needs { jsjit.RunGenerated } fails { js.Throw } {
+pub fn CharacterData_append_data(mut rt: js.Runtime, this: base.NodeId, data: dom.DomString) needs { jsjit.RunGenerated } fails { js.Throw } {
     append_text(mut rt, this, data)
 }
-pub fn CharacterData_insert_data(mut rt: js.Runtime, this: base.NodeId, offset: u32, data: str) needs { jsjit.RunGenerated } fails { js.Throw } { replace_data(mut rt, this, offset, 0, data)? }
+pub fn CharacterData_insert_data(mut rt: js.Runtime, this: base.NodeId, offset: u32, data: dom.DomString) needs { jsjit.RunGenerated } fails { js.Throw } { replace_dom_data(mut rt, this, offset, 0, data)? }
 pub fn CharacterData_delete_data(mut rt: js.Runtime, this: base.NodeId, offset: u32, count: u32) needs { jsjit.RunGenerated } fails { js.Throw } { replace_data(mut rt, this, offset, count, "")? }
-pub fn CharacterData_replace_data(mut rt: js.Runtime, this: base.NodeId, offset: u32, count: u32, data: str) needs { jsjit.RunGenerated } fails { js.Throw } { replace_data(mut rt, this, offset, count, data)? }
+pub fn CharacterData_replace_data(mut rt: js.Runtime, this: base.NodeId, offset: u32, count: u32, data: dom.DomString) needs { jsjit.RunGenerated } fails { js.Throw } { replace_dom_data(mut rt, this, offset, count, data)? }
 
-pub fn Text_new(mut rt: js.Runtime, data: str) -> base.NodeId { new_text(mut rt, data, dom.PAGE) }
-pub fn Comment_new(mut rt: js.Runtime, data: str) -> base.NodeId { rt.host.doc.create_comment(data) }
+pub fn Text_new(mut rt: js.Runtime, data: dom.DomString) -> base.NodeId { new_dom_text(mut rt, data, dom.PAGE) }
+pub fn Comment_new(mut rt: js.Runtime, data: dom.DomString) -> base.NodeId { Document_create_comment(mut rt, dom.PAGE, data) }
 pub fn DocumentFragment_new(mut rt: js.Runtime) -> base.NodeId { rt.host.doc.create_fragment() }
 
 pub fn Text_split_text(mut rt: js.Runtime, this: base.NodeId, offset: u32) -> base.NodeId needs { jsjit.RunGenerated } fails { js.Throw } { split_text(mut rt, this, offset)? }
@@ -545,9 +574,10 @@ pub fn Text_split_text(mut rt: js.Runtime, this: base.NodeId, offset: u32) -> ba
 pub fn split_text(mut rt: js.Runtime, n: base.NodeId, offset: u32) -> base.NodeId needs { jsjit.RunGenerated } fails { js.Throw } {
     let len = units(rt.host.doc.nodes[n.ix].text)
     if offset > len { fail dom_error(mut rt, "IndexSizeError", "The offset $offset is larger than the length $len") }
-    let rest = units_slice(rt.host.doc.nodes[n.ix].text, offset, len)
+    let rest = data_slice(rt.host.doc, n, offset, len)
     let owner = rt.host.doc.nodes[n.ix].owner
-    let made = if rt.host.doc.nodes[n.ix].kind is .CData { rt.host.doc.create_cdata(rest) } else { rt.host.doc.create_text(rest) }
+    let made = if rt.host.doc.nodes[n.ix].kind is .CData { rt.host.doc.create_cdata(rest.text) } else { rt.host.doc.create_text(rest.text) }
+    rt.host.doc.keep_raw(made, rest)
     rt.host.doc.nodes[made.ix].owner = owner
     let parent = rt.host.doc.nodes[n.ix].parent
     if parent.is_some() {
@@ -558,15 +588,15 @@ pub fn split_text(mut rt: js.Runtime, n: base.NodeId, offset: u32) -> base.NodeI
     made
 }
 
-pub fn Text_whole_text(d: dom.Document, this: base.NodeId) -> str {
+pub fn Text_whole_text(d: dom.Document, this: base.NodeId) -> dom.DomString {
     let at = this
     while d.nodes[at.ix].prev.is_some() && d.nodes[d.nodes[at.ix].prev.ix].kind is .Text | .CData { at = d.nodes[at.ix].prev }
-    let out = ""
+    let out = dom.DomString {}
     while at.is_some() && d.nodes[at.ix].kind is .Text | .CData {
-        out.push(d.nodes[at.ix].text)
+        d.push_data(mut out, at)
         at = d.nodes[at.ix].next
     }
-    out
+    out.finish()
 }
 
 pub fn ProcessingInstruction_target(d: dom.Document, this: base.NodeId) -> str { base.own(d.atoms.text(d.nodes[this.ix].name)) }

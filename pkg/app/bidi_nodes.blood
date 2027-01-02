@@ -43,7 +43,7 @@ priv fn remote_node(mut c: Cdp, mut rt: js.Runtime, f: u32, n: base.NodeId, hand
     } else if kind == 2 {
         let local = web.Attr_local_name(mut rt,n)
         let ns = if web.Attr_namespace_uri(rt.host.doc,n) is .Some(uri) { q(uri) } else { "null" }
-        extra = ",\"localName\":${q(rt.to_utf8(local))},\"namespaceURI\":$ns,\"nodeValue\":${q(web.Attr_value(rt.host.doc,n))}"
+        extra = ",\"localName\":${q(rt.to_utf8(local))},\"namespaceURI\":$ns,\"nodeValue\":${q(web.Attr_value(rt.host.doc,n).text)}"
     } else if shadow { extra = ",\"mode\":\"${if closed { "closed" } else { "open" }}\"" }
     else if kind == 3 || kind == 4 || kind == 7 || kind == 8 { extra = ",\"nodeValue\":${q(rt.host.doc.at(n).text)}" }
     let children: Vec<str> = []

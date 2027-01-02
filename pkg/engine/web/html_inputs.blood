@@ -154,7 +154,62 @@ priv fn input_clean(d: dom.Document, n: base.NodeId, t: str, s: str) -> str {
 
 priv fn input_default_mode(t: str) -> bool { t is "hidden" | "submit" | "button" | "reset" | "image" | "checkbox" | "radio" }
 
-pub fn HTMLInputElement_value(rt: js.Runtime, this: base.NodeId) -> str {
+/// Cleaning a text value can normalize newlines, strip whitespace or convert an
+/// email domain. Restore isolated units in order, including literal U+FFFDs, then
+/// re-pair any halves that stripping a newline brought together.
+priv fn clean_dom_value(value: dom.DomString, move text: str) -> dom.DomString {
+    if value.raw.is_empty() || !text.contains("�") { return dom.DomString { text: move text } }
+    if text == value.text { return value.clone() }
+    let u = std.utf16.utf8_to_utf16(text)
+    let i: u64 = 0
+    for c in mut u {
+        if c != 0xFFFD { continue }
+        while i < value.raw.len() {
+            let x = value.raw[i]
+            i += 1
+            if std.utf16.is_high_surrogate(x) && i < value.raw.len() && std.utf16.is_low_surrogate(value.raw[i]) { i += 1; continue }
+            if x == 0xFFFD || std.utf16.is_high_surrogate(x) || std.utf16.is_low_surrogate(x) { c = x; break }
+        }
+    }
+    dom.DomString.from_units(u)
+}
+
+priv fn control_data(h: Host, n: base.NodeId, area: bool) -> dom.DomString {
+    let t = if area { "" } else { input_type(h.doc, n) }
+    if t == "file" {
+        let field = h.html_api.fields.get(html_key(h, n)) ?? NO_SLOT
+        let path = if field != NO_SLOT && h.html_api.data[field].has_files { FAKE_PATH } else { "" }
+        return dom.DomString { text: base.own(path) }
+    }
+    if !input_default_mode(t) && h.html_api.fields.get_view(html_key(h, n)) is .Some(ix) {
+        let f = h.html_api.data[ix.to_owned()]
+        if f.dirty {
+            let value = dom.DomString { text: f.value.clone(), raw: h.doc.raw_units(n) }
+            if area { return value }
+            return clean_dom_value(value, input_clean(h.doc, n, t, value.text))
+        }
+    }
+    if area {
+        let value = h.doc.dom_content(n, false)
+        return clean_dom_value(value, html_lf(value.text))
+    }
+    if (t == "radio" || t == "checkbox") && !h.doc.has_attr(n, base.atom.VALUE) { return dom.DomString { text: "on" } }
+    let value = h.doc.dom_attr(n, base.atom.VALUE)
+    clean_dom_value(value, input_clean(h.doc, n, t, value.text))
+}
+
+priv fn control_value(rt: js.Runtime, n: base.NodeId, area: bool) -> dom.DomString {
+    let value = control_data(rt.host, n, area)
+    if !area && value.text == FAKE_PATH && input_type(rt.host.doc, n) == "file" {
+        value.text.push(File_name(rt, FileList_item(rt, input_files(rt, n), 0)))
+    }
+    value
+}
+
+pub fn HTMLInputElement_value(rt: js.Runtime, this: base.NodeId) -> dom.DomString { control_value(rt, this, false) }
+pub fn HTMLTextAreaElement_value(rt: js.Runtime, this: base.NodeId) -> dom.DomString { control_value(rt, this, true) }
+
+pub fn input_value_text(rt: js.Runtime, this: base.NodeId) -> str {
     let v = input_value(rt.host, this)
     if v == FAKE_PATH && input_type(rt.host.doc, this) == "file" { v.push(File_name(rt, FileList_item(rt, input_files(rt, this), 0))) }
     v
@@ -162,14 +217,7 @@ pub fn HTMLInputElement_value(rt: js.Runtime, this: base.NodeId) -> str {
 priv const FAKE_PATH: str = "C:\\fakepath\\"
 /// Of files it has only the path that all of them are given: their names are with the script engine.
 priv fn input_value(h: Host, n: base.NodeId) -> str {
-    let t = input_type(h.doc, n)
-    if (t == "radio" || t == "checkbox") && !has_html(h.doc, n, "value") { return "on" }
-    let field = h.html_api.fields.get(html_key(h, n)) ?? NO_SLOT
-    if t == "file" {
-        return if field != NO_SLOT && h.html_api.data[field].has_files { FAKE_PATH } else { "" }
-    }
-    if field != NO_SLOT && !input_default_mode(t) && h.html_api.data[field].dirty { return input_clean(h.doc, n, t, h.html_api.data[field].value) }
-    input_clean(h.doc, n, t, base.own(ha(h.doc, n, "value")))
+    control_data(h, n, false).text
 }
 
 priv fn html_units(s: str) -> u32 {
@@ -194,21 +242,24 @@ priv fn field_set(mut h: Host, n: base.NodeId, move v: str, changed: bool) {
     h.html_api.data[i].value = move v
 }
 
-pub fn HTMLInputElement_set_value(mut rt: js.Runtime, this: base.NodeId, value: str) needs { jsjit.RunGenerated } fails { js.Throw } {
-    let t = input_type(rt.host.doc, this)
-    if input_default_mode(t) {
-        html_attr(mut rt, this, "value", .Some(base.own(value)))
-        return
-    }
-    if t == "file" && value != "" { fail dom_error(mut rt, "InvalidStateError", "This input element accepts a filename, which may only be programmatically set to the empty string.") }
-    if t == "file" { clear_files(mut rt, this) }
-    let v = input_clean(rt.host.doc, this, t, value)
-    let changed = v != HTMLInputElement_value(rt, this)
-    field_set(mut rt.host, this, move v, changed)
+pub fn set_input_value(mut rt: js.Runtime, this: base.NodeId, value: str) needs { jsjit.RunGenerated } fails { js.Throw } {
+    HTMLInputElement_set_value(mut rt, this, dom.DomString { text: base.own(value) })?
 }
 
-pub fn HTMLInputElement_set_type(mut rt: js.Runtime, this: base.NodeId, value: str) {
-    html_attr(mut rt, this, "type", .Some(base.own(value)))
+pub fn HTMLInputElement_set_value(mut rt: js.Runtime, this: base.NodeId, value: dom.DomString) needs { jsjit.RunGenerated } fails { js.Throw } {
+    let t = input_type(rt.host.doc, this)
+    if input_default_mode(t) {
+        put_dom_attr(mut rt, this, base.atom.VALUE, value)
+        return
+    }
+    if t == "file" && value.text != "" { fail dom_error(mut rt, "InvalidStateError", "This input element accepts a filename, which may only be programmatically set to the empty string.") }
+    if t == "file" { clear_files(mut rt, this) }
+    let v = clean_dom_value(value, input_clean(rt.host.doc, this, t, value.text))
+    set_control_value(mut rt, this, move v, false)
+}
+
+pub fn HTMLInputElement_set_type(mut rt: js.Runtime, this: base.NodeId, value: dom.DomString) {
+    put_dom_attr(mut rt, this, base.atom.TYPE, value)
 }
 
 /// A changed constraint can make the displayed value differ from the last
@@ -217,8 +268,9 @@ priv fn input_before_type_write(mut rt: js.Runtime, n: base.NodeId) {
     if !rt.host.doc.is_element(n, base.atom.INPUT) { return }
     let .Some(i) = rt.host.html_api.fields.lookup(html_key(rt.host, n)) else { return }
     if !rt.host.html_api.data[i].dirty || input_type(rt.host.doc, n) == "file" { return }
-    let current = HTMLInputElement_value(rt, n)
-    rt.host.html_api.data[i].value = move current
+    let current = control_value(rt, n, false)
+    rt.host.doc.keep_raw(n, current)
+    rt.host.html_api.data[i].value = move current.text
 }
 
 /// The `type` of `n` was written, by any way there is. An edited text goes on as the value of the new type. One that
@@ -236,34 +288,39 @@ priv fn input_type_written(mut rt: js.Runtime, n: base.NodeId) {
     }
     if t != "file" { clear_files(mut rt, n) }
     if !rt.host.html_api.data[i].dirty { return }
-    let old = rt.host.html_api.data[i].value.clone()
+    let old = dom.DomString { text: rt.host.html_api.data[i].value.clone(), raw: rt.host.doc.raw_units(n) }
     if input_default_mode(t) || t == "file" {
         rt.host.html_api.data[i].dirty = false
-        if t != "file" && old != "" { html_attr(mut rt, n, "value", .Some(move old)) }
+        rt.host.doc.keep_raw(n, dom.DomString {})
+        if t != "file" && old.text != "" { put_dom_attr(mut rt, n, base.atom.VALUE, old) }
         return
     }
-    let v = input_clean(rt.host.doc, n, t, old)
-    rt.host.html_api.data[i].value = move v
+    let v = clean_dom_value(old, input_clean(rt.host.doc, n, t, old.text))
+    rt.host.doc.keep_raw(n, v)
+    rt.host.html_api.data[i].value = move v.text
 }
 
 pub fn HTMLTextAreaElement_type() -> str { "textarea" }
-pub fn HTMLTextAreaElement_default_value(d: dom.Document, this: base.NodeId) -> str { child_text(d, this) }
-pub fn HTMLTextAreaElement_set_default_value(mut rt: js.Runtime, this: base.NodeId, value: str) needs { jsjit.RunGenerated } { set_text_content(mut rt, this, value) }
+pub fn HTMLTextAreaElement_default_value(d: dom.Document, this: base.NodeId) -> dom.DomString { d.dom_content(this, false) }
+pub fn HTMLTextAreaElement_set_default_value(mut rt: js.Runtime, this: base.NodeId, value: dom.DomString) needs { jsjit.RunGenerated } { set_dom_content(mut rt, this, value) }
 priv fn html_lf(s: str) -> str { s.replace("\r\n", "\n").replace("\r", "\n") }
-pub fn HTMLTextAreaElement_value(rt: js.Runtime, this: base.NodeId) -> str { textarea_value(rt.host, this) }
-priv fn textarea_value(h: Host, n: base.NodeId) -> str {
-    if h.html_api.fields.get_view(html_key(h, n)) is .Some(i) {
-        let f = h.html_api.data[i.to_owned()]
-        if f.dirty { return f.value.clone() }
-    }
-    html_lf(child_text(h.doc, n))
+pub fn textarea_value_text(rt: js.Runtime, this: base.NodeId) -> str { textarea_value(rt.host, this) }
+priv fn textarea_value(h: Host, n: base.NodeId) -> str { control_data(h, n, true).text }
+pub fn set_textarea_value(mut rt: js.Runtime, this: base.NodeId, value: str) {
+    set_control_value(mut rt, this, dom.DomString { text: html_lf(value) }, true)
 }
-pub fn HTMLTextAreaElement_set_value(mut rt: js.Runtime, this: base.NodeId, value: str) {
-    let v = html_lf(value)
-    let changed = v != HTMLTextAreaElement_value(rt, this)
-    field_set(mut rt.host, this, move v, changed)
+
+pub fn HTMLTextAreaElement_set_value(mut rt: js.Runtime, this: base.NodeId, value: dom.DomString) {
+    set_control_value(mut rt, this, clean_dom_value(value, html_lf(value.text)), true)
 }
-pub fn HTMLTextAreaElement_text_length(rt: js.Runtime, this: base.NodeId) -> u32 { html_units(HTMLTextAreaElement_value(rt, this)) }
+
+priv fn set_control_value(mut rt: js.Runtime, n: base.NodeId, move v: dom.DomString, area: bool) {
+    let old = control_value(rt, n, area)
+    let changed = v.text != old.text || v.raw != old.raw
+    rt.host.doc.keep_raw(n, v)
+    field_set(mut rt.host, n, move v.text, changed)
+}
+pub fn HTMLTextAreaElement_text_length(rt: js.Runtime, this: base.NodeId) -> u32 { html_units(textarea_value_text(rt, this)) }
 
 priv fn radio_group(d: dom.Document, n: base.NodeId) -> Vec<base.NodeId> {
     let name: view str = ha(d, n, "name")
@@ -425,7 +482,7 @@ priv fn html_clone_values(mut h: Host, from: base.NodeId, to: base.NodeId, deep:
             }
         }
         if !deep { break }
-        a = h.doc.next_in(a, from)
-        b = h.doc.next_in(b, to)
+        a = next_copied(h.doc, a, from)
+        b = next_copied(h.doc, b, to)
     }
 }

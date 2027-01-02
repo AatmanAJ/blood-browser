@@ -131,7 +131,7 @@ priv fn tool_step(mut c:Cdp,mut p:web.Page) -> Option<ToolResult> needs { jsjit.
             p.host.enter(a.doc)
             let d: view dom.Document = p.host.doc
             let there = !p.host.view.gone && !p.host.view.retired && in_document(d,a.node) && d.is_element(a.node,base.atom.SELECT)
-            let refused = there && !web.select_has_value(d,a.node,j_str(j_at(c.tools.message,"args"),"value"))
+            let refused = there && !web.select_has_value(d,a.node,dom.DomString { text:j_str(j_at(c.tools.message,"args"),"value") })
             p.host.enter(p.top)
             if refused { return .Some(tool_bad("The requested option is not selected. The page may have changed the selection.")) }
         }

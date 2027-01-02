@@ -17,9 +17,8 @@ priv struct Frame {
     /// Containing blocks for absolute and fixed descendants.
     cb_abs: u32
     cb_fix: u32
-    /// Host whose children are visited through a `<slot>` called `slot`.
+    /// Host whose children are visited through the slot at `el`.
     host: base.NodeId = base.NO_NODE
-    slot: str = ""
     counters: u64 = 0
     summary_only: bool = false
     skip_summary: bool = false
@@ -191,7 +190,8 @@ priv fn walk_nodes(mut c: Ctx, mut b: Builder, doc: dom.Document, s: css.Styles,
         let host = stack[top].host
         let after = doc.at(n).next
         if host.is_some() {
-            while after.is_some() && !slotted(doc, after, stack[top].slot) { after = doc.at(after).next }
+            let name = doc.attr_bytes(stack[top].el, base.atom.NAME)
+            while after.is_some() && !slotted(doc, after, name) { after = doc.at(after).next }
         }
         stack[top].next = if top == 0 && b.only.is_some() { base.NO_NODE } else { after }
         let k = doc.at(n).kind
@@ -249,22 +249,21 @@ priv fn add_text(mut c: Ctx, s: css.Styles, parent: u32, style: u32, node: base.
     if node.is_some() && c.t.of_node.len() > node.ix { c.t.of_node[node.ix] = x }
 }
 
-priv fn slotted(doc: dom.Document, n: base.NodeId, name: str) -> bool {
+priv fn slotted(doc: dom.Document, n: base.NodeId, name: [u8]) -> bool {
     if doc.at(n).kind is .Element {
-        if doc.attr(n, base.atom.SLOT) is .Some(v) { return v == name }
-        return name.is_empty()
+        return doc.attr_bytes(n, base.atom.SLOT) == name
     }
     doc.at(n).kind is .Text && name.is_empty()
 }
 
-priv fn first_slotted(doc: dom.Document, host: base.NodeId, name: str) -> base.NodeId {
+priv fn first_slotted(doc: dom.Document, host: base.NodeId, name: [u8]) -> base.NodeId {
     let at = doc.at(host).first
     while at.is_some() && !slotted(doc, at, name) { at = doc.at(at).next }
     at
 }
 
 /// The first node shown in an element, and for a slot with content whose children they are.
-priv struct Inside { next: base.NodeId, host: base.NodeId = base.NO_NODE, slot: str = "" }
+priv struct Inside { next: base.NodeId, host: base.NodeId = base.NO_NODE }
 
 priv fn inside(doc: dom.Document, n: base.NodeId) -> Inside {
     let out = Inside { next: doc.at(n).first }
@@ -273,8 +272,7 @@ priv fn inside(doc: dom.Document, n: base.NodeId) -> Inside {
     } else if doc.is_element(n, base.atom.SLOT) {
         let h = shadow_host(doc, n)
         if h.is_some() {
-            if doc.attr(n, base.atom.NAME) is .Some(v) { out.slot = base.own(v) }
-            let f = first_slotted(doc, h, out.slot)
+            let f = first_slotted(doc, h, doc.attr_bytes(n, base.atom.NAME))
             if f.is_some() && css.assigned_slot(doc, f) == n {
                 out.next = f
                 out.host = h
@@ -306,7 +304,7 @@ priv fn enter(mut c: Ctx, mut b: Builder, doc: dom.Document, s: css.Styles, repl
     let inner = parent
     let abs = stack[top].cb_abs
     let fix = stack[top].cb_fix
-    let Inside { next, host, slot } = inside(doc, n)
+    let Inside { next, host } = inside(doc, n)
     let display = c.ls[ls].display
     if display is .Inline && doc.is_element(n,base.atom.RP) && c.has(parent,W_RUBY) { return }
     // CSS Display: contents on the document element computes to block. Without
@@ -412,7 +410,7 @@ priv fn enter(mut c: Ctx, mut b: Builder, doc: dom.Document, s: css.Styles, repl
             else { !doc.has_attr(n,base.atom.OPEN) }
     }
     if skipped { next = base.NO_NODE }
-    stack.push(Frame { next, box: inner, made, el: n, style: pool, cb_abs: abs, cb_fix: fix, host, slot: move slot, counters: mark, summary_only: closed })
+    stack.push(Frame { next, box: inner, made, el: n, style: pool, cb_abs: abs, cb_fix: fix, host, counters: mark, summary_only: closed })
 }
 
 /// What stands for a picture: its `alt`, or its `title` when it has none. "" for neither.

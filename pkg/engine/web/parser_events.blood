@@ -226,15 +226,27 @@ priv fn element_waits(mut h: Host, opens: u32) -> bool {
     false
 }
 
-/// Slots that the parser filled. Nodes come after their slots, so this waits until the tree is whole.
+/// Parser appends bypass insert_node. Compare both sides of each assignment
+/// with the last notification, including slots displaced by an earlier slot.
 priv fn slots_parsed(mut rt: js.Runtime) {
-    let roots: Set<u32> = Set.new()
+    let previous = std.mem.replace(mut rt.host.dom.slot_counts, base.IdIndex {})
     for i in 0..rt.host.doc.nodes.len() {
         let n = base.NodeId { ix: i.to_u32() }
-        if !is_slot(rt.host.doc, n) { continue }
-        let root = rt.host.doc.root_of(n)
-        if !has_flag(rt.host.doc, root, dom.F_SHADOW_ROOT) || !connected(rt.host.doc, root) || !roots.insert(root.ix) { continue }
-        reassign(mut rt, root)
+        if !is_slot(rt.host.doc, n) || !connected(rt.host.doc, n) { continue }
+        for child in slot_nodes(rt.host, n) {
+            if previous.lookup(child.ix) != .Some(n.ix) {
+                signal_slot(mut rt, n)
+                break
+            }
+        }
+    }
+    for child in previous.keys_view() {
+        let .Some(ix) = previous.lookup(child) else { continue }
+        if child >= rt.host.doc.nodes.len() || ix >= rt.host.doc.nodes.len() { continue }
+        let old = base.NodeId { ix }
+        if is_slot(rt.host.doc, old) && slot_of(rt.host, base.NodeId { ix: child }) != old {
+            signal_slot(mut rt, old)
+        }
     }
 }
 

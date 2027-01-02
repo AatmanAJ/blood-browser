@@ -14,7 +14,7 @@ pub fn HTMLFormElement_reset(mut rt: js.Runtime, this: base.NodeId) needs { jsji
             let k = ix.to_owned()
             clear_files(mut rt, n)
             if html_tag(rt.host.doc, n) == "output" && rt.host.html_api.data[k].dirty {
-                let s = std.mem.take(mut rt.host.html_api.data[k].value)
+                let s = HTMLOutputElement_default_value(rt, n)
                 set_output_text(mut rt, n, s)
             }
             rt.host.html_api.data[k].dirty = false
@@ -22,6 +22,7 @@ pub fn HTMLFormElement_reset(mut rt: js.Runtime, this: base.NodeId) needs { jsji
             rt.host.html_api.data[k].bad_input = false
             rt.host.html_api.data[k].typed = ""
             rt.host.html_api.data[k].value = ""
+            if rt.host.doc.has_raw(n) { rt.host.doc.keep_raw(n, dom.DomString {}) }
             rt.host.html_api.data[k].start = 0
             rt.host.html_api.data[k].end = 0
             rt.host.html_api.data[k].direction = "none"
@@ -106,15 +107,16 @@ pub fn html_entries(rt: js.Runtime, form: base.NodeId, submitter: base.NodeId, c
         if name.is_empty() { continue }
         if (t is "checkbox" | "radio") && !HTMLInputElement_checked(rt.host.doc, n) { continue }
         if tag == "select" {
+            // FormData string entries are USVStrings. Only project the chosen option here.
             for o in selected_items(rt.host.doc, n) {
-                if !option_disabled(rt.host.doc, o) { out.push(HtmlEntry { key: base.own(name), value: HTMLOptionElement_value(rt.host.doc, o) }) }
+                if !option_disabled(rt.host.doc, o) { out.push(HtmlEntry { key: base.own(name), value: HTMLOptionElement_value(rt.host.doc, o).text }) }
             }
             continue
         }
-        let value = if tag == "textarea" { HTMLTextAreaElement_value(rt, n) }
+        let value = if tag == "textarea" { textarea_value_text(rt, n) }
             else if tag == "button" { base.own(ha(rt.host.doc, n, "value")) }
             else if t == "hidden" && std.text.eq_ignore_ascii_case(name, "_charset_") { base.own(charset) }
-            else { HTMLInputElement_value(rt, n) }
+            else { input_value_text(rt, n) }
         let rtl = has_html(rt.host.doc, n, "dirname") && css.control_rtl(rt.host.doc, n, value)
         out.push(HtmlEntry { key: base.own(name), value: move value, file: if t == "file" { n } else { base.NO_NODE } })
         let dir: view str = ha(rt.host.doc, n, "dirname")

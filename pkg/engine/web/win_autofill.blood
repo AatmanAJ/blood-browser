@@ -56,8 +56,8 @@ pub fn user_autofill(mut rt:js.Runtime, field:base.NodeId, card:bool, values:Map
         let key = fill_key(rt.host.doc,node,card)
         if key=="" { continue }
         let .Some(value) = values.get_view(key) else { continue }
-        if html_tag(rt.host.doc,node)=="textarea" { HTMLTextAreaElement_set_value(mut rt,node,value) }
-        else { HTMLInputElement_set_value(mut rt,node,value) catch { _ => continue } }
+        if html_tag(rt.host.doc,node)=="textarea" { set_textarea_value(mut rt,node,value) }
+        else { set_input_value(mut rt,node,value) catch { _ => continue } }
         edits.push(node)
         if edits.len() >= 256 { break }
     }

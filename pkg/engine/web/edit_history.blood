@@ -31,14 +31,34 @@ priv fn other_type(d: dom.Document, step: EditStep) -> bool {
     step.before.of_type != now || step.after.of_type != now
 }
 
+/// The plain path needs no escaping, even for literal U+FDD0. Control
+/// values are separate from the character data serialized by innerHTML.
+priv fn has_rich_units(d: dom.Document, top: base.NodeId) -> bool {
+    let at = next_copied(d, top, top)
+    while at.is_some() {
+        let node = d.at(at)
+        for a in node.attrs {
+            if a.value.contains("\x00") || (a.raw != 0 && !d.attr_data(a).raw.is_empty()) { return true }
+        }
+        if has_data(node.kind) && (node.text.contains("\x00") || d.has_raw(at)) { return true }
+        if !d.is_names.is_empty() && d.is_names.lookup(at.ix) is .Some(name) && d.atoms.text(name).contains("\x00") { return true }
+        at = next_copied(d, at, top)
+    }
+    false
+}
+
 priv fn snap(mut rt: js.Runtime, n: base.NodeId) -> Snap {
     if is_field(rt.host.doc, n) {
         let i = field_ix(mut rt.host, n)
-        return Snap { text: edit_value(rt, n), from: rt.host.html_api.data[i].start, to: rt.host.html_api.data[i].end, of_type: edit_type(rt.host.doc, n) }
+        let value = edit_dom_value(rt, n)
+        return Snap { text: pack_dom(value), from: rt.host.html_api.data[i].start, to: rt.host.html_api.data[i].end, of_type: edit_type(rt.host.doc, n) }
     }
     let c = caret_spots(mut rt.host, n)
     let (a, f) = edit_ends(mut rt, n)
-    Snap { text: Element_inner_html(rt, n), from: caret_index(rt.host.doc, c, a).to_u32(), to: caret_index(rt.host.doc, c, f).to_u32() }
+    let rich = has_rich_units(rt.host.doc, n)
+    let markup = if rich { markup_of(rt.host.doc, n, false, markup_scripting(rt), true) } else { Element_inner_html(rt, n) }
+    let text = pack_rich(move markup, rich)
+    Snap { text: move text, from: caret_index(rt.host.doc, c, a).to_u32(), to: caret_index(rt.host.doc, c, f).to_u32() }
 }
 
 /// Remember an edit. Typing on, or deleting on, from where the last one ended is one step with it.
@@ -79,12 +99,12 @@ priv fn travel_edit(mut rt: js.Runtime, back: bool) -> bool needs { jsjit.RunGen
     if other_type(rt.host.doc, step) { rt.host.events.edits = h; return false }
     let to = if back { step.before.clone() } else { step.after.clone() }
     if is_field(rt.host.doc, n) {
-        if html_tag(rt.host.doc, n) == "textarea" { HTMLTextAreaElement_set_value(mut rt, n, to.text) }
-        else { set_typed(mut rt, n, to.text) catch { js.Throw { .. } => {} } }
+        set_edit_value(mut rt, n, unpack_dom(to.text)) catch { js.Throw { .. } => {} }
         edit_set(mut rt.host, n, to.from, to.to)
         rt.host.events.input.edited = n
     } else {
-        set_inner_html(mut rt, n, to.text, false) catch { js.Throw { .. } => {} }
+        let (html, rich) = unpack_rich(to.text)
+        set_inner_html(mut rt, n, html, false, rich) catch { js.Throw { .. } => {} }
         let c = caret_spots(mut rt.host, n)
         select_between(mut rt, caret_place(c, std.num.min(to.from.to_u64(), c.list.len())), caret_place(c, std.num.min(to.to.to_u64(), c.list.len())))
     }
@@ -143,8 +163,10 @@ priv fn clip_command(mut rt: js.Runtime, name: str) -> bool needs { jsjit.RunGen
         let (_, go) = clip_event(mut rt, "paste", text)
         if !go { return true }
         let n = key_node(rt.host)
-        if text == "" || !edit_notify(mut rt, n, "insertFromPaste", if is_field(rt.host.doc, n) { .Some(text.clone()) } else { Option<str>.None }, true) { return false }
-        return edit_apply(mut rt, n, "insertFromPaste", .Some(text))
+        if text.is_empty() { return false }
+        let data = dom.DomString { text: move text }
+        if !edit_notify(mut rt, n, "insertFromPaste", if is_field(rt.host.doc, n) { .Some(data.clone()) } else { Option<dom.DomString>.None }, true) { return false }
+        return edit_apply(mut rt, n, "insertFromPaste", .Some(move data))
     }
     let (store, go) = clip_event(mut rt, name, "")
     if !go {

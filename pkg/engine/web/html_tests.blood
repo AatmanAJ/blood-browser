@@ -934,3 +934,176 @@ test "HTML: changing input type carries the current sanitized value into submiss
     check_html(mut rt, "x.type='email'; x.value='a@b, c@d'; x.multiple=true; x.getAttributeNode('type').value='hidden'; new FormData(f).get('q')==='a@b,c@d'")?
     }
 }
+
+test "HTML: selectedcontent clones preserve text units and own their attribute slots" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<select><button><selectedcontent></selectedcontent></button><option>first</option><option><span></span></option></select>", """
+        const select=doc.querySelector('select'), source=select.querySelector('option span'), [hi,lo]='😀'.split('');
+        source.setAttribute('title',hi); source.textContent=lo;
+        select.selectedIndex=1;
+        const copy=select.querySelector('selectedcontent span');
+        const exact=copy!==source && copy.textContent===lo && copy.getAttribute('title')===hi;
+        copy.setAttribute('title',lo); copy.firstChild.data=hi;
+        exact && source.getAttribute('title')===hi && source.textContent===lo &&
+            copy.getAttribute('title')===lo && copy.textContent===hi
+        """, "true")?
+    }
+}
+
+test "HTML: reflected USVString properties convert isolated units on reads and writes" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("", """
+        const hi=String.fromCharCode(0xd800), lo=String.fromCharCode(0xdfff), img=doc.createElement('img');
+        const a=doc.createElement('a'), area=doc.createElement('area'), link=doc.createElement('link');
+        const svgA=doc.createElementNS('http://www.w3.org/2000/svg','a');
+        const pairs=[[img,'srcset'],[doc.createElement('source'),'srcset'],[link,'imageSrcset'],
+            [a,'ping'],[area,'ping'],[svgA,'ping']];
+        const reflected=pairs.every(([e,key])=>{
+            const attr=key.toLowerCase();
+            e[key]=hi;
+            if(e.getAttribute(attr)!=='�' || e[key]!=='�') return false;
+            e.setAttribute(attr,hi+'😀'+lo);
+            return e.getAttribute(attr)===hi+'😀'+lo && e[key]==='�😀�'
+        });
+        const setters=[[a,'href'],[area,'href'],[link,'href'],[doc.createElement('base'),'href'],
+            [doc.createElement('form'),'action'],[doc.createElement('input'),'formAction'],
+            [doc.createElement('button'),'formAction']];
+        const scalar=setters.every(([e,key])=>{
+            e[key]=hi;
+            return e.getAttribute(key.toLowerCase())==='�'
+        });
+        img.alt=hi;
+        reflected && scalar && img.alt===hi && img.getAttribute('alt')===hi
+        """, "true")?
+    }
+}
+
+test "HTML: selectedcontent counts only live bytes after a large scalar overwrite" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<select><button><selectedcontent></selectedcontent></button><option>first</option><option><span></span></option></select>", """
+        const select=doc.querySelector('select'), source=select.querySelector('option span');
+        const large='x'.repeat(9*1024*1024);
+        source.setAttribute('title','😀'[0]);
+        source.setAttribute('title',large);
+        select.selectedIndex=1;
+        const copy=select.querySelector('selectedcontent span');
+        copy!==null && copy!==source && copy.getAttribute('title')===large
+        """, "true")?
+    }
+}
+
+test "HTML: reflected enum setters retain DOMString units while getters normalize keywords" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("", """
+        const img=doc.createElement('img'), div=doc.createElement('div'), hi=String.fromCharCode(0xd800);
+        img.crossOrigin=hi; div.dir=hi; div.popover=hi;
+        const stored=img.getAttribute('crossorigin')===hi && img.crossOrigin==='anonymous' &&
+            div.getAttribute('dir')===hi && div.dir==='' && div.getAttribute('popover')===hi;
+        img.crossOrigin=null; div.popover=undefined;
+        stored && !img.hasAttribute('crossorigin') && img.crossOrigin===null && !div.hasAttribute('popover')
+        """, "true")?
+    }
+}
+
+test "HTML: srcdoc preserves both direct and trusted DOMString assignments" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("", """
+        const frame=doc.createElement('iframe'), hi=String.fromCharCode(0xd800);
+        frame.srcdoc=hi;
+        const exact=frame.srcdoc===hi && frame.getAttribute('srcdoc')===hi;
+        const policy=trustedTypes.createPolicy('pass',{createHTML:s=>s});
+        const value=String.fromCharCode(0)+hi+'😀', trusted=policy.createHTML(value);
+        frame.srcdoc=trusted;
+        exact && String(trusted)===value && trusted.toJSON()===value &&
+            frame.srcdoc===value && frame.getAttribute('srcdoc')===value
+        """, "true")?
+    }
+}
+
+test "HTML: custom type and direction setters preserve invalid DOMString keywords" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<input>", """
+        const hi=String.fromCharCode(0xd800), input=doc.body.firstChild;
+        input.type=hi; doc.dir=hi;
+        input.getAttribute('type')===hi && input.type==='text' &&
+            doc.documentElement.getAttribute('dir')===hi && doc.dir===''
+        """, "true")?
+    }
+}
+
+test "HTML: anchor and title text round trip split surrogate pairs" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("", """
+        const [hi,lo]='😀'.split('');
+        ['a','title'].every(tag=>{
+            const e=doc.createElement(tag);
+            e.text=hi;
+            if(e.text!==hi || e.firstChild.data!==hi) return false;
+            e.text+=lo;
+            if(e.text!=='😀') return false;
+            e.text=lo+hi;
+            return e.text===lo+hi && e.textContent===lo+hi
+        })
+        """, "true")?
+    }
+}
+
+test "HTML: output preserves independent live and reset values with identical scalar projections" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<form><output></output></form>", """
+        const form=doc.body.firstChild, o=form.firstChild, [hi,lo]='😀'.split('');
+        o.defaultValue=hi;
+        const clean=o.value===hi && o.defaultValue===hi;
+        o.value=lo;
+        const dirty=o.value===lo && o.textContent===lo && o.defaultValue===hi;
+        form.reset();
+        const restored=o.value===hi && o.defaultValue===hi;
+        o.value+=lo;
+        o.defaultValue=lo+hi;
+        const independent=o.value==='😀' && o.defaultValue===lo+hi;
+        form.reset();
+        clean && dirty && restored && independent && o.value===lo+hi && o.defaultValue===lo+hi
+        """, "true")?
+    }
+}
+
+test "HTML: select distinguishes exact option values and text fallbacks until FormData conversion" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<form><select name=q></select></form>", """
+        const form=doc.body.firstChild, s=form.firstChild;
+        const values=[String.fromCharCode(0xd800),String.fromCharCode(0xd801),'�'];
+        [true,false].every(explicit=>{
+            s.length=0;
+            for(const v of values){
+                const o=explicit ? new Option('caption',v) : new Option('  '+v+'  ');
+                if(explicit) o.label=v;
+                s.add(o)
+            }
+            return values.every((v,i)=>{
+                const o=s.options[i];
+                if(o.value!==v || o.label!==v || o.text!==(explicit?'caption':v)) return false;
+                s.value=v;
+                return s.selectedIndex===i && o.selected && s.value===v &&
+                    new FormData(form).get('q')==='�' && s.value===v
+            })
+        })
+        """, "true")?
+    }
+}
+
+test "HTML: option text collapses only ASCII whitespace across UTF-16 text nodes" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("", """
+        const o=new Option(), [hi,lo]='😀'.split(''), ws=String.fromCharCode(9,10,12,13,32);
+        o.text=ws+hi+ws;
+        const lone=o.text===hi && o.label===hi && o.value===hi;
+        o.append(ws+lo+ws);
+        const separated=o.text===hi+' '+lo;
+        o.text=hi;
+        o.append(lo);
+        o.value=lo; o.label=hi;
+        lone && separated && o.text==='😀' && o.value===lo && o.label===hi &&
+            o.getAttribute('value')===lo && o.getAttribute('label')===hi
+        """, "true")?
+    }
+}

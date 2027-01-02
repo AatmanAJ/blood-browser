@@ -59,8 +59,7 @@ priv fn clone_shadow(mut rt: js.Runtime, from: base.NodeId, to: base.NodeId) {
     }
 }
 
-// Slots. Which nodes a slot has is worked out when asked; the number of them is remembered, to know
-// when a slot has to hear that they changed.
+// Slots. Resolve assignments from the current tree, including closed roots.
 
 priv fn is_slot(d: dom.Document, n: base.NodeId) -> bool { d.is_element(n, base.atom.SLOT) }
 priv fn is_slottable(d: dom.Document, n: base.NodeId) -> bool { d.nodes[n.ix].kind is .Element | .Text | .CData }
@@ -75,16 +74,7 @@ priv fn slot_of(h: Host, n: base.NodeId) -> base.NodeId {
         let m = h.dom.manual_slot.lookup(n.ix) ?? base.NO_NODE
         return if m.is_some() && h.doc.root_of(m) == s { m } else { base.NO_NODE }
     }
-    first_slot(h.doc, s, slot_name(h.doc, n))
-}
-priv fn slot_name(d: dom.Document, n: base.NodeId) -> view str { if d.nodes[n.ix].kind is .Element { attr_or_empty(d, n, base.atom.SLOT) } else { "" } }
-priv fn first_slot(d: dom.Document, shadow: base.NodeId, name: str) -> base.NodeId {
-    let at = d.next_in(shadow, shadow)
-    while at.is_some() {
-        if is_slot(d, at) && attr_or_empty(d, at, base.atom.NAME) == name { return at }
-        at = d.next_in(at, shadow)
-    }
-    base.NO_NODE
+    h.doc.first_slot(s, h.doc.attr_bytes(n, base.atom.SLOT))
 }
 
 /// The nodes assigned to `slot`, in order.
@@ -99,11 +89,11 @@ priv fn slot_nodes(h: Host, slot: base.NodeId) -> Vec<base.NodeId> {
         }
         return out
     }
-    let name: view str = attr_or_empty(h.doc, slot, base.atom.NAME)
-    if first_slot(h.doc, root, name) != slot { return out }
+    let name = h.doc.attr_bytes(slot, base.atom.NAME)
+    if h.doc.first_slot(root, name) != slot { return out }
     let c = h.doc.nodes[host.ix].first
     while c.is_some() {
-        if is_slottable(h.doc, c) && slot_name(h.doc, c) == name { out.push(c) }
+        if is_slottable(h.doc, c) && h.doc.attr_bytes(c, base.atom.SLOT) == name { out.push(c) }
         c = h.doc.nodes[c.ix].next
     }
     out
@@ -116,19 +106,51 @@ priv fn signal_slot(mut rt: js.Runtime, slot: base.NodeId) {
 }
 priv fn fire_slotchange(mut rt: js.Runtime, n: base.NodeId) needs { jsjit.RunGenerated } { let _ = fire_event(mut rt, node_target(rt.host.doc, n), "slotchange", true, false, false) }
 
-/// Look at all slots under `top` again and signal those with more or fewer nodes than before.
-priv fn reassign(mut rt: js.Runtime, top: base.NodeId) {
-    let at = top
+/// Keep ordered assignments only for the duration of a mutation.
+priv struct SlotSnapshot {
+    root: base.NodeId = base.NO_NODE
+    slots: Vec<(base.NodeId, Vec<base.NodeId>)> = []
+}
+
+priv fn shadow_tree(d: dom.Document, node: base.NodeId) -> base.NodeId {
+    if node.is_none() || d.shadows == 0 { return base.NO_NODE }
+    let root = d.root_of(node)
+    if has_flag(d, root, dom.F_SHADOW_ROOT) { root } else { base.NO_NODE }
+}
+
+priv fn slot_snapshot(h: Host, root: base.NodeId) -> SlotSnapshot {
+    let before = SlotSnapshot { root }
+    if root.is_none() { return before }
+    let at = h.doc.at(root).first
+    while at.is_some() {
+        if is_slot(h.doc, at) { before.slots.push((at, slot_nodes(h, at))) }
+        at = h.doc.next_in(at, root)
+    }
+    before
+}
+
+/// Newly inserted slots previously had no assignments. Slots that left this
+/// root have none here, even when the move took them to another shadow tree.
+priv fn diff_slots(mut rt: js.Runtime, before: SlotSnapshot) {
+    if before.root.is_none() { return }
+    let at = rt.host.doc.at(before.root).first
+    let i: u64 = 0
     while at.is_some() {
         if is_slot(rt.host.doc, at) {
-            let now = slot_nodes(rt.host, at).len().to_u32()
-            let was = rt.host.dom.slot_counts.lookup(at.ix) ?? 0
-            if now != was {
-                rt.host.dom.slot_counts.insert(at.ix, now)
-                signal_slot(mut rt, at)
+            let now = slot_nodes(rt.host, at)
+            // Unchanged tree order is common (attribute writes and assign).
+            if i >= before.slots.len() || before.slots[i].0 != at {
+                i = 0
+                while i < before.slots.len() && before.slots[i].0 != at { i += 1 }
             }
+            let changed = if i == before.slots.len() { !now.is_empty() } else { before.slots[i].1 != now }
+            if changed { signal_slot(mut rt, at) }
+            i += 1
         }
-        at = rt.host.doc.next_in(at, top)
+        at = rt.host.doc.next_in(at, before.root)
+    }
+    for pair in before.slots {
+        if !pair.1.is_empty() && rt.host.doc.root_of(pair.0) != before.root { signal_slot(mut rt, pair.0) }
     }
 }
 
@@ -141,46 +163,49 @@ priv fn holds_slot(d: dom.Document, n: base.NodeId) -> bool {
     false
 }
 
-priv fn count_slot(mut rt: js.Runtime, slot: base.NodeId, more: bool) {
-    let was = rt.host.dom.slot_counts.lookup(slot.ix) ?? 0
-    rt.host.dom.slot_counts.insert(slot.ix, if more { was + 1 } else if was > 0 { was - 1 } else { 0 })
-    signal_slot(mut rt, slot)
-}
-
 /// A slot shows its own children while nothing is assigned to it, so their changes count.
 priv fn fallback_changed(mut rt: js.Runtime, parent: base.NodeId) {
     if is_slot(rt.host.doc, parent) && has_flag(rt.host.doc, rt.host.doc.root_of(parent), dom.F_SHADOW_ROOT) && slot_nodes(rt.host, parent).is_empty() { signal_slot(mut rt, parent) }
 }
 
+/// A light child can change only its own slot. A subtree containing slots
+/// can change which slot wins for every name in the shadow tree.
+priv fn tree_slots(h: Host, parent: base.NodeId, n: base.NodeId) -> SlotSnapshot {
+    if h.doc.shadows == 0 || !holds_slot(h.doc, n) { return SlotSnapshot {} }
+    slot_snapshot(h, shadow_tree(h.doc, parent))
+}
+
 priv fn slots_inserted(mut rt: js.Runtime, parent: base.NodeId, n: base.NodeId) {
-    if rt.host.doc.nodes[parent.ix].shadow.is_some() {
-        let s = slot_of(rt.host, n)
-        if s.is_some() { count_slot(mut rt, s, true) }
-    }
+    let s = slot_of(rt.host, n)
+    if s.is_some() { signal_slot(mut rt, s) }
     fallback_changed(mut rt, parent)
-    if holds_slot(rt.host.doc, n) {
-        let root = rt.host.doc.root_of(n)
-        if has_flag(rt.host.doc, root, dom.F_SHADOW_ROOT) { reassign(mut rt, root) }
-    }
 }
-priv fn slots_removed(mut rt: js.Runtime, parent: base.NodeId, n: base.NodeId, slot: base.NodeId) {
-    if slot.is_some() { count_slot(mut rt, slot, false) }
-    fallback_changed(mut rt, parent)
-    if holds_slot(rt.host.doc, n) {
-        let root = rt.host.doc.root_of(parent)
-        if has_flag(rt.host.doc, root, dom.F_SHADOW_ROOT) { reassign(mut rt, root) }
-        reassign(mut rt, n)
-    }
+
+/// Capture a name change before the attribute write, so even a displaced
+/// duplicate slot is compared using the ordinary first-slot rule.
+priv fn name_slots(h: Host, n: base.NodeId, name: base.Atom, ns: dom.Namespace) -> SlotSnapshot {
+    if name != base.atom.NAME || !(ns.ns is .None) || !is_slot(h.doc, n) { return SlotSnapshot {} }
+    let root = shadow_tree(h.doc, n)
+    if root.is_none() || has_flag(h.doc, root, dom.F_SHADOW_MANUAL_SLOTS) { return SlotSnapshot {} }
+    slot_snapshot(h, root)
 }
-priv fn slots_attr(mut rt: js.Runtime, n: base.NodeId, name: base.Atom, old: Option<str>, now: Option<str>) {
-    if (old ?? "") == (now ?? "") { return }
-    if name == base.atom.NAME && is_slot(rt.host.doc, n) {
-        let root = rt.host.doc.root_of(n)
-        if has_flag(rt.host.doc, root, dom.F_SHADOW_ROOT) { reassign(mut rt, root) }
-    } else if name == base.atom.SLOT {
-        let p = rt.host.doc.nodes[n.ix].parent
-        if p.is_some() && rt.host.doc.nodes[p.ix].shadow.is_some() { reassign(mut rt, rt.host.doc.nodes[p.ix].shadow) }
+
+priv fn slots_attr(mut rt: js.Runtime, n: base.NodeId, old: Option<dom.DomString>) {
+    let p = rt.host.doc.at(n).parent
+    if p.is_none() { return }
+    let root = rt.host.doc.at(p).shadow
+    if root.is_none() || has_flag(rt.host.doc, root, dom.F_SHADOW_MANUAL_SLOTS) { return }
+    let was = rt.host.doc.first_slot(root, (old ?? dom.DomString {}).bytes())
+    let now = slot_of(rt.host, n)
+    if was == now { return }
+    // Preserve tree order when two slots change in one attribute write.
+    if was.is_some() && now.is_some() && rt.host.doc.precedes(now, was) {
+        signal_slot(mut rt, now)
+        signal_slot(mut rt, was)
+        return
     }
+    if was.is_some() { signal_slot(mut rt, was) }
+    if now.is_some() { signal_slot(mut rt, now) }
 }
 
 pub fn Slottable_assigned_slot(rt: js.Runtime, this: base.NodeId) -> base.NodeId {
@@ -217,12 +242,19 @@ pub fn HTMLSlotElement_assigned_elements(rt: js.Runtime, this: base.NodeId, opti
 }
 
 pub fn HTMLSlotElement_assign(mut rt: js.Runtime, this: base.NodeId, nodes: Vec<ElementOrText>) {
+    let root = shadow_tree(rt.host.doc, this)
+    let before = slot_snapshot(rt.host, root)
     for n in rt.host.dom.manual.remove(this.ix) ?? [] { rt.host.dom.manual_slot.remove(n.ix) }
     let list: Vec<base.NodeId> = []
     for i in 0..nodes.len() {
         let n = match nodes[i] { .Element(x) => x, .Text(x) => x }
         if list.contains(n) { continue }
-        if rt.host.dom.manual_slot.remove(n.ix) is .Some(other) {
+        if rt.host.dom.manual_slot.lookup(n.ix) is .Some(other) {
+            // Transferring a manual assignment cannot change named distribution.
+            let other_root = shadow_tree(rt.host.doc, other)
+            if other_root != root && other_root.is_some() && has_flag(rt.host.doc, other_root, dom.F_SHADOW_MANUAL_SLOTS) && slot_of(rt.host, n) == other {
+                signal_slot(mut rt, other)
+            }
             let rest = rt.host.dom.manual.remove(other.ix) ?? []
             rest.retain { x => x != n }
             rt.host.dom.manual.insert(other.ix, move rest)
@@ -231,6 +263,5 @@ pub fn HTMLSlotElement_assign(mut rt: js.Runtime, this: base.NodeId, nodes: Vec<
         list.push(n)
     }
     rt.host.dom.manual.insert(this.ix, move list)
-    let root = rt.host.doc.root_of(this)
-    if has_flag(rt.host.doc, root, dom.F_SHADOW_ROOT) { reassign(mut rt, root) }
+    diff_slots(mut rt, before)
 }

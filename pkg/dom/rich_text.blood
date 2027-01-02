@@ -1,0 +1,63 @@
+namespace dom
+
+/// Private to rich-edit snapshots. Store each escape in its own value:
+/// fragment parsing can move nodes, synthesize attributes and join text.
+/// Escaping the introducer itself keeps adjacent encodings unambiguous.
+pub const RICH_ESCAPE: str = "\u{fdd0}"
+
+pub fn encode_rich_str(s: str) -> str from {} {
+    s.replace(RICH_ESCAPE, "\u{fdd0}0").replace("\x00", "\u{fdd0}1")
+}
+
+pub fn encode_rich_dom(value: DomString) -> str from {} {
+    if value.raw.is_empty() { return encode_rich_str(value.text) }
+    let out: Vec<u16> = []
+    let i: u64 = 0
+    while i < value.raw.len() {
+        let c = value.raw[i]
+        i += 1
+        if std.utf16.is_high_surrogate(c) && i < value.raw.len() && std.utf16.is_low_surrogate(value.raw[i]) {
+            out.push(c)
+            out.push(value.raw[i])
+            i += 1
+        } else if std.utf16.is_high_surrogate(c) || std.utf16.is_low_surrogate(c) {
+            out.push(0xFDD0)
+            for shift in [12u64, 8, 4, 0] { out.push(std.enc.hex_digit_upper((c.to_u64() >> shift) & 15).to_u16()) }
+        } else if c == 0 || c == 0xFDD0 {
+            out.push(0xFDD0)
+            out.push(if c == 0 { '1' } else { '0' })
+        } else { out.push(c) }
+    }
+    std.utf16.utf16_to_utf8_lossy(out)
+}
+
+/// Accept exactly four uppercase hex digits denoting a surrogate.
+priv fn rich_surrogate(u: [u16], start: u64) -> Option<u16> {
+    if start + 4 > u.len() || u[start] != 'D' { return .None }
+    let n: u16 = 0
+    for i in start..start+4 {
+        let c = u[i]
+        if c >= '0' && c <= '9' { n = (n << 4) | (c - '0') }
+        else if c >= 'A' && c <= 'F' { n = (n << 4) | (c - 'A' + 10) }
+        else { return .None }
+    }
+    if n >= 0xD800 && n <= 0xDFFF { .Some(n) } else { .None }
+}
+
+pub fn decode_rich_str(s: str) -> DomString from {} {
+    if !s.contains(RICH_ESCAPE) { return DomString { text: base.own(s) } }
+    let u = std.utf16.utf8_to_utf16(s)
+    let out: Vec<u16> = []
+    let i: u64 = 0
+    while i < u.len() {
+        let c = u[i]
+        i += 1
+        if c == 0xFDD0 && i < u.len() {
+            if u[i] == '0' { out.push(0xFDD0); i += 1; continue }
+            if u[i] == '1' { out.push(0); i += 1; continue }
+            if rich_surrogate(u, i) is .Some(unit) { out.push(unit); i += 4; continue }
+        }
+        out.push(c)
+    }
+    DomString.from_units(out)
+}

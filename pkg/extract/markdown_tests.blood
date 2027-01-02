@@ -167,3 +167,18 @@ test "nested lists use the first marker actually printed" {
         assert markdown(doc, .None, Options {}) == pair.1
     }
 }
+
+test "flat text keeps fallback for a distinct slot name with the same scalar projection" {
+    let d = dom.Document.new()
+    let host = el(mut d, d.root, "div", "")
+    let child = el(mut d, host, "span", "assigned")
+    let root = d.create_shadow(host, 0)
+    let first = el(mut d, root, "slot", "fallback")
+    let second = el(mut d, root, "slot", "unused")
+    d.set_attr(first, base.atom.NAME, "�")
+    let name = dom.DomString.from_units([0xd800])
+    let ns = dom.Namespace { ns: .None }
+    d.set_attr_in_owned(child, base.atom.SLOT, ns, base.NO_ATOM, name.text.clone(), name.raw)
+    d.set_attr_in_owned(second, base.atom.NAME, ns, base.NO_ATOM, move name.text, name.raw)
+    assert text(d, .None, Options {}) == "fallbackassigned"
+}

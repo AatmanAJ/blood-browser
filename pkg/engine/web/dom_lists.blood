@@ -74,20 +74,29 @@ priv fn refind(d: dom.Document, mut labels: LabelIndex, mut f: Found) {
         }
         return
     }
+    // Scalar class atoms narrow the search. Only queries containing a
+    // replacement character can match two different UTF-16 spellings.
+    let exact: Vec<dom.DomString> = if f.kind is .Classes && f.text != "" { dom_tokens(unpack_dom(f.text)) } else { [] }
     let root = f.root
     let at = d.next_in(root, root)
     while at.is_some() {
-        if d.nodes[at.ix].kind is .Element && wanted(d, at, f) { f.items.push(at) }
+        if d.nodes[at.ix].kind is .Element && wanted(d, at, f, exact) { f.items.push(at) }
         at = d.next_in(at, root)
     }
 }
 
-priv fn wanted(d: dom.Document, n: base.NodeId, f: Found) -> bool {
+priv fn wanted(d: dom.Document, n: base.NodeId, f: Found, exact: [dom.DomString]) -> bool {
     let e: view dom.Node = d.nodes[n.ix]
     match f.kind {
         .Classes => {
             if e.classes.is_empty() || f.classes.is_empty() { return false }
             for c in f.classes { if !e.classes.contains(c) && !(f.folded && folded_class(d, e, c)) { return false } }
+            if !exact.is_empty() {
+                let tokens = dom_tokens(d.dom_attr(n, base.atom.CLASS))
+                for c in exact {
+                    if !tokens.any({ t => same_token(c, t, f.folded) }) { return false }
+                }
+            }
             true
         }
         .Tag => {
@@ -187,32 +196,65 @@ pub fn split_tokens(s: str) -> Vec<str> {
     out
 }
 
-priv fn tokens_of(rt: js.Runtime, this: Handle) -> Vec<str> {
-    let t: view DOMTokenList = rt.host.slots.dom_token_list.at[this.ix]
-    split_tokens(attr_or_empty(rt.host.doc, t.on, t.attr))
+priv fn tokens_of(rt: js.Runtime, this: Handle) -> Vec<dom.DomString> {
+    dom_tokens(DOMTokenList_value(rt, this))
 }
 
-// The DOM already keeps class tokens in first-seen order on every attribute change.
+priv fn same_token(a: dom.DomString, b: dom.DomString, folded: bool) -> bool {
+    if a == b { return true }
+    if !folded || !std.text.eq_ignore_ascii_case(a.text, b.text) || a.raw.len() != b.raw.len() { return false }
+    // ASCII case folding cannot change surrogate positions or values.
+    for i in 0..a.raw.len() {
+        if a.raw[i] != b.raw[i] && a.raw[i] > 127 { return false }
+    }
+    true
+}
+
+priv fn dom_tokens(value: dom.DomString) -> Vec<dom.DomString> {
+    let out: Vec<dom.DomString> = []
+    if value.raw.is_empty() {
+        for token in split_tokens(value.text) { out.push(dom.DomString { text: token.clone() }) }
+        return out
+    }
+    let start: u64 = 0
+    for i in 0..value.raw.len() + 1 {
+        if i < value.raw.len() && (value.raw[i] > 127 || !is_space(value.raw[i].to_u8())) { continue }
+        if i > start {
+            let token = dom.DomString.from_units(value.raw[start..i])
+            if !out.contains(token) { out.push(move token) }
+        }
+        start = i + 1
+    }
+    out
+}
+
+// The scalar class index is sufficient unless the attribute has isolated units.
+priv fn indexed_classes(rt: js.Runtime, t: DOMTokenList) -> bool {
+    if t.attr != base.atom.CLASS { return false }
+    for a in rt.host.doc.at(t.on).attrs { if a.name == t.attr && a.ns is .None { return a.raw == 0 } }
+    true
+}
+
 pub fn DOMTokenList_length(rt: js.Runtime, this: Handle) -> u32 {
     let t: view DOMTokenList = rt.host.slots.dom_token_list.at[this.ix]
-    if t.attr == base.atom.CLASS { return rt.host.doc.nodes[t.on.ix].classes.len().to_u32() }
+    if indexed_classes(rt, t) { return rt.host.doc.nodes[t.on.ix].classes.len().to_u32() }
     tokens_of(rt, this).len().to_u32()
 }
 
-pub fn DOMTokenList_item(rt: js.Runtime, this: Handle, i: u32) -> Option<str> {
+pub fn DOMTokenList_item(rt: js.Runtime, this: Handle, i: u32) -> Option<dom.DomString> {
     let t: view DOMTokenList = rt.host.slots.dom_token_list.at[this.ix]
-    if t.attr == base.atom.CLASS {
+    if indexed_classes(rt, t) {
         let classes: [base.Atom] = rt.host.doc.nodes[t.on.ix].classes
         if i >= classes.len() { return .None }
-        return .Some(base.own(rt.host.doc.atoms.text(classes[i])))
+        return .Some(dom.DomString { text: base.own(rt.host.doc.atoms.text(classes[i])) })
     }
     tokens_of(rt, this).get_cloned(i.to_u64())
 }
 
-pub fn DOMTokenList_contains(rt: js.Runtime, this: Handle, token: str) -> bool {
+pub fn DOMTokenList_contains(rt: js.Runtime, this: Handle, token: dom.DomString) -> bool {
     let t: view DOMTokenList = rt.host.slots.dom_token_list.at[this.ix]
-    if t.attr == base.atom.CLASS {
-        if rt.host.doc.atoms.find(token) is .Some(a) { return a != base.NO_ATOM && rt.host.doc.nodes[t.on.ix].classes.contains(a) }
+    if indexed_classes(rt, t) {
+        if token.raw.is_empty() && rt.host.doc.atoms.find(token.text) is .Some(a) { return a != base.NO_ATOM && rt.host.doc.nodes[t.on.ix].classes.contains(a) }
         return false
     }
     tokens_of(rt, this).contains(token)
@@ -225,30 +267,34 @@ priv fn check_token(mut rt: js.Runtime, t: str) needs { jsjit.RunGenerated } fai
 }
 
 /// The update steps: an empty list doesn't make an attribute that wasn't there.
-priv fn write_tokens(mut rt: js.Runtime, this: Handle, list: Vec<str>) {
+priv fn write_tokens(mut rt: js.Runtime, this: Handle, list: Vec<dom.DomString>) {
     let n = rt.host.slots.dom_token_list.at[this.ix].on
     let a = rt.host.slots.dom_token_list.at[this.ix].attr
     if list.is_empty() && !rt.host.doc.has_attr(n, a) { return }
-    let text = std.text.join(list, " ")
-    change_attribute(mut rt, n, a, .Some(move text))
+    let text = dom.DomString {}
+    for i in 0..list.len() {
+        if i > 0 { text.append(dom.DomString { text: " " }) }
+        text.append(list[i])
+    }
+    put_dom_attr(mut rt, n, a, text.finish())
 }
 
-pub fn DOMTokenList_add(mut rt: js.Runtime, this: Handle, names: Vec<str>) needs { jsjit.RunGenerated } fails { js.Throw } {
-    for t in names { check_token(mut rt, t)? }
+pub fn DOMTokenList_add(mut rt: js.Runtime, this: Handle, names: Vec<dom.DomString>) needs { jsjit.RunGenerated } fails { js.Throw } {
+    for t in names { check_token(mut rt, t.text)? }
     let list = tokens_of(rt, this)
     for t in names { if !list.contains(t) { list.push(t.clone()) } }
     write_tokens(mut rt, this, list)
 }
 
-pub fn DOMTokenList_remove(mut rt: js.Runtime, this: Handle, names: Vec<str>) needs { jsjit.RunGenerated } fails { js.Throw } {
-    for t in names { check_token(mut rt, t)? }
+pub fn DOMTokenList_remove(mut rt: js.Runtime, this: Handle, names: Vec<dom.DomString>) needs { jsjit.RunGenerated } fails { js.Throw } {
+    for t in names { check_token(mut rt, t.text)? }
     let list = tokens_of(rt, this)
     list.retain { t => !names.contains(t) }
     write_tokens(mut rt, this, list)
 }
 
-pub fn DOMTokenList_toggle(mut rt: js.Runtime, this: Handle, token: str, force: Option<bool>) -> bool needs { jsjit.RunGenerated } fails { js.Throw } {
-    check_token(mut rt, token)?
+pub fn DOMTokenList_toggle(mut rt: js.Runtime, this: Handle, token: dom.DomString, force: Option<bool>) -> bool needs { jsjit.RunGenerated } fails { js.Throw } {
+    check_token(mut rt, token.text)?
     let list = tokens_of(rt, this)
     if list.contains(token) {
         if force is .Some(true) { return true }
@@ -257,21 +303,21 @@ pub fn DOMTokenList_toggle(mut rt: js.Runtime, this: Handle, token: str, force: 
         return false
     }
     if force is .Some(false) { return false }
-    list.push(base.own(token))
+    list.push(token.clone())
     write_tokens(mut rt, this, list)
     true
 }
 
-pub fn DOMTokenList_replace(mut rt: js.Runtime, this: Handle, token: str, with: str) -> bool needs { jsjit.RunGenerated } fails { js.Throw } {
-    if token.is_empty() || with.is_empty() { fail dom_error(mut rt, "SyntaxError", "The token provided must not be empty.") }
-    check_token(mut rt, token)?
-    check_token(mut rt, with)?
+pub fn DOMTokenList_replace(mut rt: js.Runtime, this: Handle, token: dom.DomString, with: dom.DomString) -> bool needs { jsjit.RunGenerated } fails { js.Throw } {
+    if token.text.is_empty() || with.text.is_empty() { fail dom_error(mut rt, "SyntaxError", "The token provided must not be empty.") }
+    check_token(mut rt, token.text)?
+    check_token(mut rt, with.text)?
     let list = tokens_of(rt, this)
     if !list.contains(token) { return false }
-    let out: Vec<str> = []
+    let out: Vec<dom.DomString> = []
     for t in list {
-        let x: view str = if t == token { with } else { t }
-        if !out.contains(x) { out.push(base.own(x)) }
+        let x = if t == token { with.clone() } else { t.clone() }
+        if !out.contains(x) { out.push(move x) }
     }
     write_tokens(mut rt, this, out)
     true
@@ -300,12 +346,12 @@ priv fn supported_tokens(tag: str, attr: str) -> Option<view str> {
     .None
 }
 
-pub fn DOMTokenList_value(rt: js.Runtime, this: Handle) -> str {
+pub fn DOMTokenList_value(rt: js.Runtime, this: Handle) -> dom.DomString {
     let t: view DOMTokenList = rt.host.slots.dom_token_list.at[this.ix]
-    base.own(attr_or_empty(rt.host.doc, t.on, t.attr))
+    rt.host.doc.dom_attr(t.on, t.attr)
 }
-pub fn DOMTokenList_set_value(mut rt: js.Runtime, this: Handle, v: str) {
+pub fn DOMTokenList_set_value(mut rt: js.Runtime, this: Handle, v: dom.DomString) {
     let n = rt.host.slots.dom_token_list.at[this.ix].on
     let a = rt.host.slots.dom_token_list.at[this.ix].attr
-    change_attribute(mut rt, n, a, .Some(base.own(v)))
+    put_dom_attr(mut rt, n, a, v)
 }

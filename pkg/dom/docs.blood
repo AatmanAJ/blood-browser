@@ -193,6 +193,22 @@ pub fn Document.child_at(d: Document, n: base.NodeId, i: u32) -> base.NodeId {
     at
 }
 
+/// Attribute values own mutable raw slots. Copies in the same document
+/// must be able to update those slots independently of the original.
+pub fn Document.clone_attrs(mut d: Document, n: base.NodeId) -> Vec<Attr> {
+    if d.nodes[n.ix].attrs.is_empty() { return [] }
+    let attrs = d.nodes[n.ix].attrs.clone()
+    for a in mut attrs {
+        if d.attr_raw_len(a) == 0 { a.raw = 0 }
+        else {
+            let bytes = d.raw_text[a.raw - 1].clone()
+            d.raw_text.push(move bytes)
+            a.raw = d.raw_text.len().to_u32()
+        }
+    }
+    move attrs
+}
+
 /// A copy of one node without its children, parent or shadow tree, owned by document `owner`.
 /// Scripts that have run stay so in the copy.
 pub fn Document.clone_one(mut d: Document, n: base.NodeId, owner: base.NodeId) -> base.NodeId {
@@ -204,8 +220,8 @@ pub fn Document.clone_one(mut d: Document, n: base.NodeId, owner: base.NodeId) -
     } else if d.is_element(n, base.atom.OPTION) && d.has_attr(n, base.atom.SELECTED) {
         flags |= F_CHECKED
     }
+    let attrs = d.clone_attrs(n)
     let src: view Node = d.nodes[n.ix]
-    let attrs: Vec<Attr> = if src.attrs.is_empty() { [] } else { src.attrs.clone() }
     let classes: Vec<base.Atom> = if src.classes.is_empty() { [] } else { src.classes.clone() }
     let text: str = if src.text.is_empty() { "" } else { src.text.clone() }
     let copy = Node {
@@ -223,6 +239,7 @@ pub fn Document.clone_one(mut d: Document, n: base.NodeId, owner: base.NodeId) -
     }
     if id != base.NO_ATOM { reindex_id(mut d, made, id) }
     if d.mixed.contains(n.ix) { let _ = d.mixed.insert(made.ix) }
+    if d.has_raw(n) { let data = d.data(n); d.keep_raw(made, data) }
     if template {
         let c = add(mut d, Node { kind: .Fragment, host: made, owner })
         d.nodes[made.ix].content = c
@@ -297,7 +314,9 @@ priv fn graft_one(mut d: Document, from: Document, n: base.NodeId) -> base.NodeI
     let e: view Node = from.nodes[n.ix]
     let attrs: Vec<Attr> = Vec.with_capacity(e.attrs.len())
     for a in e.attrs {
+        let raw = if from.attr_raw_len(a) != 0 { d.raw_text.push(from.raw_text[a.raw - 1].clone()); d.raw_text.len().to_u32() } else { 0 }
         attrs.push(Attr {
+            raw
             name: d.atoms.intern(from.atoms.text(a.name)), value: a.value.clone(), ns: a.ns
             prefix: d.atoms.intern(from.atoms.text(a.prefix)), uri: d.atoms.intern(from.atoms.text(a.uri))
         })
@@ -308,10 +327,26 @@ priv fn graft_one(mut d: Document, from: Document, n: base.NodeId) -> base.NodeI
     if e.kind is .Element {
         let id = d.create_element_with(name, e.ns, prefix, move attrs)
         d.nodes[id.ix].uri = uri
+        if from.has_raw(n) { d.keep_raw(id, from.data(n)) }
         if from.mixed.contains(n.ix) { let _ = d.mixed.insert(id.ix) }
         return id
     }
-    add(mut d, Node { kind: e.kind, name, text: e.text.clone() })
+    if e.kind is .Attribute {
+        let made = d.create_attr(name, Namespace { ns: e.ns, uri }, prefix, d.root)
+        let slot = e.raw
+        if from.attached_attr(n) is .Some(a) {
+            d.nodes[made.ix].text = a.value.clone()
+            slot = a.raw
+        } else { d.nodes[made.ix].text = e.text.clone() }
+        if raw_slot_len(from, slot) != 0 {
+            d.raw_text.push(from.raw_text[slot - 1].clone())
+            d.nodes[made.ix].raw = d.raw_text.len().to_u32()
+        }
+        return made
+    }
+    let made = add(mut d, Node { kind: e.kind, name, text: e.text.clone() })
+    if from.has_raw(n) { d.keep_raw(made, from.data(n)) }
+    made
 }
 
 pub const HTML_NS: str = "http://www.w3.org/1999/xhtml"

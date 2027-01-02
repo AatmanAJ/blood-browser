@@ -53,27 +53,12 @@ priv struct FormState {
     checked: bool = false
 }
 
-priv fn history_input_value(h: Host, n: base.NodeId) -> str {
-    let t = input_type(h.doc, n)
-    if (t == "radio" || t == "checkbox") && !has_html(h.doc, n, "value") { return "on" }
-    if h.html_api.fields.get_view(html_key(h, n)) is .Some(i) {
-        let f = h.html_api.data[i.to_owned()]
-        if f.dirty { return input_clean(h.doc, n, t, f.value) }
-    }
-    input_clean(h.doc, n, t, base.own(ha(h.doc, n, "value")))
-}
-
-priv fn history_textarea_value(h: Host, n: base.NodeId) -> str {
-    if h.html_api.fields.get_view(html_key(h, n)) is .Some(i) {
-        let f = h.html_api.data[i.to_owned()]
-        if f.dirty { return f.value.clone() }
-    }
-    html_lf(child_text(h.doc, n))
-}
-
-priv fn history_set_value(mut h: Host, n: base.NodeId, value: str) {
-    let v = if html_tag(h.doc, n) == "textarea" { html_lf(value) } else { input_clean(h.doc, n, input_type(h.doc, n), value) }
-    field_set(mut h, n, move v, false)
+priv fn history_set_value(mut h: Host, n: base.NodeId, saved: str) {
+    let value = unpack_dom(saved)
+    let text = if html_tag(h.doc, n) == "textarea" { html_lf(value.text) } else { input_clean(h.doc, n, input_type(h.doc, n), value.text) }
+    let v = clean_dom_value(value, move text)
+    h.doc.keep_raw(n, v)
+    field_set(mut h, n, move v.text, false)
 }
 
 /// Keep only a small, safe subset of form state in a same-origin history entry.
@@ -157,7 +142,7 @@ priv fn save_form_state(mut h: Host) {
             if control { left -= 1 }
             if control && form_restorable(h.doc, at) {
                 let tag = html_tag(h.doc, at)
-                let value = if tag == "textarea" { history_textarea_value(h, at) } else { history_input_value(h, at) }
+                let value = pack_dom(control_data(h, at, tag == "textarea"))
                 let ident = form_identity(h.doc, at, ordinal)
                 if ident.len() <= MAX_FORM_IDENT && value.len() <= MAX_FORM_VALUE && bytes.saturating_add(ident.len()).saturating_add(value.len()) <= MAX_FORM_BYTES {
                     let state_bytes = ident.len().saturating_add(value.len())
@@ -192,9 +177,9 @@ priv fn restore_form_state(mut h: Host, form: [FormState]) {
                 let state = form[saved]
                 if state.tag == tag && state.ident == ident && state.ordinal == ordinal &&
                     (tag != "input" || state.kind == input_type(h.doc, at)) {
-                if tag == "textarea" { history_set_value(mut h, at, state.value.clone()) }
+                if tag == "textarea" { history_set_value(mut h, at, state.value) }
                 else if state.kind is "checkbox" | "radio" { HTMLInputElement_set_checked(mut h.doc, at, state.checked) }
-                else { history_set_value(mut h, at, state.value.clone()) }
+                else { history_set_value(mut h, at, state.value) }
                     saved += 1
                 }
             }

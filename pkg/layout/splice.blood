@@ -240,7 +240,7 @@ priv fn splice(mut c:Ctx,mut p:Plan,d:dom.Document,s:css.Styles,mut db:fonts.Fon
         if !skipped { pseudo(mut c,mut b,d,s,at,n,.Before,hold.0,hold.1) }
         let inner = inside(d,n)
         stack.push(Frame { next:if skipped { base.NO_NODE } else { inner.next },box:at,made:at,el:n,style:pool,cb_abs:hold.0,cb_fix:hold.1,
-            host:inner.host,slot:std.mem.take(mut inner.slot) })
+            host:inner.host })
         walk_nodes(mut c,mut b,d,s,replaced,mut stack)
         for u in list { if !c.kept.contains(u) { bury_all(mut c,d,s,u) } }
         for u in shells { bury(mut c,u) }

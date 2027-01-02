@@ -77,8 +77,8 @@ priv fn clone_option(mut d: dom.Document, option: base.NodeId, target: base.Node
         let name = d.at(id).name
         if ns is .Html && tag_info(name).tag is .Script | .Frame | .Iframe | .Embed | .Object { continue }
         if ns is .Svg && name == base.atom.SCRIPT { continue }
-        let cost = 192 + d.at(id).text.len()
-        for a in d.at(id).attrs { cost += 48 + a.value.len() }
+        let cost = 192 + d.at(id).text.len() + d.raw_len(id)
+        for a in d.at(id).attrs { cost += 48 + a.value.len() + d.attr_raw_len(a) }
         if cost > budget {
             budget = 0
             return
@@ -86,7 +86,7 @@ priv fn clone_option(mut d: dom.Document, option: base.NodeId, target: base.Node
         budget -= cost
         let copy = base.NO_NODE
         if d.at(id).kind is .Element {
-            let attrs = d.at(id).attrs.clone()
+            let attrs = d.clone_attrs(id)
             let prefix = d.at(id).prefix
             copy = d.create_element_with(name, ns, prefix, move attrs)
             let child = serial_first(d, d.at(id))
@@ -106,6 +106,7 @@ priv fn clone_option(mut d: dom.Document, option: base.NodeId, target: base.Node
                 }
                 _ => { continue }
             }
+            if d.has_raw(id) { let data = d.data(id); d.keep_raw(copy, data) }
         }
         // Filtered copies may omit entire subtrees. Record the exact source
         // for registry, shadow and upgrade steps on a deep DOM clone.

@@ -143,6 +143,24 @@ test "history: a full entry allocates no list of surplus controls" {
     assert used[1] == used[0]
     }
 }
+
+test "history restores exact units for input and textarea" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    let _ = p.set_content("<input id=i><textarea id=t></textarea>", "https://history.test/one")
+    p.wait(.Load, 1000)?
+    let _ = p.evaluate("var [hi,lo]='😀'.split(''); i.value=hi+'�'; t.value=lo; 1")?
+    journal_scroll(mut p.host)
+    let .Some(j) = p.host.journals.get_view(0) else { assert false; return }
+    let .Some(e) = j.entry(0, j.at) else { assert false; return }
+    let saved = e.to_owned()
+    let _ = p.evaluate("i.value=t.value=''; 1")?
+    restore_form_state(mut p.host, saved.form)
+    assert p.evaluate("i.value===hi+'�' && t.value===lo")? == "true"
+    }
+}
+
 /// Do `script`, answer the request that comes of it and say what that was.
 priv fn fetched_by(mut p: Page, script: str, redirected: bool = false) -> str needs { jsjit.RunGenerated } {
     p.host.io.tap.held.clear()

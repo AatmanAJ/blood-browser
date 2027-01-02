@@ -342,8 +342,8 @@ priv fn run_reaction(mut rt: js.Runtime, n: base.NodeId, r: Reaction) needs { js
         }
         .Attribute { name, old, now, ns } => {
             args.push(rt.str(name))
-            args.push(text_or_null(mut rt, old))
-            args.push(text_or_null(mut rt, now))
+            args.push(attr_or_null(mut rt, old))
+            args.push(attr_or_null(mut rt, now))
             args.push(text_or_null(mut rt, ns))
         }
         _ => return
@@ -355,17 +355,22 @@ priv fn run_reaction(mut rt: js.Runtime, n: base.NodeId, r: Reaction) needs { js
     let _ = call_reporting(mut rt, f, this, args)
 }
 
+/// Reactions can run after another write. Decode the value saved at enqueue time.
+priv fn attr_or_null(mut rt: js.Runtime, saved: Option<str>) -> js.Value {
+    if saved is .Some(s) { web.bind.dom_string(mut rt, unpack_dom(s)) } else { js.NULL }
+}
+
 priv fn text_or_null(mut rt: js.Runtime, s: Option<str>) -> js.Value { if s is .Some(t) { rt.str(t) } else { js.NULL } }
 priv fn wrap_or_null(mut rt: js.Runtime, n: base.NodeId) -> js.Value needs { jsjit.RunGenerated } { if n.is_none() { js.NULL } else { wrap_node(mut rt, n) } }
 
-priv fn watch_attr(mut rt: js.Runtime, n: base.NodeId, d: u32, name: base.Atom, ns: dom.Namespace, old: Option<str>, now: Option<str>) {
+priv fn watch_attr(mut rt: js.Runtime, n: base.NodeId, d: u32, name: base.Atom, ns: dom.Namespace, old: Option<dom.DomString>, now: Option<dom.DomString>) {
     let def: view Definition = rt.host.dom.custom.defs[d]
     if def.callbacks[CB_ATTRIBUTE].is_null() || !def.observed.contains(rt.host.doc.atoms.text(name)) { return }
     let uri = base.own(rt.host.doc.ns_uri(ns.ns, ns.uri))
     let r: Reaction = .Attribute {
         name: base.own(rt.host.doc.atoms.text(name))
-        old: if old is .Some(x) { .Some(base.own(x)) } else { .None }
-        now: if now is .Some(x) { .Some(base.own(x)) } else { .None }
+        old: if old is .Some(x) { .Some(pack_dom(x)) } else { .None }
+        now: if now is .Some(x) { .Some(pack_dom(x)) } else { .None }
         ns: if uri.is_empty() { .None } else { .Some(move uri) }
     }
     enqueue(mut rt, n, move r)
@@ -383,7 +388,7 @@ priv fn upgrade(mut rt: js.Runtime, n: base.NodeId, d: u32) needs { jsjit.RunGen
         let a: view dom.Attr = rt.host.doc.nodes[n.ix].attrs[i]
         let name = a.name
         let ns = dom.Namespace { ns: a.ns, uri: a.uri }
-        let v = a.value.clone()
+        let v = rt.host.doc.attr_data(a)
         watch_attr(mut rt, n, d, name, ns, .None, .Some(move v))
     }
     if rt.host.doc.is_connected(n) { enqueue_call(mut rt, n, CB_CONNECTED) }
@@ -553,7 +558,7 @@ priv fn custom_adopted(mut rt: js.Runtime, n: base.NodeId, old: base.NodeId, now
     }
 }
 
-priv fn custom_attr(mut rt: js.Runtime, n: base.NodeId, name: base.Atom, ns: dom.Namespace, old: Option<str>, now: Option<str>) {
+priv fn custom_attr(mut rt: js.Runtime, n: base.NodeId, name: base.Atom, ns: dom.Namespace, old: Option<dom.DomString>, now: Option<dom.DomString>) {
     let .Some(d) = rt.host.dom.custom.of_node.lookup(n.ix) else { return }
     watch_attr(mut rt, n, d, name, ns, old, now)
 }

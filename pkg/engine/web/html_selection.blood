@@ -35,23 +35,19 @@ priv fn select_range(mut rt: js.Runtime, n: base.NodeId, start: u32, end: u32, d
     }
 }
 
-priv fn replace_range(mut rt: js.Runtime, n: base.NodeId, s: str, start: u32, end: u32, mode: SelectionMode) needs { jsjit.RunGenerated } fails { js.Throw } {
+priv fn replace_range(mut rt: js.Runtime, n: base.NodeId, s: dom.DomString, start: u32, end: u32, mode: SelectionMode) needs { jsjit.RunGenerated } fails { js.Throw } {
     if !text_control(rt.host.doc, n) { let why = "The input element's type ('${input_type(rt.host.doc, n)}') does not support selection."; fail dom_error(mut rt, "InvalidStateError", why) }
     if start > end { fail html_error(mut rt, "IndexSizeError") }
     let old = selection(rt, n)
-    let source = control_text(rt, n)
-    let v = rt.str(source)
-    let len = rt.str_len(v)
+    let area = html_tag(rt.host.doc, n) == "textarea"
+    let source = control_value(rt, n, area)
+    let len = html_units(source.text)
     let a = std.num.min(start, len)
     let b = std.num.min(end, len)
-    let left = rt.substring(v, 0, a)
-    let right = rt.substring(v, b, len)
-    let text = rt.to_utf8(left)
-    text.push(s)
-    text.push(rt.to_utf8(right))
-    if html_tag(rt.host.doc, n) == "textarea" { HTMLTextAreaElement_set_value(mut rt, n, text) }
+    let text = source.splice(a, b, s)
+    if area { HTMLTextAreaElement_set_value(mut rt, n, text) }
     else { HTMLInputElement_set_value(mut rt, n, text)? }
-    let after = std.num.min(a.to_u64() + html_units(s).to_u64(), 0xffffffff).to_u32()
+    let after = std.num.min(a.to_u64() + html_units(s.text).to_u64(), 0xffffffff).to_u32()
     let x = a
     let y = after
     match mode {
@@ -116,11 +112,11 @@ pub fn HTMLInputElement_select(mut rt: js.Runtime, this: base.NodeId) needs { js
 pub fn HTMLInputElement_set_selection_range(mut rt: js.Runtime, this: base.NodeId, start: u32, end: u32, direction: Option<str>) needs { jsjit.RunGenerated } fails { js.Throw } {
     select_range(mut rt, this, start, end, direction ?? "none")?
 }
-pub fn HTMLInputElement_set_range_text(mut rt: js.Runtime, this: base.NodeId, replacement: str) needs { jsjit.RunGenerated } fails { js.Throw } {
+pub fn HTMLInputElement_set_range_text(mut rt: js.Runtime, this: base.NodeId, replacement: dom.DomString) needs { jsjit.RunGenerated } fails { js.Throw } {
     let r = selection(rt, this)
     replace_range(mut rt, this, replacement, r.0, r.1, .Preserve)?
 }
-pub fn HTMLInputElement_set_range_text_2(mut rt: js.Runtime, this: base.NodeId, replacement: str, start: u32, end: u32, mode: SelectionMode) needs { jsjit.RunGenerated } fails { js.Throw } {
+pub fn HTMLInputElement_set_range_text_2(mut rt: js.Runtime, this: base.NodeId, replacement: dom.DomString, start: u32, end: u32, mode: SelectionMode) needs { jsjit.RunGenerated } fails { js.Throw } {
     replace_range(mut rt, this, replacement, start, end, mode)?
 }
 
@@ -131,10 +127,10 @@ pub fn HTMLTextAreaElement_select(mut rt: js.Runtime, this: base.NodeId) needs {
 pub fn HTMLTextAreaElement_set_selection_range(mut rt: js.Runtime, this: base.NodeId, start: u32, end: u32, direction: Option<str>) needs { jsjit.RunGenerated } fails { js.Throw } {
     select_range(mut rt, this, start, end, direction ?? "none")?
 }
-pub fn HTMLTextAreaElement_set_range_text(mut rt: js.Runtime, this: base.NodeId, replacement: str) needs { jsjit.RunGenerated } fails { js.Throw } {
+pub fn HTMLTextAreaElement_set_range_text(mut rt: js.Runtime, this: base.NodeId, replacement: dom.DomString) needs { jsjit.RunGenerated } fails { js.Throw } {
     let r = selection(rt, this)
     replace_range(mut rt, this, replacement, r.0, r.1, .Preserve)?
 }
-pub fn HTMLTextAreaElement_set_range_text_2(mut rt: js.Runtime, this: base.NodeId, replacement: str, start: u32, end: u32, mode: SelectionMode) needs { jsjit.RunGenerated } fails { js.Throw } {
+pub fn HTMLTextAreaElement_set_range_text_2(mut rt: js.Runtime, this: base.NodeId, replacement: dom.DomString, start: u32, end: u32, mode: SelectionMode) needs { jsjit.RunGenerated } fails { js.Throw } {
     replace_range(mut rt, this, replacement, start, end, mode)?
 }

@@ -518,3 +518,32 @@ test "a float whose margins take back its width still gives its container height
     let _ = add(mut p,n,move f)
     assert rect(solve(p),n).h == 41.0
 }
+
+test "layout distributes only matching DOMString slot names" {
+    let d = dom.Document.new()
+    let h = d.create_element("div")
+    d.append(d.root, h)
+    let root = d.create_shadow(h, 0)
+    let slot = d.create_element("slot")
+    d.append(root, slot)
+    let name = dom.DomString.from_units([0xd800])
+    let ns = dom.Namespace { ns: .None }
+    d.set_attr_in_owned(slot, base.atom.NAME, ns, base.NO_ATOM, name.text.clone(), name.raw)
+    let nodes: Vec<base.NodeId> = []
+    for unit in [0xFFFDu16, 0xD800, 0xD801, 0xD800] {
+        let child = d.create_element("div")
+        let value = dom.DomString.from_units([unit])
+        d.set_attr_in_owned(child, base.atom.SLOT, ns, base.NO_ATOM, move value.text, value.raw)
+        d.append(h, child)
+        nodes.push(child)
+    }
+    let engine = css.Engine.new(css.Media {})
+    let styles = engine.style_all(mut d)
+    let db = fonts.FontDb.new()
+    let t = run(d, styles, mut db, Map.new(), Options { viewport:base.Size { w:400.0,h:300.0 } })
+    for i in 0..nodes.len() {
+        let assigned = i == 1 || i == 3
+        assert css.assigned_slot(d, nodes[i]).is_some() == assigned
+        assert t.boxes.any({ b => b.node == nodes[i] }) == assigned
+    }
+}

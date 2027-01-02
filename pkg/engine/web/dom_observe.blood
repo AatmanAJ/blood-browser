@@ -37,8 +37,9 @@ pub struct MutationRecord {
     prev: base.NodeId = base.NO_NODE
     next: base.NodeId = base.NO_NODE
     name: base.Atom = base.NO_ATOM
-    ns: Option<dom.Namespace> = .None
-    old: Option<str> = .None
+    ns: str = ""
+    old: Vec<u8> = []
+    has_old: bool = false
 }
 
 const REC_CHILDREN: u8 = 0
@@ -180,11 +181,12 @@ priv fn nodes_of(list: [base.NodeId]) -> Vec<base.NodeId> {
     out
 }
 
-priv fn record_attr(mut rt: js.Runtime, target: base.NodeId, name: base.Atom, ns: dom.Namespace, old: Option<str>) {
+priv fn record_attr(mut rt: js.Runtime, target: base.NodeId, name: base.Atom, ns: dom.Namespace, old: Option<dom.DomString>) {
     let who = interested(rt.host, target, REC_ATTR, name, ns.ns is .None)
     for w in who {
-        let was: Option<str> = if w.old && old is .Some(o) { .Some(base.own(o)) } else { .None }
-        enqueue_record(mut rt, w.observer, MutationRecord { kind: REC_ATTR, target, name, ns: .Some(ns), old: move was })
+        let was: Vec<u8> = if w.old && old is .Some(o) { o.bytes() } else { [] }
+        let uri = base.own(rt.host.doc.ns_uri(ns.ns, ns.uri))
+        enqueue_record(mut rt, w.observer, MutationRecord { kind: REC_ATTR, target, name, ns: move uri, old: move was, has_old: w.old && old.is_some() })
     }
 }
 
@@ -192,8 +194,8 @@ priv fn record_attr(mut rt: js.Runtime, target: base.NodeId, name: base.Atom, ns
 priv fn record_text(mut rt: js.Runtime, target: base.NodeId) {
     let who = interested(rt.host, target, REC_TEXT, base.NO_ATOM, true)
     for w in who {
-        let was: Option<str> = if w.old { .Some(rt.host.doc.at(target).text.clone()) } else { .None }
-        enqueue_record(mut rt, w.observer, MutationRecord { kind: REC_TEXT, target, old: move was })
+        let was: Vec<u8> = if w.old { rt.host.doc.data_bytes(target) } else { [] }
+        enqueue_record(mut rt, w.observer, MutationRecord { kind: REC_TEXT, target, old: move was, has_old: w.old })
     }
 }
 
@@ -239,6 +241,23 @@ priv fn notify_observers(mut rt: js.Runtime) needs { jsjit.RunGenerated } {
     let list = std.mem.take(mut rt.host.dom.notify)
     list.sort_by { a, b => rt.host.slots.mutation_observer.at[a.ix].number.cmp(rt.host.slots.mutation_observer.at[b.ix].number) }
     let signals = std.mem.take(mut rt.host.dom.signals)
+    // Until parsing finishes, remember which children have already been
+    // reported in this realm. The parser can append more between scripts.
+    if (!signals.is_empty() || !rt.host.dom.slot_counts.is_empty()) && tracking_parser_slots(rt.host) {
+        rt.host.view.scripts.slots = true
+        if !rt.host.dom.slot_counts.is_empty() {
+            let changed = collect_slot_transfers(rt.host, mut signals)
+            // Replace the whole batch, including slots that lost their last child.
+            let stale: Vec<u32> = []
+            for child in rt.host.dom.slot_counts.keys_view() {
+                if rt.host.dom.slot_counts.lookup(child) is .Some(ix) && changed.contains(ix) { stale.push(child) }
+            }
+            for child in stale { let _ = rt.host.dom.slot_counts.remove(child) }
+        }
+        for slot in signals {
+            for child in slot_nodes(rt.host, slot) { rt.host.dom.slot_counts.insert(child.ix, slot.ix) }
+        }
+    }
     for o in list {
         let records = std.mem.take(mut rt.host.slots.mutation_observer.at[o.ix].queue)
         let ended: Vec<base.NodeId> = []
@@ -284,10 +303,11 @@ pub fn MutationRecord_attribute_name(rt: js.Runtime, this: Handle) -> Option<str
     .Some(base.own(rt.host.doc.atoms.text(r.name)))
 }
 pub fn MutationRecord_attribute_namespace(rt: js.Runtime, this: Handle) -> Option<str> {
-    if rt.host.slots.mutation_record.at[this.ix].ns is .Some(ns) {
-        let t = base.own(rt.host.doc.ns_uri(ns.ns, ns.uri))
-        if !t.is_empty() { return .Some(move t) }
-    }
-    .None
+    let ns = rt.host.slots.mutation_record.at[this.ix].ns.clone()
+    if ns.is_empty() { .None } else { .Some(move ns) }
 }
-pub fn MutationRecord_old_value(rt: js.Runtime, this: Handle) -> Option<str> { rt.host.slots.mutation_record.at[this.ix].old.clone() }
+pub fn MutationRecord_old_value(mut rt: js.Runtime, this: Handle) -> js.Value {
+    if !rt.host.slots.mutation_record.at[this.ix].has_old { return js.NULL }
+    let old = rt.host.slots.mutation_record.at[this.ix].old.clone()
+    rt.str_wtf8(old)
+}

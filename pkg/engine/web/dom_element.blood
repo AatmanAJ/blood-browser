@@ -27,9 +27,9 @@ pub fn Element_get_attribute_names(d: dom.Document, this: base.NodeId) -> Vec<st
     for a in d.nodes[this.ix].attrs { out.push(qualified(d, a.prefix, a.name)) }
     out
 }
-pub fn Element_get_attribute(d: dom.Document, this: base.NodeId, name: str) -> Option<str> {
+pub fn Element_get_attribute(d: dom.Document, this: base.NodeId, name: str) -> Option<dom.DomString> {
     let i = if has_upper(name) { find_attr(d, this, attr_name(d, this, name))? } else { find_attr(d, this, name)? }
-    .Some(d.nodes[this.ix].attrs[i].value.clone())
+    .Some(d.attr_data(d.nodes[this.ix].attrs[i]))
 }
 pub fn Element_has_attribute(d: dom.Document, this: base.NodeId, name: str) -> bool {
     if has_upper(name) { find_attr(d, this, attr_name(d, this, name)).is_some() } else { find_attr(d, this, name).is_some() }
@@ -44,9 +44,9 @@ priv fn attr_ns(d: dom.Document, n: base.NodeId, ns: Option<str>, name: str) -> 
     }
     .None
 }
-pub fn Element_get_attribute_ns(d: dom.Document, this: base.NodeId, ns: Option<str>, name: str) -> Option<str> {
+pub fn Element_get_attribute_ns(d: dom.Document, this: base.NodeId, ns: Option<str>, name: str) -> Option<dom.DomString> {
     let i = attr_ns(d, this, ns, name)?
-    .Some(d.nodes[this.ix].attrs[i].value.clone())
+    .Some(d.attr_data(d.nodes[this.ix].attrs[i]))
 }
 pub fn Element_has_attribute_ns(d: dom.Document, this: base.NodeId, ns: Option<str>, name: str) -> bool { attr_ns(d, this, ns, name).is_some() }
 
@@ -54,10 +54,10 @@ pub fn Element_set_attribute(mut rt: js.Runtime, this: base.NodeId, name: str, v
     if !valid_attribute_name(name) { fail dom_error(mut rt, "InvalidCharacterError", "'$name' is not a valid attribute name") }
     if !has_upper(name) {
         let value = attribute_text(mut rt, this, name, true, v)?
-        if !attrs_watched(rt) && rt.host.doc.shadows == 0 && !name.contains(":") {
+        if value.raw.is_empty() && !attrs_watched(rt) && rt.host.doc.shadows == 0 && !name.contains(":") {
             let a = rt.host.doc.atoms.intern(name)
             if a != base.atom.OPEN && a != base.atom.TYPE {
-                if rt.host.doc.set_attr_plain_owned(this, a, move value) {
+                if rt.host.doc.set_attr_plain_owned(this, a, move value.text) {
                     event_attribute_changed(mut rt, this, a)
                     rt.host.attr_changed(this, a)
                     queue_images(mut rt)
@@ -101,7 +101,7 @@ priv fn write_attr_at(mut rt: js.Runtime, n: base.NodeId, i: u64, value: str) {
     put_attr(mut rt, n, name, ns, prefix, value)
 }
 
-priv fn write_attr_at_owned(mut rt: js.Runtime, n: base.NodeId, i: u64, move value: str) {
+priv fn write_attr_at_owned(mut rt: js.Runtime, n: base.NodeId, i: u64, move value: dom.DomString) {
     let a: view dom.Attr = rt.host.doc.nodes[n.ix].attrs[i]
     let name = a.name
     let ns = dom.Namespace { ns: a.ns, uri: a.uri }
@@ -113,7 +113,7 @@ pub fn Element_set_attribute_ns(mut rt: js.Runtime, this: base.NodeId, ns: Optio
     let q = extract_name(mut rt, ns, name, false)?
     let local = base.own(rt.host.doc.atoms.text(q.name))
     let value = attribute_text(mut rt, this, local, q.ns.ns is .None, v)?
-    put_attr(mut rt, this, q.name, q.ns, q.prefix, value)
+    put_attr_owned(mut rt, this, q.name, q.ns, q.prefix, move value)
 }
 
 priv fn drop_attr_at(mut rt: js.Runtime, n: base.NodeId, i: u64) {
@@ -190,8 +190,9 @@ priv fn detach_attr_node(mut rt: js.Runtime, n: base.NodeId, name: base.Atom, ns
         let x = list[i]
         let e: view dom.Node = rt.host.doc.nodes[x.ix]
         if e.name != name || e.ns != ns.ns || e.uri != ns.uri { continue }
-        let v = attr_node_value(rt.host.doc, x)
-        rt.host.doc.nodes[x.ix].text = move v
+        let v = Attr_value(rt.host.doc, x)
+        rt.host.doc.keep_raw(x, v)
+        rt.host.doc.nodes[x.ix].text = move v.text
         rt.host.doc.nodes[x.ix].host = base.NO_NODE
         let _ = try list.remove(i)
         break
@@ -200,31 +201,33 @@ priv fn detach_attr_node(mut rt: js.Runtime, n: base.NodeId, name: base.Atom, ns
 }
 
 pub fn attr_node_value(d: dom.Document, a: base.NodeId) -> str {
-    let e: view dom.Node = d.nodes[a.ix]
-    if e.host.is_none() { return e.text.clone() }
-    if find_attr_ns(d, e.host, dom.Namespace { ns: e.ns, uri: e.uri }, e.name) is .Some(i) { return d.nodes[e.host.ix].attrs[i].value.clone() }
-    ""
+    if d.attached_attr(a) is .Some(entry) { return entry.value.clone() }
+    d.at(a).text.clone()
 }
 
-pub fn set_attr_node_value(mut rt: js.Runtime, a: base.NodeId, v: str) {
+pub fn set_attr_node_value(mut rt: js.Runtime, a: base.NodeId, v: dom.DomString) {
     let host = rt.host.doc.nodes[a.ix].host
     if host.is_none() {
-        rt.host.doc.nodes[a.ix].text = base.own(v)
+        rt.host.doc.keep_raw(a, v)
+        rt.host.doc.nodes[a.ix].text = v.text.clone()
         return
     }
     let e: view dom.Node = rt.host.doc.nodes[a.ix]
     let name = e.name
     let ns = dom.Namespace { ns: e.ns, uri: e.uri }
     let prefix = e.prefix
-    put_attr(mut rt, host, name, ns, prefix, v)
+    put_attr_owned(mut rt, host, name, ns, prefix, v.clone())
 }
 
 pub fn Attr_namespace_uri(d: dom.Document, this: base.NodeId) -> Option<str> { ns_text(d, this) }
 pub fn Attr_prefix(d: dom.Document, this: base.NodeId) -> Option<str> { prefix_text(d, this) }
 pub fn Attr_local_name(mut rt: js.Runtime, this: base.NodeId) -> js.Value { name_value(mut rt, rt.host.doc.nodes[this.ix].name) }
 pub fn Attr_name(d: dom.Document, this: base.NodeId) -> str { qualified(d, d.nodes[this.ix].prefix, d.nodes[this.ix].name) }
-pub fn Attr_value(d: dom.Document, this: base.NodeId) -> str { attr_node_value(d, this) }
-pub fn Attr_set_value(mut rt: js.Runtime, this: base.NodeId, v: str) { set_attr_node_value(mut rt, this, v) }
+pub fn Attr_value(d: dom.Document, this: base.NodeId) -> dom.DomString {
+    if d.attached_attr(this) is .Some(a) { return d.attr_data(a) }
+    d.data(this)
+}
+pub fn Attr_set_value(mut rt: js.Runtime, this: base.NodeId, v: dom.DomString) { set_attr_node_value(mut rt, this, v) }
 pub fn Attr_owner_element(d: dom.Document, this: base.NodeId) -> base.NodeId { d.nodes[this.ix].host }
 pub fn Attr_specified(this: base.NodeId) -> bool { true }
 
@@ -243,9 +246,9 @@ pub fn Element_set_attribute_node(mut rt: js.Runtime, this: base.NodeId, attr: b
     let name = e.name
     let ns = dom.Namespace { ns: e.ns, uri: e.uri }
     let prefix = e.prefix
-    let given = e.text.clone()
+    let given = rt.host.doc.data(attr)
     let local = base.own(rt.host.doc.atoms.text(name))
-    let v = if rt.host.view.csp.is_empty() { js.UNDEFINED } else { rt.str(given) }
+    let v = if rt.host.view.csp.is_empty() { js.UNDEFINED } else { web.bind.dom_string(mut rt, given) }
     let value = if v.is_undefined() { given } else { attribute_text(mut rt, this, local, ns.ns is .None, v)? }
     let old = base.NO_NODE
     if find_attr_ns(rt.host.doc, this, ns, name) is .Some(i) {
@@ -255,7 +258,7 @@ pub fn Element_set_attribute_node(mut rt: js.Runtime, this: base.NodeId, attr: b
     }
     let owner = rt.host.doc.nodes[this.ix].owner
     rt.host.doc.nodes[attr.ix].owner = owner
-    put_attr(mut rt, this, name, ns, prefix, value)
+    put_attr_owned(mut rt, this, name, ns, prefix, move value)
     rt.host.doc.nodes[attr.ix].host = this
     link_attr_node(mut rt, this, attr)
     old
@@ -317,19 +320,20 @@ priv fn by_tag_ns(mut rt: js.Runtime, root: base.NodeId, ns: Option<str>, name: 
     let space: Option<dom.Namespace> = if uri == "*" { .None } else { .Some(rt.host.doc.namespace(uri)) }
     add_html_collection(mut rt, HTMLCollection { f: Found { kind: .TagNs, root, name: a, ns: space, any_name: name == "*" } })
 }
-priv fn by_class(mut rt: js.Runtime, root: base.NodeId, names: str) -> Handle {
+priv fn by_class(mut rt: js.Runtime, root: base.NodeId, names: dom.DomString) -> Handle {
     let classes: Vec<base.Atom> = []
-    for t in split_tokens(names) { classes.push(rt.host.doc.atoms.intern(t)) }
+    for t in split_tokens(names.text) { classes.push(rt.host.doc.atoms.intern(t)) }
+    let text = if names.text.contains("�") { pack_dom(names) } else { "" }
     // Quirks mode ignores the case of classes.
     let folded = info_of(rt.host.doc, doc_of(rt.host.doc, root)).quirks is .Yes
-    add_html_collection(mut rt, HTMLCollection { f: Found { kind: .Classes, root, classes: move classes, folded } })
+    add_html_collection(mut rt, HTMLCollection { f: Found { kind: .Classes, root, classes: move classes, folded, text } })
 }
 pub fn Element_get_elements_by_tag_name(mut rt: js.Runtime, this: base.NodeId, name: str) -> Handle { by_tag(mut rt, this, name) }
 pub fn Element_get_elements_by_tag_name_ns(mut rt: js.Runtime, this: base.NodeId, ns: Option<str>, name: str) -> Handle { by_tag_ns(mut rt, this, ns, name) }
-pub fn Element_get_elements_by_class_name(mut rt: js.Runtime, this: base.NodeId, names: str) -> Handle { by_class(mut rt, this, names) }
+pub fn Element_get_elements_by_class_name(mut rt: js.Runtime, this: base.NodeId, names: dom.DomString) -> Handle { by_class(mut rt, this, names) }
 pub fn Document_get_elements_by_tag_name(mut rt: js.Runtime, this: base.NodeId, name: str) -> Handle { by_tag(mut rt, this, name) }
 pub fn Document_get_elements_by_tag_name_ns(mut rt: js.Runtime, this: base.NodeId, ns: Option<str>, name: str) -> Handle { by_tag_ns(mut rt, this, ns, name) }
-pub fn Document_get_elements_by_class_name(mut rt: js.Runtime, this: base.NodeId, names: str) -> Handle { by_class(mut rt, this, names) }
+pub fn Document_get_elements_by_class_name(mut rt: js.Runtime, this: base.NodeId, names: dom.DomString) -> Handle { by_class(mut rt, this, names) }
 
 // insertAdjacent*
 
@@ -353,9 +357,9 @@ pub fn Element_insert_adjacent_element(mut rt: js.Runtime, this: base.NodeId, po
     pre_insert(mut rt, p.parent, node, p.before)?
     node
 }
-pub fn Element_insert_adjacent_text(mut rt: js.Runtime, this: base.NodeId, position: str, data: str) needs { jsjit.RunGenerated } fails { js.Throw } {
+pub fn Element_insert_adjacent_text(mut rt: js.Runtime, this: base.NodeId, position: str, data: dom.DomString) needs { jsjit.RunGenerated } fails { js.Throw } {
     let p = adjacent(mut rt, this, position)?
     if p.parent.is_none() { return }
-    let t = new_text(mut rt, data, doc_of(rt.host.doc, this))
+    let t = new_dom_text(mut rt, data, doc_of(rt.host.doc, this))
     pre_insert(mut rt, p.parent, t, p.before)?
 }

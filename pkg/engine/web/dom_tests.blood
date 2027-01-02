@@ -440,3 +440,380 @@ test "innerHTML folds changed text without retaining the old buffers for style" 
     assert run(mut rt, "t.textContent==='b'.repeat(8192) && t.offsetHeight>0") == "true"
     }
 }
+
+test "DOMString incremental astral characters in text and form controls" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<p></p><input><textarea></textarea>", """
+        const [p,i,a] = doc.body.children, t = doc.createTextNode('');
+        const log = [];
+        for (const u of '😀'.split('')) {
+            p.textContent += u; t.appendData(u); i.value += u; a.value += u;
+            log.push([p.textContent, t.nodeValue, i.value, a.value].map(escape).join());
+        }
+        log.join('|')
+        """, "%uD83D,%uD83D,%uD83D,%uD83D|%uD83D%uDE00,%uD83D%uDE00,%uD83D%uDE00,%uD83D%uDE00")?
+    verify_page("<p></p>", """
+        const p = doc.body.firstChild, hi = String.fromCharCode(0xd800), lo = String.fromCharCode(0xdfff);
+        const t = doc.createTextNode(lo);
+        p.appendChild(t);
+        const o = new MutationObserver(()=>{});
+        o.observe(t, {characterDataOldValue:true});
+        t.nodeValue += hi;
+        const seen = [t.data, t.textContent, p.textContent, o.takeRecords()[0].oldValue, p.cloneNode(true).textContent];
+        t.data = hi; seen.push(t.nodeValue);
+        t.textContent = lo; seen.push(t.data);
+        t.nodeValue = null; seen.push(t.length);
+        seen.map(escape).join()
+        """, "%uDFFF%uD800,%uDFFF%uD800,%uDFFF%uD800,%uDFFF,%uDFFF%uD800,%uD800,%uDFFF,0")?
+    }
+}
+
+test "CharacterData offsets may bisect a pair" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<p></p>", """
+        const p = doc.body.firstChild, t = new Text('a😀b');
+        p.appendChild(t);
+        const hi = t.substringData(1,1), lo = t.substringData(2,1);
+        const seen = [t.length, hi, lo, t.substringData(2, 0xffffffff)];
+        t.insertData(2,'x'); seen.push(t.data, t.length);
+        t.deleteData(2,1); seen.push(t.data);
+        t.replaceData(1,2,lo); t.insertData(1,hi);
+        const r = t.splitText(2);
+        seen.push(t.data,r.data,t.length,r.length,p.textContent,t.wholeText);
+        p.normalize(); seen.push(t.data,p.childNodes.length);
+        t.deleteData(1,1); seen.push(t.data);
+        t.replaceData(1,1,hi); seen.push(t.data);
+        try { t.substringData(4,0) } catch(e) { seen.push(e.name) }
+        seen.map(escape).join()
+        """, "4,%uD83D,%uDE00,%uDE00b,a%uD83Dx%uDE00b,5,a%uD83D%uDE00b,a%uD83D,%uDE00b,2,2,a%uD83D%uDE00b,a%uD83D%uDE00b,a%uD83D%uDE00b,1,a%uDE00b,a%uD83Db,IndexSizeError")?
+    }
+}
+
+test "control cleaning, selection, cloning and reset preserve DOMString semantics" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<input><input type=hidden>", """
+        const [i,h] = doc.body.children, hi = '😀'[0], seen = [];
+        i.value = ' '+hi; i.type = 'url'; seen.push(i.value);
+        i.type = 'hidden'; seen.push(i.value);
+        h.value = hi; h.type = 'number'; seen.push(h.value);
+        h.type = 'file'; seen.push(h.value);
+        h.type = 'text'; h.setAttribute('value','x�'); seen.push(h.value);
+        seen.map(escape).join()
+        """, "%uD83D,%uD83D,,,x%uFFFD")?
+    verify_page("<form><input><textarea></textarea></form>", """
+        const f = doc.body.firstChild, [i,a] = f.children, [hi,lo] = '😀'.split('');
+        const seen = [];
+        for (const e of [i,a]) {
+            e.value = lo+hi; seen.push(e.cloneNode().value, e.selectionEnd);
+            e.value = '😀'; e.setRangeText('x',1,1); seen.push(e.value);
+            e.setRangeText('',1,2); seen.push(e.value);
+            e.value = hi; e.value = '�'; seen.push(e.value);
+        }
+        i.value = hi+String.fromCharCode(10)+lo;
+        a.value = lo+String.fromCharCode(13,10)+hi;
+        seen.push(i.value,a.value,a.textLength);
+        a.defaultValue = hi; f.reset(); seen.push(i.value,a.value);
+        seen.map(escape).join()
+        """, "%uDE00%uD83D,2,%uD83Dx%uDE00,%uD83D%uDE00,%uFFFD,%uDE00%uD83D,2,%uD83Dx%uDE00,%uD83D%uDE00,%uFFFD,%uD83D%uDE00,%uDE00%0A%uD83D,3,,%uD83D")?
+    }
+}
+
+test "serialization and USVString convert isolated units without mutating DOMString" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<p></p>", """
+        const p = doc.body.firstChild, [hi,lo] = '😀'.split('');
+        p.textContent = lo+hi+'😀&';
+        const u = new URL('https://example.org/');
+        u.pathname = p.textContent;
+        const x = JSON.parse(JSON.stringify(p.textContent));
+        [p.innerHTML, u.pathname, escape(x), escape(p.textContent)].join('|')
+        """, "��😀&amp;|/%EF%BF%BD%EF%BF%BD%F0%9F%98%80&|%uDE00%uD83D%uD83D%uDE00%26|%uDE00%uD83D%uD83D%uDE00%26")?
+    }
+}
+
+test "DOMString attributes keep distinct defaults, reflected values and tokens" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<form><input><input type=hidden></form>", """
+        const f=doc.body.firstChild, [i,h]=f.children, [hi,lo]='😀'.split('');
+        i.defaultValue=hi; i.value=lo; i.defaultValue=hi+'�';
+        h.value=lo;
+        const c=i.cloneNode(), seen=[i.value,i.defaultValue,h.value,h.getAttribute('value'),c.value,c.defaultValue];
+        c.defaultValue='�'; f.reset(); seen.push(i.value,h.value,c.defaultValue);
+        h.type='text'; h.value=hi; f.reset(); seen.push(h.value);
+        seen.map(escape).join()
+        """, "%uDE00,%uD83D%uFFFD,%uDE00,%uDE00,%uDE00,%uD83D%uFFFD,%uD83D%uFFFD,%uDE00,%uFFFD,%uDE00")?
+    verify_page("<div></div>", """
+        const e=doc.body.firstChild,[hi,lo]='😀'.split('');
+        e.id=hi; e.dataset.x=lo; e.setAttributeNS('urn:test','x:a',hi);
+        const obs=new MutationObserver(()=>{});
+        obs.observe(e,{attributeOldValue:true});
+        const a=e.getAttributeNode('data-x'),seen=[e.id,doc.getElementById(hi)===e,doc.getElementById('�')===null,
+            e.dataset.x,e.getAttribute('data-x'),a.nodeValue,e.getAttributeNS('urn:test','a')];
+        a.nodeValue=hi; seen.push(a.value,obs.takeRecords()[0].oldValue);
+        e.removeAttributeNode(a); seen.push(a.textContent,a.cloneNode().value);
+        a.value=lo; e.setAttributeNode(a); seen.push(e.dataset.x);
+        const c=e.cloneNode(); e.dataset.x='�'; seen.push(c.dataset.x,e.dataset.x,c.isEqualNode(e));
+        seen.map(escape).join()
+        """, "%uD83D,true,true,%uDE00,%uDE00,%uDE00,%uD83D,%uD83D,%uDE00,%uD83D,%uD83D,%uDE00,%uDE00,%uFFFD,false")?
+    verify_page("<p></p>", """
+        const e=doc.body.firstChild,[hi,lo]='😀'.split(''),l=e.classList;
+        e.className=hi;
+        const repl=doc.getElementsByClassName('�'), pair=doc.body.getElementsByClassName(hi+' '+lo);
+        const seen=[l.contains('�'),l.contains(hi),l.contains(lo),l[0],repl.length,pair.length];
+        l.add('�',lo,hi); seen.push(l.length,l.item(2),repl.length,pair.length);
+        l.remove(hi); l.replace('�',hi); l.toggle(lo); seen.push(l.value,e.className);
+        seen.map(escape).join()
+        """, "false,true,false,%uD83D,0,0,3,%uDE00,1,1,%uD83D,%uD83D")?
+    }
+}
+
+test "DOMString ranges and selections can include half a scalar" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<p></p><input>", """
+        const [p,i]=doc.body.children, [hi,lo]='😀'.split(''), t=new Text('😀');
+        p.append(t,lo,'x',hi);
+        const r=doc.createRange(),s=doc.getSelection();
+        r.setStart(t,0); r.setEnd(t,1); s.addRange(r);
+        const seen=[String(r),String(s),r.cloneContents().textContent];
+        r.setStart(t,1); r.setEnd(p.lastChild,1); seen.push(String(r),String(s));
+        i.value='😀'; i.focus(); i.setSelectionRange(1,2); seen.push(String(s));
+        seen.map(escape).join()
+        """, "%uD83D,%uD83D,%uD83D,%uDE00%uDE00x%uD83D,%uDE00%uDE00x%uD83D,%uDE00")?
+    }
+}
+
+test "textarea defaults join text nodes before scalar conversion" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<form><textarea name=t></textarea></form>", """
+        const f=doc.body.firstChild, t=f.firstChild, [hi,lo]='😀'.split('');
+        t.append(hi,lo,'�',hi);
+        [t.value,new FormData(f).get('t'),t.defaultValue].map(escape).join()
+        """, "%uD83D%uDE00%uFFFD%uD83D,%uD83D%uDE00%uFFFD%uFFFD,%uD83D%uDE00%uFFFD%uD83D")?
+    }
+}
+
+test "saved DOM strings distinguish isolated units, literal replacements and the prefix" {
+    for u in [[0u16, 0xD800, 0xFFFD], [0u16, 0, 0], [0xDFFFu16, 0xD800, 0xD800], [0xFFFDu16, 0, 65]] {
+        let value = dom.DomString.from_units(u)
+        assert unpack_dom(pack_dom(value)) == value
+    }
+    for s in ["", "plain", "\x00R", "\x00Ptext", "\x00a\x00", "\u{fdd0}D800"] {
+        for rich in [false, true] {
+            let (text, encoded) = unpack_rich(pack_rich(s.clone(), rich))
+            assert text == s && encoded == rich
+        }
+    }
+}
+
+test "custom elements receive exact observed values on upgrade, change and removal" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<x-sample></x-sample>", """
+        const e=doc.body.firstChild, [hi,lo]='😀'.split(''), seen=[];
+        e.setAttribute('x',hi);
+        customElements.define('x-sample',class extends HTMLElement {
+            static get observedAttributes(){ return ['x'] }
+            attributeChangedCallback(name,old,value){ seen.push([old,value].map(escape).join('/')) }
+        });
+        e.setAttribute('x','�'); e.setAttribute('x',lo); e.removeAttribute('x');
+        seen.join('|')
+        """, "null/%uD83D|%uD83D/%uFFFD|%uFFFD/%uDE00|%uDE00/null")?
+    }
+}
+
+test "RadioNodeList distinguishes isolated units from literal replacements" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<form><input type=radio name=r><input type=radio name=r></form>", """
+        const f=doc.body.firstChild, [a,b]=f.children, list=f.elements.namedItem('r'), hi='😀'[0];
+        a.value=hi; b.value='�'; list.value='�';
+        const second=!a.checked && b.checked && list.value==='�';
+        list.value=hi;
+        second && a.checked && !b.checked && list.value===hi
+        """, "true")?
+    }
+}
+
+test "rich XML snapshots preserve data and leave namespace declarations alone" {
+    let d = html.parse_xml("<r xmlns:p='urn:\u{fdd0}D800' p:note='text'>a<![CDATA[b]]><!--c--><?pi data?></r>")
+    let root = d.at(d.root).first
+    let note = d.atoms.intern("note")
+    let prefix = d.atoms.intern("p")
+    let uri = d.atoms.intern("urn:\u{fdd0}D800")
+    let value = dom.DomString.from_units([0xD800, 0xFDD0, 0, 0xFFFD])
+    d.set_attr_in_owned(root, note, dom.Namespace { ns: .Other, uri }, prefix, value.text.clone(), value.raw)
+    let child = d.at(root).first
+    while child.is_some() {
+        d.set_text(child, value.text)
+        d.keep_raw(child, value)
+        child = d.at(child).next
+    }
+    let markup = xml_markup(d, root, true, true)
+    assert markup.contains("xmlns:p=\"urn:\u{fdd0}D800\"")
+    let copy = html.parse_xml(markup)
+    let doc = copy.root
+    decode_rich_fragment(mut copy, 0, false)
+    let r = copy.at(doc).first
+    assert copy.at(r).attrs.len() == 2
+    for a in copy.at(r).attrs {
+        if a.ns is .XmlNs { assert a.value == "urn:\u{fdd0}D800" }
+        else { assert copy.attr_data(a) == value }
+    }
+    assert copy.at(r).kids == 4
+    let at = copy.at(r).first
+    while at.is_some() {
+        assert copy.data(at) == value
+        at = copy.at(at).next
+    }
+}
+
+test "slot assignment and slotchange distinguish isolated units and literal replacements" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<div><span></span></div>", """
+        var out='';
+        const host=doc.body.firstChild, child=host.firstChild, root=host.attachShadow({mode:'open'});
+        const hi=String.fromCharCode(0xd800), other=String.fromCharCode(0xd801);
+        child.slot=hi;
+        const slots=['�',other,hi].map(name=>{const s=doc.createElement('slot'); s.name=name; return s});
+        root.addEventListener('slotchange',e=>out+=slots.indexOf(e.target));
+        root.append(slots[0],slots[1]);
+        if(child.assignedSlot!==null || slots.some(s=>s.assignedNodes().length)) out+='bad';
+        root.append(slots[2]);
+        if(child.assignedSlot!==slots[2] || slots[2].assignedNodes()[0]!==child) out+='bad';
+        Promise.resolve().then(()=>{
+            out+='|'; child.slot=other;
+            if(child.assignedSlot!==slots[1] || slots[1].assignedNodes()[0]!==child ||
+                slots[0].assignedNodes().length || slots[2].assignedNodes().length) out+='bad'
+        })
+        """, "2|12")?
+    }
+}
+
+test "slotchange fires on a surrogate name swap with one child assigned before and after" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<div><b></b><i></i></div>", """
+        var out='';
+        const host=doc.body.firstChild, a=host.firstChild, b=host.lastChild;
+        const root=host.attachShadow({mode:'open'}), slot=doc.createElement('slot');
+        a.slot=String.fromCharCode(0xd800); b.slot=String.fromCharCode(0xd801);
+        slot.name=a.slot;
+        slot.addEventListener('slotchange',()=>out+=slot.assignedNodes().map(n=>n.tagName).join());
+        root.append(slot);
+        Promise.resolve().then(()=>{
+            out+='|'; slot.name=b.slot;
+            if(a.assignedSlot!==null || b.assignedSlot!==slot || slot.assignedNodes()[0]!==b) out+='bad'
+        })
+        """, "B|I")?
+    }
+}
+
+test "manual slotchange tracks replacements and order but skips unchanged lists" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<div><b></b><i></i></div>", """
+        var out='';
+        const host=doc.body.firstChild, a=host.firstChild, b=host.lastChild;
+        const root=host.attachShadow({mode:'open',slotAssignment:'manual'}), slot=doc.createElement('slot');
+        root.append(slot);
+        slot.addEventListener('slotchange',()=>out+=slot.assignedNodes().map(n=>n.tagName).join(''));
+        slot.assign(a);
+        Promise.resolve().then(()=>{out+='|'; slot.assign(b)})
+            .then(()=>{out+='|'; slot.assign(a,b)})
+            .then(()=>{out+='|'; slot.assign(b,a)})
+            .then(()=>{out+='|'; slot.assign(b,a)})
+        """, "B|I|BI|IB|")?
+    }
+}
+
+test "manual slots distinguish both colliding assignment lists and ignore exact repeats" {
+    provide { jsjit.RunGenerated.Off } {
+    // Document, doctype, html, head, body, host, root and slot precede nodes 8 through 16.
+    verify_page("<div></div>", """
+        var out='';
+        const host=doc.body.firstChild, root=host.attachShadow({mode:'open',slotAssignment:'manual'});
+        const slot=doc.createElement('slot'), nodes=[];
+        root.append(slot);
+        for(let i=8;i<=16;i++){
+            const child=doc.createElement('span');
+            nodes[i]=child; host.append(child)
+        }
+        const assign=ids=>slot.assign(...ids.map(i=>nodes[i]));
+        slot.addEventListener('slotchange',()=>out+=slot.assignedNodes().map(n=>nodes.indexOf(n)).join(','));
+        assign([8,12,16,11,13,14,15,10,9]);
+        Promise.resolve().then(()=>{out+='|'; assign([9,12,8,11,10,16,13,14,15])})
+            .then(()=>{out+='|'; assign([8,9,10,11,12,13,14])})
+            .then(()=>{out+='|'; assign([8,15,9,10,11,12,13,14])})
+            .then(()=>{out+='|'; assign([8,15,9,10,11,12,13,14])})
+        """, "8,12,16,11,13,14,15,10,9|9,12,8,11,10,16,13,14,15|8,9,10,11,12,13,14|8,15,9,10,11,12,13,14|")?
+    }
+}
+
+test "named slots signal only changed assignments on subtree insertion, moves and removal" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<div><b></b></div>", """
+        var out='';
+        const host=doc.body.firstChild, root=host.attachShadow({mode:'open'});
+        const a=doc.createElement('slot'), b=doc.createElement('slot'), wrap=doc.createElement('section');
+        a.name=b.name=host.firstChild.slot=String.fromCharCode(0xd800);
+        for(const s of [a,b]) s.addEventListener('slotchange',()=>out+=(s===a?'a':'b')+s.assignedNodes().length);
+        wrap.append(b); root.append(a);
+        Promise.resolve().then(()=>{
+            out+='|';
+            const f=doc.createDocumentFragment();
+            f.append(wrap,doc.createElement('i')); root.prepend(f)
+        }).then(()=>{out+='|'; root.moveBefore(wrap,a)})
+          .then(()=>{out+='|'; root.moveBefore(a,wrap)})
+          .then(()=>{out+='|'; a.remove()})
+          .then(()=>{out+='|'; wrap.remove()})
+        """, "a1|b1a0||a1b0|b1a0|b0")?
+    }
+}
+
+test "moving a host child signals only a change to the ordered assigned nodes" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<div><b></b><i></i><u></u></div>", """
+        var out='';
+        const host=doc.body.firstChild, [a,b,c]=host.children, root=host.attachShadow({mode:'open'});
+        const s=doc.createElement('slot');
+        b.slot='unmatched';
+        s.addEventListener('slotchange',()=>out+=s.assignedNodes().map(n=>n.tagName).join(''));
+        root.append(s);
+        Promise.resolve().then(()=>{out+='|'; host.moveBefore(a,b)})
+            .then(()=>{out+='|'; host.moveBefore(a,c)})
+            .then(()=>{out+='|'; host.moveBefore(c,a)})
+            .then(()=>{out+='|'; host.moveBefore(a,a)})
+        """, "BU|||UB|")?
+    }
+}
+
+test "renaming the first slot transfers duplicate names and removing its name restores the default" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<div><b></b><i></i></div>", """
+        var out='';
+        const host=doc.body.firstChild, root=host.attachShadow({mode:'open'});
+        const a=doc.createElement('slot'), b=doc.createElement('slot');
+        b.name=host.lastChild.slot=String.fromCharCode(0xd801);
+        for(const s of [a,b]) s.addEventListener('slotchange',()=>out+=(s===a?'a':'b')+(s.assignedNodes()[0]?.tagName||'-'));
+        root.append(a,b);
+        Promise.resolve().then(()=>{out+='|'; a.name=b.name})
+            .then(()=>{out+='|'; a.name=b.name})
+            .then(()=>{out+='|'; a.removeAttribute('name')})
+        """, "aBbI|aIb-||aBbI")?
+    }
+}
+
+test "a detached slot taking a manual assignment leaves named distribution unchanged" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<div><b></b></div><div><i></i></div>", """
+        var out='';
+        const [a,b]=doc.body.children, x=a.firstChild, y=b.firstChild;
+        const s=doc.createElement('slot'), m=doc.createElement('slot'), detached=doc.createElement('slot');
+        s.onslotchange=()=>out+='s'+s.assignedNodes().length;
+        m.onslotchange=()=>out+='m'+m.assignedNodes().length;
+        a.attachShadow({mode:'open'}).append(s);
+        b.attachShadow({mode:'open',slotAssignment:'manual'}).append(m);
+        s.assign(x); m.assign(y);
+        Promise.resolve().then(()=>{
+            out+='|'; detached.assign(x,y);
+            if(x.assignedSlot!==s || y.assignedSlot!==null || detached.assignedNodes().length) out+='bad'
+        })
+        """, "s1m1|m0")?
+    }
+}

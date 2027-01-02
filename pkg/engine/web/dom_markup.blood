@@ -8,8 +8,10 @@ priv fn markup_scripting(rt: js.Runtime) -> bool {
 }
 
 /// "Fragment serializing": HTML or XML as the node's document is.
-priv fn markup_of(d: dom.Document, n: base.NodeId, outer: bool, scripts: bool) -> str {
-    if d.is_html(doc_of(d, n)) { html.serialize_with_scripting(d, n, outer, scripts) } else { xml_markup(d, n, outer) }
+priv fn markup_of(d: dom.Document, n: base.NodeId, outer: bool, scripts: bool, preserve_surrogates: bool = false) -> str {
+    if d.is_html(doc_of(d, n)) {
+        html.serialize_with(d, n, outer, html.Serialization { scripting: scripts, preserve_surrogates })
+    } else { xml_markup(d, n, outer, preserve_surrogates) }
 }
 
 pub fn Element_inner_html(rt: js.Runtime, this: base.NodeId) -> str { markup_of(rt.host.doc, this, false, markup_scripting(rt)) }
@@ -29,29 +31,52 @@ pub const NODE_BYTES: u64 = 192
 
 /// Fails when there is no memory for a copy of the tree at `n`.
 pub fn copy_room(mut rt: js.Runtime, n: base.NodeId) needs { jsjit.RunGenerated } fails { js.Throw } {
-    let count: u64 = 1
+    let count: u64 = 0
     let at = n
-    loop {
-        if rt.host.doc.nodes[at.ix].first.is_some() { at = rt.host.doc.nodes[at.ix].first }
-        else {
-            while at != n && rt.host.doc.nodes[at.ix].next.is_none() { at = rt.host.doc.nodes[at.ix].parent }
-            if at == n { break }
-            at = rt.host.doc.nodes[at.ix].next
-        }
+    while at.is_some() {
         count += 1
+        at = next_copied(rt.host.doc, at, n)
     }
     rt.room(count * NODE_BYTES)?
 }
 
+/// Match the allocation range used by parser event discovery. Parsing can
+/// detach children of selectedcontent that still receive SVG load events.
+priv fn decode_rich_fragment(mut d: dom.Document, made: u64, is_html: bool) {
+    for index in made..d.nodes.len() {
+        let at = base.NodeId { ix: index.to_u32() }
+        for i in 0..d.at(at).attrs.len() {
+            let a: view dom.Attr = d.nodes[at.ix].attrs[i]
+            if !a.value.contains(dom.RICH_ESCAPE) || (!is_html && xmlns_attribute(d, a)) { continue }
+            let value = dom.decode_rich_str(a.value)
+            let name = a.name
+            let ns = dom.Namespace { ns: a.ns, uri: a.uri }
+            let prefix = a.prefix
+            d.set_attr_in_owned(at, name, ns, prefix, move value.text, value.raw)
+        }
+        if !d.is_names.is_empty() && d.is_names.lookup(at.ix) is .Some(name) && d.atoms.text(name).contains(dom.RICH_ESCAPE) {
+            let value = dom.decode_rich_str(d.atoms.text(name))
+            let decoded = d.atoms.intern(value.text)
+            d.is_names.insert(at.ix, decoded)
+        }
+        if has_data(d.at(at).kind) && d.at(at).text.contains(dom.RICH_ESCAPE) {
+            let value = dom.decode_rich_str(d.at(at).text)
+            d.set_text(at, value.text)
+            d.keep_raw(at, value)
+        }
+    }
+}
+
 /// "Fragment parsing": `text` as it would be inside `context`, in a fragment of the same document.
 /// With `quiet` its drawings and details tell nobody: it still has to be cleaned.
-pub fn parse_markup(mut rt: js.Runtime, context: base.NodeId, text: str, shadows: bool, detached: bool = false, quiet: bool = false, replacing: bool = false) -> base.NodeId needs { jsjit.RunGenerated } fails { js.Throw } {
+pub fn parse_markup(mut rt: js.Runtime, context: base.NodeId, text: str, shadows: bool, detached: bool = false, quiet: bool = false, replacing: bool = false, decode_rich: bool = false) -> base.NodeId needs { jsjit.RunGenerated } fails { js.Throw } {
     let doc = doc_of(rt.host.doc, context)
     let made = rt.host.doc.nodes.len()
     markup_room(mut rt, text)?
     if rt.host.doc.is_html(doc) {
         let f = html.parse_fragment_with(mut rt.host.doc, context, text, html.Options { scripting: markup_scripting(rt), shadow_roots: shadows })
-        if replacing && fold_markup(mut rt.host, context, f, made) { return base.NO_NODE }
+        if decode_rich { decode_rich_fragment(mut rt.host.doc, made, true) }
+        else if replacing && fold_markup(mut rt.host, context, f, made) { return base.NO_NODE }
         let registry = if rt.host.doc.is_element(context, base.atom.TEMPLATE) { NO_SLOT } else { registry_of(rt.host, context) }
         if registry != 0 { scope_fragment(mut rt.host, f, registry) }
         // Connected insertions enqueue upgrades after the outgoing children's
@@ -69,6 +94,7 @@ pub fn parse_markup(mut rt: js.Runtime, context: base.NodeId, text: str, shadows
         return f
     }
     let f = parse_xml_fragment(mut rt, context, text)?
+    if decode_rich { decode_rich_fragment(mut rt.host.doc, made, false) }
     let registry = registry_of(rt.host, context)
     if registry != 0 { scope_fragment(mut rt.host, f, registry) }
     f
@@ -182,12 +208,12 @@ priv fn fold_markup(mut h: Host, parent: base.NodeId, f: base.NodeId, made: u64)
     true
 }
 
-pub fn set_inner_html(mut rt: js.Runtime, n: base.NodeId, text: str, shadows: bool) needs { jsjit.RunGenerated } fails { js.Throw } {
+pub fn set_inner_html(mut rt: js.Runtime, n: base.NodeId, text: str, shadows: bool, decode_rich: bool = false) needs { jsjit.RunGenerated } fails { js.Throw } {
     let target = content_target(rt.host.doc, n)
     let made = rt.host.doc.nodes.len()
-    let plain = !shadows && rt.host.doc.is_element(n, base.atom.DIV) && rt.host.doc.at(n).ns is .Html &&
+    let plain = !decode_rich && !shadows && rt.host.doc.is_element(n, base.atom.DIV) && rt.host.doc.at(n).ns is .Html &&
         rt.host.doc.root_of(n) == rt.host.doc.root && rt.host.doc.is_html(rt.host.doc.root)
-    let f = if text.is_empty() { base.NO_NODE } else { parse_markup(mut rt, n, text, shadows, false, false, plain)? }
+    let f = if text.is_empty() { base.NO_NODE } else { parse_markup(mut rt, n, text, shadows, false, false, plain, decode_rich)? }
     if f.is_none() && !text.is_empty() { return }
     rt.host.view.markup_target = base.NO_NODE
     replace_all(mut rt, target, f)

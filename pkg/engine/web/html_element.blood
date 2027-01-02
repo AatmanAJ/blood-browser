@@ -35,17 +35,6 @@ priv fn html_error(mut rt: js.Runtime, name: str) -> js.Throw needs { jsjit.RunG
     dom_error(mut rt, name, name)
 }
 
-priv fn html_text(mut d: dom.Document, n: base.NodeId, s: str) {
-    while d.at(n).first.is_some() {
-        let c = d.at(n).first
-        d.remove(c)
-    }
-    if !s.is_empty() {
-        let c = d.create_text(s)
-        d.append(n, c)
-    }
-}
-
 pub struct DOMStringMap { pub owner: base.NodeId = base.NO_NODE }
 pub fn HTMLOrSVGOrMathMLElement_dataset(mut rt: js.Runtime, this: base.NodeId) -> Handle {
     add_dom_string_map(mut rt, DOMStringMap { owner: this })
@@ -88,21 +77,22 @@ pub fn DOMStringMap_named_keys(rt: js.Runtime, this: Handle) -> Vec<str> {
     keys
 }
 
-pub fn DOMStringMap_named_get(rt: js.Runtime, this: Handle, name: str) -> Option<str> {
+pub fn DOMStringMap_named_get(rt: js.Runtime, this: Handle, name: str) -> Option<dom.DomString> {
     let n = rt.host.slots.dom_string_map.at[this.ix].owner
     let .Some(key) = data_attr(name) else { return .None }
     let .Some(a) = rt.host.doc.atoms.find(key) else { return .None }
-    if rt.host.doc.attr(n, a) is .Some(s) { return .Some(base.own(s)) }
+    if rt.host.doc.has_attr(n, a) { return .Some(rt.host.doc.dom_attr(n, a)) }
     .None
 }
 
-pub fn DOMStringMap_named_set(mut rt: js.Runtime, this: Handle, name: str, value: str) needs { jsjit.RunGenerated } fails { js.Throw } {
+pub fn DOMStringMap_named_set(mut rt: js.Runtime, this: Handle, name: str, value: dom.DomString) needs { jsjit.RunGenerated } fails { js.Throw } {
     let n = rt.host.slots.dom_string_map.at[this.ix].owner
     let .Some(key) = data_attr(name) else { fail html_error(mut rt, "SyntaxError") }
     for c in name.chars() {
         if c <= 32 || c is '/' | '>' | '=' | '<' | '"' | '\'' { fail html_error(mut rt, "InvalidCharacterError") }
     }
-    html_attr(mut rt, n, key, .Some(base.own(value)))
+    let a = rt.host.doc.atoms.intern(key)
+    put_dom_attr(mut rt, n, a, value)
 }
 
 pub fn DOMStringMap_named_delete(mut rt: js.Runtime, this: Handle, name: str) {
@@ -231,8 +221,8 @@ pub fn HTMLTemplateElement_content(mut rt: js.Runtime, this: base.NodeId) -> bas
     }
     f
 }
-pub fn HTMLTitleElement_text(d: dom.Document, this: base.NodeId) -> str { d.text_content(this) }
-pub fn HTMLTitleElement_set_text(mut rt: js.Runtime, this: base.NodeId, value: str) needs { jsjit.RunGenerated } { set_text_content(mut rt, this, value) }
+pub fn HTMLTitleElement_text(d: dom.Document, this: base.NodeId) -> dom.DomString { d.dom_content(this, true) }
+pub fn HTMLTitleElement_set_text(mut rt: js.Runtime, this: base.NodeId, value: dom.DomString) needs { jsjit.RunGenerated } { set_dom_content(mut rt, this, value) }
 
 priv fn html_event(mut rt: js.Runtime, n: base.NodeId, name: str, bubbles: bool, cancel: bool) -> bool needs { jsjit.RunGenerated } {
     let target = Ref { cls: node_class(rt.host.doc, n), ix: n.ix }

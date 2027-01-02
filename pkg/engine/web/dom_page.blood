@@ -155,9 +155,9 @@ pub fn Document_dir(d: dom.Document, this: base.NodeId) -> str {
     let v = lower(attr_or_empty(d, e, base.atom.DIR))
     if v == "ltr" || v == "rtl" || v == "auto" { v } else { "" }
 }
-pub fn Document_set_dir(mut rt: js.Runtime, this: base.NodeId, v: str) {
+pub fn Document_set_dir(mut rt: js.Runtime, this: base.NodeId, v: dom.DomString) {
     let e = html_top(rt.host.doc, this)
-    if e.is_some() { change_attribute(mut rt, e, base.atom.DIR, .Some(base.own(v))) }
+    if e.is_some() { put_dom_attr(mut rt, e, base.atom.DIR, v) }
 }
 
 /// Local documents have no transport. Blank documents inherit their

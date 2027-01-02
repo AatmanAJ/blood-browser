@@ -330,9 +330,11 @@ priv fn rich_key(mut rt: js.Runtime, n: base.NodeId, k: KeyStroke) needs { jsjit
     if rich_move(mut rt, top, k) { return }
     let kind = edit_kind(k, true)
     if kind == "" { return }
-    let data: Option<str> = if kind == "insertText" { .Some(if k.insert_text.is_empty() { k.key.clone() } else { k.insert_text.clone() }) } else { .None }
+    let data: Option<dom.DomString> = if kind == "insertText" {
+        .Some(dom.DomString { text: if k.insert_text.is_empty() { k.key.clone() } else { k.insert_text.clone() } })
+    } else { .None }
     if !edit_notify(mut rt, n, kind, data, true) || !connected(rt.host.doc, n) { return }
-    if data is .Some(piece) { if !text_input(mut rt, n, piece) { return } }
+    if data is .Some(piece) { if !text_input(mut rt, n, piece.text) { return } }
     let _ = edit_apply(mut rt, n, kind, data)
 }
 
@@ -377,7 +379,7 @@ priv fn range_jump(mut rt: js.Runtime, n: base.NodeId, key: str) needs { jsjit.R
     if !lo.is_finite() { lo = 0.0 }
     if !hi.is_finite() { hi = 100.0 }
     if hi <= lo { return }
-    let old = HTMLInputElement_value(rt, n)
+    let old = input_value_text(rt, n)
     let now_at = HTMLInputElement_value_as_number(rt, n)
     // Opposite finite endpoints can have an infinite difference.
     let span = hi - lo
@@ -386,32 +388,47 @@ priv fn range_jump(mut rt: js.Runtime, n: base.NodeId, key: str) needs { jsjit.R
     let x = if key == "Home" { lo } else if key == "End" { hi } else if key == "PageUp" { now_at + far } else { now_at - far }
     // Setting the value keeps it inside the range and on a step.
     HTMLInputElement_set_value_as_number(mut rt, n, std.num.clamp(x, lo, hi)) catch { js.Throw { .. } => return }
-    if HTMLInputElement_value(rt, n) != old { input_changed(mut rt, n) }
+    if input_value_text(rt, n) != old { input_changed(mut rt, n) }
 }
 
 priv fn step_input(mut rt: js.Runtime, n: base.NodeId, up: bool) needs { jsjit.RunGenerated } {
     if has_html(rt.host.doc, n, "readonly") { return }
-    let old = HTMLInputElement_value(rt, n)
+    let old = input_value_text(rt, n)
     if up { HTMLInputElement_step_up(mut rt, n, 1) catch { js.Throw { .. } => return } }
     else { HTMLInputElement_step_down(mut rt, n, 1) catch { js.Throw { .. } => return } }
-    if HTMLInputElement_value(rt, n) != old { input_changed(mut rt, n) }
+    if input_value_text(rt, n) != old { input_changed(mut rt, n) }
 }
 
 priv fn edit_value(rt: js.Runtime, n: base.NodeId) -> str {
-    if rt.host.doc.is_element(n, base.atom.TEXTAREA) { return HTMLTextAreaElement_value(rt, n) }
+    if rt.host.doc.is_element(n, base.atom.TEXTAREA) { return textarea_value_text(rt, n) }
     if rt.host.doc.is_element(n, base.atom.INPUT) {
         let typed = number_typed(rt.host, n)
-        return if typed == "" { HTMLInputElement_value(rt, n) } else { typed }
+        return if typed == "" { input_value_text(rt, n) } else { typed }
     }
     rt.host.doc.text_content(n)
 }
 
-priv fn edit_notify(mut rt: js.Runtime, n: base.NodeId, kind: str, data: Option<str>, before: bool) -> bool needs { jsjit.RunGenerated } {
+priv fn edit_dom_value(rt: js.Runtime, n: base.NodeId) -> dom.DomString {
+    if rt.host.doc.is_element(n, base.atom.INPUT) && input_type(rt.host.doc, n) == "number" { return dom.DomString { text: edit_value(rt, n) } }
+    control_value(rt, n, rt.host.doc.is_element(n, base.atom.TEXTAREA))
+}
+
+priv fn set_edit_value(mut rt: js.Runtime, n: base.NodeId, value: dom.DomString) needs { jsjit.RunGenerated } fails { js.Throw } {
+    if rt.host.doc.is_element(n, base.atom.TEXTAREA) { HTMLTextAreaElement_set_value(mut rt, n, value) }
+    else if input_type(rt.host.doc, n) == "number" { set_typed(mut rt, n, value.text)? }
+    else { HTMLInputElement_set_value(mut rt, n, value)? }
+}
+
+priv fn edit_notify(mut rt: js.Runtime, n: base.NodeId, kind: str, data: Option<dom.DomString>, before: bool) -> bool needs { jsjit.RunGenerated } {
     let flags = EventInit { bubbles: true, composed: true, cancelable: before }
-    let init = InputEventInit { base: UIEventInit { base: move flags, r#view: WINDOW }, input_type: base.own(kind), data: data.clone() }
+    let init = InputEventInit { base: UIEventInit { base: move flags, r#view: WINDOW }, input_type: base.own(kind) }
     if before { init.target_ranges = edit_target_ranges(mut rt, n, kind) }
     let has_ranges = !init.target_ranges.is_empty()
     let h = InputEvent_new(mut rt, if before { "beforeinput" } else { "input" }, init)
+    if data is .Some(value) {
+        let js_data = web.bind.dom_string(mut rt, value)
+        event_field(mut rt, h, "data", js_data)
+    }
     let target = node_target(rt.host.doc, n)
     let accepted = dispatch_event(mut rt, target, h, true)
     // The snapshots can be retained, but the event exposes them only during dispatch.
@@ -448,9 +465,11 @@ priv fn edit_key(mut rt: js.Runtime, n: base.NodeId, k: KeyStroke) needs { jsjit
     if rt.host.doc.has_attr(n, base.atom.READONLY) { return }
     let kind = edit_kind(k, false)
     if kind == "" { return }
-    let data: Option<str> = if kind == "insertText" { .Some(if k.insert_text.is_empty() { k.key.clone() } else { k.insert_text.clone() }) } else { .None }
+    let data: Option<dom.DomString> = if kind == "insertText" {
+        .Some(dom.DomString { text: if k.insert_text.is_empty() { k.key.clone() } else { k.insert_text.clone() } })
+    } else { .None }
     if !edit_notify(mut rt, n, kind, data, true) || !connected(rt.host.doc, n) { return }
-    if data is .Some(piece) { if !text_input(mut rt, n, piece) { return } }
+    if data is .Some(piece) { if !text_input(mut rt, n, piece.text) { return } }
     let _ = edit_apply(mut rt, n, kind, data)
 }
 
@@ -469,7 +488,7 @@ priv fn text_input(mut rt: js.Runtime, n: base.NodeId, text: str) -> bool needs 
 
 /// Shared by real key input and insertText. Read selection *after* beforeinput:
 /// the listener may have replaced the value, moved the caret or disabled editing.
-priv fn edit_apply(mut rt: js.Runtime, n: base.NodeId, kind: str, data: Option<str>) -> bool needs { jsjit.RunGenerated } {
+priv fn edit_apply(mut rt: js.Runtime, n: base.NodeId, kind: str, data: Option<dom.DomString>) -> bool needs { jsjit.RunGenerated } {
     if !connected(rt.host.doc, n) { return false }
     let field = is_field(rt.host.doc, n)
     let top = if field { n } else { editing_host(rt.host.doc, n) }
@@ -478,45 +497,45 @@ priv fn edit_apply(mut rt: js.Runtime, n: base.NodeId, kind: str, data: Option<s
     rt.no_gc += 1
     defer { rt.no_gc -= 1 }
     let before = snap(mut rt, top)
-    let taken = number_data(mut rt, n, data)
     // Several lines go into an editable element as if typed, one at a time.
-    let lines: Vec<str> = if !field && kind == "insertText" { (data.clone() ?? "").replace("\r\n", "\n").split("\n") } else { [] }
-    if lines.len() > 1 {
+    if !field && kind == "insertText" && data is .Some(value) && (value.text.contains("\r") || value.text.contains("\n")) {
+        let lines = edit_lines(value)
         for i in 0..lines.len() {
-            if i > 0 && (rich_edit(mut rt, top, "insertParagraph", "") catch { js.Throw { .. } => false }) { let _ = edit_notify(mut rt, n, kind, .None, false) }
-            if lines[i] != "" && (rich_edit(mut rt, top, kind, lines[i]) catch { js.Throw { .. } => false }) { let _ = edit_notify(mut rt, n, kind, .Some(lines[i].clone()), false) }
+            if i > 0 && (rich_edit(mut rt, top, "insertParagraph", dom.DomString {}) catch { js.Throw { .. } => false }) { let _ = edit_notify(mut rt, n, kind, .None, false) }
+            if !lines[i].text.is_empty() && (rich_edit(mut rt, top, kind, lines[i]) catch { js.Throw { .. } => false }) { let _ = edit_notify(mut rt, n, kind, .Some(lines[i].clone()), false) }
         }
         remember(mut rt, top, kind, move before)
         return true
     }
-    let shown: Option<str> = if !field && kind is "insertFromPaste" | "insertHTML" { .None } else { taken.clone() }
-    let done = if field { field_edit(mut rt, n, kind, mut shown) } else { rich_edit(mut rt, top, kind, data ?? "") catch { js.Throw { .. } => false } }
+    let shown: Option<dom.DomString> = if field { number_data(mut rt, n, data) }
+        else if kind is "insertFromPaste" | "insertHTML" { .None } else { data.clone() }
+    let done = if field { field_edit(mut rt, n, kind, mut shown) } else { rich_edit(mut rt, top, kind, data ?? dom.DomString {}) catch { js.Throw { .. } => false } }
     if !done { return false }
     remember(mut rt, top, kind, move before)
     let _ = edit_notify(mut rt, n, if kind == "insertHTML" { "" } else { kind }, shown, false)
     true
 }
 
-priv fn field_edit(mut rt: js.Runtime, n: base.NodeId, kind: str, mut data: Option<str>) -> bool needs { jsjit.RunGenerated } {
+priv fn field_edit(mut rt: js.Runtime, n: base.NodeId, kind: str, mut data: Option<dom.DomString>) -> bool needs { jsjit.RunGenerated } {
     if has_html(rt.host.doc, n, "readonly") || has_html(rt.host.doc, n, "disabled") { return false }
     let tag = base.own(html_tag(rt.host.doc, n))
     if tag == "input" && !(input_type(rt.host.doc, n) is "text" | "search" | "tel" | "password" | "url" | "email" | "number") { return false }
     let i = field_ix(mut rt.host, n)
-    let current = edit_value(rt, n)
-    let text = rt.str(current)
-    let units = rt.str_len(text)
+    let current = edit_dom_value(rt, n)
+    let units = html_units(current.text)
     let b = std.num.min(rt.host.html_api.data[i].end, units)
     let a = std.num.min(rt.host.html_api.data[i].start, b)
     if a == b && kind.starts_with("delete") {
-        let c = field_spots(current, n)
+        let c = field_spots(current.text, n)
         let k = caret_index(rt.host.doc, c, Bound { node: n, at: a })
         let to = caret_place(c, delete_reach(mut rt.host, c, k, kind)).at
         a = std.num.min(a, to)
         b = std.num.max(b, to)
     }
-    let insert = if kind is "insertLineBreak" | "insertParagraph" { "\n" } else { data.clone() ?? "" }
-    // Each line break is one unit, as it is in the value.
-    insert = html_lf(insert)
+    let piece = data.clone() ?? dom.DomString {}
+    // Normalize only line breaks and the suffix. The remaining scalar
+    // replacements still correspond to the same input units, in order.
+    let insert = if kind is "insertLineBreak" | "insertParagraph" { "\n" } else { html_lf(piece.text) }
     if tag == "input" {
         if data is .None && insert != "" { return false }
         // One line stays one: the line breaks at the end go, the others become spaces.
@@ -538,19 +557,13 @@ priv fn field_edit(mut rt: js.Runtime, n: base.NodeId, kind: str, mut data: Opti
         }
     }
     let added = html_units(insert)
+    let inserted = clean_dom_value(piece, move insert)
     // Listeners hear what went in.
-    if data.is_some() { data = if insert == "" && kind == "insertFromPaste" { .None } else { .Some(insert.clone()) } }
-    let l = rt.substring(text, 0, a)
-    let r = rt.substring(text, b, units)
-    let next = rt.to_utf8(l)
-    next.push(insert)
-    next.push(rt.to_utf8(r))
-    // The same text over itself is an edit all the same: the caret goes behind it. So is a paste of which
-    // nothing went in: listeners hear of it, but the value has not changed.
-    if next == current && added == 0 && kind != "insertFromPaste" { return false }
-    let changed = next != current
-    if tag == "textarea" { HTMLTextAreaElement_set_value(mut rt, n, next) }
-    else { set_typed(mut rt, n, next) catch { js.Throw { .. } => return false } }
+    if data.is_some() { data = if inserted.text.is_empty() && kind == "insertFromPaste" { .None } else { .Some(inserted.clone()) } }
+    let next = current.splice(a, b, inserted)
+    let changed = next.text != current.text || next.raw != current.raw
+    if !changed && added == 0 && kind != "insertFromPaste" { return false }
+    set_edit_value(mut rt, n, next) catch { js.Throw { .. } => return false }
     let caret = std.num.min(a.to_u64() + added.to_u64(), html_units(edit_value(rt, n)).to_u64()).to_u32()
     edit_set(mut rt.host, n, caret, caret)
     if changed { rt.host.events.input.edited = n }
@@ -572,9 +585,12 @@ priv fn edit_place(rt: js.Runtime) -> base.NodeId {
 
 pub fn Document_exec_command(mut rt: js.Runtime, this: base.NodeId, command: str, show_ui: bool, given: js.Value) -> bool needs { jsjit.RunGenerated } fails { js.Throw } {
     let _ = show_ui
-    let value = if given.is_undefined() { "" } else if lower(command) == "inserthtml" { trusted(mut rt, given, .Html, "Document execCommand")? } else { web.bind.to_text(mut rt, given)? }
-    if this != rt.host.doc.root { return false }
     let name = lower(command)
+    let value = if given.is_undefined() { dom.DomString {} }
+        else if name == "inserttext" { web.bind.to_dom_string(mut rt, given)? }
+        else if name == "inserthtml" { dom.DomString { text: trusted(mut rt, given, .Html, "Document execCommand")? } }
+        else { dom.DomString { text: web.bind.to_text(mut rt, given)? } }
+    if this != rt.host.doc.root { return false }
     let n = edit_place(rt)
     match name {
         "copy" | "cut" => return user_active(rt.host) && clip_command(mut rt, name)
@@ -590,7 +606,7 @@ pub fn Document_exec_command(mut rt: js.Runtime, this: base.NodeId, command: str
         "inserthtml" => if is_field(rt.host.doc, n) { return false } else { "insertHTML" }
         _ => return false
     }
-    let data: Option<str> = if name is "inserttext" | "inserthtml" { .Some(base.own(value)) } else { .None }
+    let data: Option<dom.DomString> = if name is "inserttext" | "inserthtml" { .Some(move value) } else { .None }
     edit_apply(mut rt, n, kind, data)
 }
 
