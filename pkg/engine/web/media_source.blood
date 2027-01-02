@@ -189,7 +189,7 @@ pub fn MediaSource_remove_source_buffer(mut rt: js.Runtime, this: Handle, b: Han
 }
 pub fn MediaSource_end_of_stream(mut rt: js.Runtime, this: Handle, error: Option<EndOfStreamError>) needs { jsjit.RunGenerated } fails { js.Throw } {
     mse_require_open(mut rt, this, true)?
-    let code: u16 = match error { .Some(.Network) => 2, .Some(.Decode) => 3, .None => 0 }
+    let code: u16 = if error is .Some(reason) { if reason is .Network { 2 } else { 3 } } else { 0 }
     mse_end(mut rt, this, code)
 }
 priv fn mse_end(mut rt: js.Runtime, this: Handle, code: u16) needs { jsjit.RunGenerated } {

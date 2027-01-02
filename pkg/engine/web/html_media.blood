@@ -125,7 +125,7 @@ priv fn media_ix(mut h: Host, n: base.NodeId) -> u32 {
     let key = html_key(h, n)
     if h.html_api.media_ix.get_view(key) is .Some(i) { return i.to_owned() }
     // Never reset the generation: queued completions may still name this slot.
-    if h.html_api.free_media.pop() is .Some(i) {
+    if (try h.html_api.free_media.pop()).ok() is .Some(i) {
         h.html_api.media_ix.insert(key, i)
         h.html_api.media[i].node = n
         h.html_api.media[i].muted = has_html(h.doc, n, "muted")
