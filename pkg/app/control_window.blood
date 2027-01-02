@@ -62,7 +62,8 @@ priv fn driver_rect(mut f: Front, d: u64, t: u32, op: str, v: std.json.Value) ->
 }
 
 priv fn driver_resize(mut c: Cdp, mut p: web.Page, v: std.json.Value) needs { jsjit.RunGenerated } {
-    c.driver.minimized = j_str(v,"state") == "minimized"
+    let state = j_str(v,"state")
+    c.driver.minimized = state == "minimized"
     c.actual_screen = .Some(base.Size { w: 1920.0, h: 1080.0 })
     if !c.override_screen { let screen = c.actual_screen.clone(); set_desktop(mut c, mut p, screen) }
     p.host.tools.window_x = j_num(v,"x",0.0).to_i32()
@@ -70,6 +71,7 @@ priv fn driver_resize(mut c: Cdp, mut p: web.Page, v: std.json.Value) needs { js
     let scale = p.host.o.scale
     resize(mut c,mut p,j_num(v,"width",800.0).to_f32(),j_num(v,"height",600.0).to_f32(),scale)
     driver_visibility(c,mut p)
+    p.window_fullscreen(state == "fullscreen")
 }
 
 priv fn tab_visibility(mut f: Front, t: u32, hidden: bool) needs { std.sys.Poll, Sys } {
