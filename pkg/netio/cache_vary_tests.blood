@@ -2,6 +2,34 @@ namespace net
 
 priv const VARY_URL: str = "https://example.test/language"
 
+priv fn variant_test_io(events: std.sync.Channel<Event>, dir: str) -> Io
+    needs { std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let sink = events.sink()
+    defer sink.release()
+    let boot: std.sync.Channel<Boot> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.close_drain(move boot, { move b => b.release() })
+    let io = io_open(Config { cache_dir: net.own(dir) }, sink, boot)?
+    io.unix = 100
+    move io
+}
+
+priv fn check_variant_index(cache: Cache, nvs: bool) {
+    assert cache.count == 1 && cache.head != NONE && cache.head == cache.tail
+    assert cache.by_url.len() == 1
+    let .Some(bucket) = cache.by_url.get_cloned(VARY_URL) else { assert false; return }
+    assert bucket.len() == 1 && bucket[0] == cache.head
+    let slot: view CacheSlot = cache.slots[cache.head.to_u64()]
+    assert slot.prev == NONE && slot.next == NONE && slot.has_nvs == nvs
+    if nvs { assert cache.nvs_slots == bucket } else { assert cache.nvs_slots.is_empty() }
+    let .Some(k) = slot.keep else { assert false; return }
+    assert cache.used == slot.cost && slot.cost == charge(k)
+}
+
+priv fn check_empty_cache(cache: Cache) {
+    assert cache.count == 0 && cache.used == 0 && cache.head == NONE && cache.tail == NONE
+    assert cache.by_url.is_empty() && cache.nvs_slots.is_empty()
+}
+
 /// Store a stale response, validate it and inspect what remains after delivery.
 /// With a directory, drop memory before lookup so the validator comes from disk.
 priv fn validate_variant(initial: Vec<Header>, request: Vec<Header>, update: Vec<Header>, dir: str = "", partial: bool = false) -> Option<CacheKeep>
@@ -9,13 +37,8 @@ priv fn validate_variant(initial: Vec<Header>, request: Vec<Header>, update: Vec
     fails { std.Malformed, std.sys.IoError } {
     let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
     defer events.release()
-    let sink = events.sink()
-    defer sink.release()
-    let boot: std.sync.Channel<Boot> = std.sync.Channel.unbounded()
-    defer std.sync.Channel.close_drain(move boot, { move b => b.release() })
-    let io = io_open(Config { cache_dir: net.own(dir) }, sink, boot)?
+    let io = variant_test_io(events, dir)?
     defer io.close()
-    io.unix = 100
     let req = Request { url: VARY_URL, headers: request.clone(), inspect: true }
     let j = io.job_place(Job { req: move req, url: std.url.parse(VARY_URL)?, method: "GET", phase: .Sent })
     let ji = j.to_u64()
@@ -45,8 +68,8 @@ priv fn validate_variant(initial: Vec<Header>, request: Vec<Header>, update: Vec
     assert head.status == status
     assert head.wire is .Some(w) && w.revalidated && header_all(w.sent, "Accept-Language") == "en"
     assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("en")
-    assert io.cache.count <= 1
-    if io.cache.count == 0 { return .None }
+    if io.cache.count == 0 { check_empty_cache(io.cache); return .None }
+    check_variant_index(io.cache, false)
     io.cache.slots[io.cache.head.to_u64()].keep.clone()
 }
 
@@ -124,7 +147,9 @@ test "304 private and Set-Cookie keep the validated response in memory only" {
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer dir.close_quiet()
-        for field in [Header { name: "cache-control", value: "private, max-age=60" }, Header { name: "set-cookie", value: "a=b" }] {
+        for field in [Header { name: "cache-control", value: "private, max-age=60" },
+                      Header { name: "cache-control", value: "max-age=60, Private=\"X-Account, X-Role\"" },
+                      Header { name: "set-cookie", value: "a=b" }] {
             let .Some(k) = validate_variant([], [], [field.clone()], dir.path())? else { assert false; return }
             assert !k.meta.disk && !has_header(k.meta.headers, "set-cookie")
             assert cache_load(dir.path(), VARY_URL, 65536).is_none()
@@ -134,13 +159,137 @@ test "304 private and Set-Cookie keep the validated response in memory only" {
     }
 }
 
-test "304 inherits private until a replacement Cache-Control permits disk storage" {
+test "304 cannot promote a private body even when it replaces Cache-Control" {
     provide { std.sys.Host } {
-        let initial: Vec<Header> = [Header { name: "cache-control", value: "private" }]
-        let .Some(kept) = validate_variant(initial, [], [])? else { assert false; return }
-        assert !kept.meta.disk
         let update: Vec<Header> = [Header { name: "cache-control", value: "public, max-age=60" }]
-        let .Some(changed) = validate_variant(initial, [], update)? else { assert false; return }
-        assert changed.meta.disk
+        for policy in ["private", "private=\"X-Account\""] {
+            let initial: Vec<Header> = [Header { name: "cache-control", value: policy.clone() }]
+            let .Some(kept) = validate_variant(initial, [], [])? else { assert false; return }
+            assert !kept.meta.disk
+            let .Some(changed) = validate_variant(initial, [], update)? else { assert false; return }
+            assert !changed.meta.disk
+        }
+    }
+}
+
+priv fn variant_job(mut io: Io, mode: CacheMode) -> u32 fails { std.Malformed } {
+    let req = Request { url: VARY_URL, cache: mode }
+    io.job_place(Job { req: move req, url: std.url.parse(VARY_URL)?, method: "GET", phase: .Waiting })
+}
+
+priv fn seed_variant(mut io: Io, age: u64) needs { std.sys.Fs } fails { std.Malformed } {
+    let j = variant_job(mut io, .Default)?
+    let ji = j.to_u64()
+    let sent = io.job_headers(ji, false)
+    io.jobs[ji].sent = move sent
+    io.cache_begin(ji, 200, "OK", [
+        Header { name: "cache-control", value: "max-age=$age" },
+        Header { name: "etag", value: "\"en\"" },
+        Header { name: "last-modified", value: "Thu, 01 Jan 1970 00:00:10 GMT" },
+        Header { name: "no-vary-search", value: "params" }
+    ])
+    io.cache_body(ji, std.bytes.of_str("en"))
+    io.cache_end(ji)
+    io.job_free(j)
+    check_variant_index(io.cache, true)
+}
+
+priv fn start_validation(mut io: Io) -> u32 needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.Malformed } {
+    let j = variant_job(mut io, .NoCache)?
+    assert !io.cache_try(j)
+    let sent = io.job_headers(j.to_u64(), false)
+    assert header_all(sent, "if-none-match") == "\"en\""
+    io.jobs[j.to_u64()].sent = move sent
+    check_empty_cache(io.cache)
+    j
+}
+
+test "304 retires a concurrent disk restore and repeated validation keeps one indexed variant" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
+        defer events.release()
+        let io = variant_test_io(events, dir.path())?
+        defer io.close()
+        io.config.accept_language = "en"
+        seed_variant(mut io, 3600)?
+        let a = start_validation(mut io)?
+        // While A waits, B puts the original unvaried disk entry back into memory.
+        let b = variant_job(mut io, .Default)?
+        assert io.cache_try(b)
+        check_variant_index(io.cache, true)
+        assert !io.job_head(a, 304, "Not Modified", [Header { name: "vary", value: "Accept-Language" }], "http/1.1")
+        check_variant_index(io.cache, true)
+        io.config.accept_language = "fr"
+        let miss = variant_job(mut io, .Default)?
+        assert !io.cache_try(miss) && io.jobs[miss.to_u64()].keep.is_empty()
+        io.job_free(miss)
+        io.config.accept_language = "en"
+        let again = start_validation(mut io)?
+        assert !io.job_head(again, 304, "Not Modified", [Header { name: "cache-control", value: "max-age=60" }], "http/1.1")
+        check_variant_index(io.cache, true)
+        let hit = variant_job(mut io, .Default)?
+        assert io.cache_try(hit)
+        check_variant_index(io.cache, true)
+        let .Some(disk) = cache_load(dir.path(), VARY_URL, 65536) else { assert false; return }
+        assert disk.meta.until == 160 && header_all(disk.meta.vary, "accept-language") == "en"
+    }
+}
+
+test "304 changing only No-Vary-Search retires the old disk file before an oversized rewrite" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
+        defer events.release()
+        let io = variant_test_io(events, dir.path())?
+        defer io.close()
+        seed_variant(mut io, 3600)?
+        assert cache_load(dir.path(), VARY_URL, 65536).is_some()
+        io.cache.limit = io.cache.used
+        let j = start_validation(mut io)?
+        let update: Vec<Header> = [Header { name: "no-vary-search", value: "params=(\"tracking\")" }]
+        assert !io.job_head(j, 304, "Not Modified", update, "http/1.1")
+        check_empty_cache(io.cache)
+        assert cache_load(dir.path(), VARY_URL, 65536).is_none()
+        let miss = variant_job(mut io, .Default)?
+        assert !io.cache_try(miss) && io.jobs[miss.to_u64()].keep.is_empty()
+    }
+}
+
+test "304 validators are dropped at dispatch after cookie expiry or authorization removal" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        for cookie in [true, false] {
+            let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
+            defer events.release()
+            let io = variant_test_io(events, dir.path())?
+            defer io.close()
+            if cookie {
+                io.jar.set_line(std.url.parse(VARY_URL)?, "theme=dark; Max-Age=1", .Http, .Same, false, io.unix)
+            } else { io.config.headers = [Header { name: "authorization", value: "example" }] }
+            seed_variant(mut io, 0)?
+            let j = variant_job(mut io, .Default)?
+            let ji = j.to_u64()
+            assert !io.cache_try(j) && io.jobs[ji].keep.len() == 1
+            assert !io.jobs[ji].keep[0].meta.disk
+            assert has_header(io.jobs[ji].extra, "if-none-match") && has_header(io.jobs[ji].extra, "if-modified-since")
+            io.unix += 2
+            io.config.headers = []
+            let sent = io.job_headers(ji, !cookie)
+            assert !has_header(sent, "cookie") && !has_header(sent, "authorization")
+            assert !has_header(sent, "if-none-match") && !has_header(sent, "if-modified-since")
+            assert io.jobs[ji].keep.is_empty() && io.jobs[ji].extra.is_empty()
+            io.jobs[ji].sent = move sent
+            // Even a spurious 304 cannot supply the previous user's body.
+            assert io.job_head(j, 304, "Not Modified", [], if cookie { "http/1.1" } else { "h2" })
+            io.job_end(j)
+            assert events.try_recv() is .Ok(.Head { head, .. }) && head.status == 304
+            assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes.is_empty()
+            check_empty_cache(io.cache)
+            assert cache_load(dir.path(), VARY_URL, 65536).is_none()
+        }
     }
 }

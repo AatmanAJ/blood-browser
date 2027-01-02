@@ -15,8 +15,6 @@ priv struct Metadata {
     vary: Vec<Header>
     until: i64
     disk: bool
-    // Set-Cookie is stripped from stored headers, but still rules out persistence on later 304s.
-    set_cookie: bool = false
 }
 priv struct CacheKeep { meta: Metadata, bytes: Vec<u8> = [] }
 priv struct CacheSlot {
@@ -194,6 +192,21 @@ priv fn Cache.evict_oldest(mut cache: Cache) {
     if cache.head != NONE { let _ = cache.unlink_slot(cache.head) }
 }
 
+priv fn Cache.remove_variant(mut cache: Cache, meta: Metadata) {
+    let dup: Vec<u32> = []
+    if cache.by_url.get_view(meta.url) is .Some(list) {
+        for idx in 0..list.len() {
+            let s = list[idx]
+            if cache.slots[s.to_u64()].keep is .Some(old) {
+                if old.meta.partition == meta.partition && old.meta.vary == meta.vary && old.meta.absent == meta.absent {
+                    dup.push(s)
+                }
+            }
+        }
+    }
+    for s in dup { let _ = cache.unlink_slot(s) }
+}
+
 priv enum CacheSave { Restore, Write, Discard }
 
 priv fn Cache.save(mut cache: Cache, move k: CacheKeep, action: CacheSave) needs { std.sys.Fs } {
@@ -207,18 +220,7 @@ priv fn Cache.save(mut cache: Cache, move k: CacheKeep, action: CacheSave) needs
         let _ = try std.sys.Fs.make_dir_all(cache.dir)
         let _ = try std.sys.Fs.write_atomic(cache_path(cache.dir, k.meta.url), data)
     }
-    let dup: Vec<u32> = []
-    if cache.by_url.get_view(k.meta.url) is .Some(list) {
-        for idx in 0..list.len() {
-            let s = list[idx]
-            if cache.slots[s.to_u64()].keep is .Some(old) {
-                if old.meta.partition == k.meta.partition && old.meta.vary == k.meta.vary && old.meta.absent == k.meta.absent {
-                    dup.push(s)
-                }
-            }
-        }
-    }
-    for s in dup { let _ = cache.unlink_slot(s) }
+    cache.remove_variant(k.meta)
     while cache.used > cache.limit - n || cache.count >= 1024 { cache.evict_oldest() }
     let has_nvs = has_header(k.meta.headers, "no-vary-search")
     let url = k.meta.url.clone()
@@ -248,6 +250,15 @@ priv fn disk_ok(io: Io, h: Vec<Header>) -> bool {
     !io.config.insecure && io.config.allow_private && !has_header(h, "authorization") && !has_header(h, "cookie")
 }
 
+/// Even a field-qualified private directive keeps the whole response off disk.
+priv fn cache_private(cc: str) -> bool {
+    for part in cc.split(",") {
+        let name = part[..part.find("=") ?? part.len()].trim()
+        if std.text.eq_ignore_ascii_case(name, "private") { return true }
+    }
+    false
+}
+
 /// Build the key from the effective response and the request that selected it.
 /// A 304 may replace Vary, and its Set-Cookie has already affected the jar.
 priv fn Io.cache_variant(io: Io, ji: u64, mut meta: Metadata, incoming: Vec<Header>) -> bool {
@@ -272,8 +283,9 @@ priv fn Io.cache_variant(io: Io, ji: u64, mut meta: Metadata, incoming: Vec<Head
         let value = header_all(sent, name)
         meta.vary.push(Header { name: move name, value: move value })
     }
-    meta.set_cookie = meta.set_cookie || has_header(incoming, "set-cookie")
-    meta.disk = disk_ok(io, sent) && !header_has(cc, "private") && !meta.set_cookie
+    // Validation reuses the original body. Never promote a memory-only body,
+    // even if a 304 replaces private or omits a previously stripped Set-Cookie.
+    meta.disk = meta.disk && disk_ok(io, sent) && !cache_private(cc) && !has_header(incoming, "set-cookie")
     true
 }
 
@@ -452,6 +464,13 @@ priv fn Io.cache_answer(mut io: Io, j: u32, move k: CacheKeep, action: CacheSave
 
 pub fn Io.cache_revalidated(mut io: Io, j: u32, headers: Vec<Header>) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
     let .Ok(k) = move (try io.jobs[j.to_u64()].keep.pop()) else { io.job_fail(j, .Protocol, "missing validator"); return }
+    if !matches_vary(k.meta, io.jobs[j.to_u64()].sent) {
+        io.job_fail(j, .Protocol, "request no longer matches cached response")
+        return
+    }
+    // Another lookup can restore this variant from disk while the validator
+    // is in flight. Remove that copy before losing the original key.
+    io.cache.remove_variant(k.meta)
     let replaced:Set<str> = Set.new()
     for h in headers {
         if h.name == "content-length" || h.name == "set-cookie" || h.name == "content-encoding" { continue }
@@ -462,7 +481,7 @@ pub fn Io.cache_revalidated(mut io: Io, j: u32, headers: Vec<Header>) needs { st
     let store = io.cache_variant(j.to_u64(), mut k.meta, headers)
     if !store {
         io.cache.invalidate(k.meta.url)
-    } else if was_disk && (!k.meta.disk || replaced.contains("vary")) {
+    } else if was_disk && (!k.meta.disk || replaced.contains("vary") || replaced.contains("no-vary-search")) {
         // A changed key must not leave the old file usable if the replacement
         // exceeds the cache budget or cannot be written.
         io.cache.remove_disk(k.meta.url)
@@ -515,7 +534,7 @@ pub fn Io.cache_begin(mut io: Io, ji: u64, status: u16, reason: str, headers: Ve
     if status == 206 && (!has_header(io.jobs[ji].sent,"range") || !has_header(headers,"content-range")) { return }
     let url = io.jobs[ji].url.text.clone()
     let meta = Metadata {
-        status, url: move url, reason: net.own(reason), headers: headers.clone(), vary: [], disk: false
+        status, url: move url, reason: net.own(reason), headers: headers.clone(), vary: [], disk: true
         stored: io.unix, until: lifetime(headers, status, io.unix)
     }
     let store = io.cache_variant(ji, mut meta, headers)
