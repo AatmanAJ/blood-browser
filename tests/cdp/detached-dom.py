@@ -62,6 +62,29 @@ def run(sock):
     def evaluate(expression):
         return call("Runtime.evaluate", expression=expression, returnByValue=True)["result"]["value"]
 
+    # Query only the button. Neither its parent nor its text is returned
+    # as a node, but both IDs escape. Split all three into separate trees
+    # so the published button cannot keep either relative alive.
+    assert evaluate("document.body.innerHTML='<main><button>Original</button></main>';true")
+    root_id = call("Accessibility.getRootAXNode")["node"]["backendDOMNodeId"]
+    button, = call("Accessibility.queryAXTree", nodeId=root_id, role="button")["nodes"]
+    parent = button["parentId"]
+    child, = button["childIds"]
+    assert evaluate("""
+        document.querySelector('button').replaceChildren();
+        document.querySelector('button').remove();
+        document.body.replaceChildren();
+        document.body.offsetWidth;
+        true
+    """)
+    call("Runtime.collectGarbage")
+    call("Runtime.collectGarbage")
+    assert evaluate("document.body.innerHTML='<section>Replacement</section>'.repeat(100);true")
+    for ref, expected in [(parent, "<main></main>"), (child, "Original")]:
+        assert not call("Accessibility.getChildAXNodes", id=ref)["nodes"]
+        actual = call("DOM.getOuterHTML", backendNodeId=int(ref))["outerHTML"]
+        assert actual == expected, (ref, actual)
+
     assert evaluate("""
         document.body.innerHTML = '<main></main><aside id="inspect">old</aside><p>selected</p>';
         var main = document.querySelector("main");
