@@ -226,33 +226,43 @@ priv fn Cache.evict_oldest(mut cache: Cache) {
     if cache.head != NONE { let _ = cache.unlink_slot(cache.head) }
 }
 
-priv fn Cache.remove_variant(mut cache: Cache, meta: Metadata) {
-    let dup: Vec<u32> = []
+priv fn same_variant(a: Metadata, b: Metadata) -> bool {
+    a.url == b.url && a.partition == b.partition && a.vary == b.vary && a.absent == b.absent
+}
+
+priv fn Cache.variant_slot(cache: Cache, meta: Metadata) -> u32 {
     if cache.by_url.get_view(meta.url) is .Some(list) {
         for idx in 0..list.len() {
             let s = list[idx]
-            if cache.slots[s.to_u64()].keep is .Some(old) {
-                if old.meta.partition == meta.partition && old.meta.vary == meta.vary && old.meta.absent == meta.absent {
-                    dup.push(s)
-                }
-            }
+            if cache.slots[s.to_u64()].keep is .Some(old) && same_variant(old.meta, meta) { return s }
         }
     }
-    for s in dup { let _ = cache.unlink_slot(s) }
+    NONE
 }
 
+priv fn Cache.remove_variant(mut cache: Cache, meta: Metadata) {
+    let s = cache.variant_slot(meta)
+    if s != NONE { let _ = cache.unlink_slot(s) }
+}
+
+@derive(Copy)
 priv enum CacheSave { Restore, Write, Discard }
 
 priv fn Cache.save(mut cache: Cache, move k: CacheKeep, action: CacheSave) needs { std.sys.Fs } {
     if action is .Discard { return }
     let n = charge(k)
-    if n > cache.limit { return }
+    if n > cache.limit {
+        if action is .Write { cache.remove_disk(k.meta.url) }
+        return
+    }
     if action is .Write && k.meta.disk && !cache.dir.is_empty() {
         let data = std.bytes.of_str(std.json.encode(k.meta))
         data.push_byte('\n')
         data.push_bytes(k.bytes)
         let _ = try std.sys.Fs.make_dir_all(cache.dir)
-        let _ = try std.sys.Fs.write_atomic(cache_path(cache.dir, k.meta.url), data)
+        if (try std.sys.Fs.write_atomic(cache_path(cache.dir, k.meta.url), data)).is_err() {
+            cache.remove_disk(k.meta.url)
+        }
     }
     cache.remove_variant(k.meta)
     while cache.used > cache.limit - n || cache.count >= 1024 { cache.evict_oldest() }
@@ -428,7 +438,7 @@ pub fn Io.cache_try(mut io: Io, j: u32) -> bool needs { std.sys.Fs, std.sys.Net,
                     if h.name == "last-modified" { validators.push(Header { name: "if-modified-since", value: h.value.clone() }) }
                 }
                 if !validators.is_empty() {
-                    io.jobs[ji].validation_superseded = false
+                    io.jobs[ji].validation_save = .Write
                     io.jobs[ji].extra.append_move(move validators)
                     io.jobs[ji].keep.push(move k)
                 }
@@ -488,14 +498,35 @@ priv fn Io.cache_answer(mut io: Io, j: u32, move k: CacheKeep, action: CacheSave
     io.job_free(j)
 }
 
-/// A network write or invalidation supersedes pending updates to the URL's
-/// single disk slot. Ordinary cache hits (including disk restores) do not.
-priv fn Io.supersede_validations(mut io: Io, url: str) {
+/// A write supersedes only the matching variant in memory. Other variants
+/// can finish revalidation but must leave the newer URL-wide disk slot alone.
+priv fn Io.retire_variant(mut io: Io, meta: Metadata, takes_disk: bool) {
+    io.cache.remove_variant(meta)
     for i in 0..io.jobs.len() {
-        if io.jobs[i].phase != .Body && !io.jobs[i].keep.is_empty() && io.jobs[i].keep[0].meta.url == url {
-            io.jobs[i].validation_superseded = true
+        if io.jobs[i].phase == .Body || io.jobs[i].keep.is_empty() { continue }
+        let pending: view Metadata = io.jobs[i].keep[0].meta
+        if same_variant(pending, meta) {
+            io.jobs[i].validation_save = .Discard
+        } else if takes_disk && pending.url == meta.url && io.jobs[i].validation_save is .Write {
+            io.jobs[i].validation_save = .Restore
         }
     }
+}
+
+/// A full replacement can change Vary or be uncacheable. Any concurrent
+/// disk restore still carries the original key.
+priv fn retire_selected_variant(mut io: Io, ji: u64) {
+    if io.jobs[ji].validation_save is .Discard { return }
+    if move (try io.jobs[ji].keep.pop()) is .Ok(k) { io.retire_variant(k.meta, false) }
+}
+
+priv fn Io.variant_in_use(io: Io, meta: Metadata) -> bool {
+    if io.cache.variant_slot(meta) != NONE { return true }
+    for i in 0..io.jobs.len() {
+        if io.jobs[i].phase == .Body || io.jobs[i].keep.is_empty() || io.jobs[i].validation_save is .Discard { continue }
+        if same_variant(io.jobs[i].keep[0].meta, meta) { return true }
+    }
+    false
 }
 
 pub fn Io.cache_revalidated(mut io: Io, j: u32, headers: Vec<Header>) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
@@ -504,10 +535,10 @@ pub fn Io.cache_revalidated(mut io: Io, j: u32, headers: Vec<Header>) needs { st
         io.job_fail(j, .Protocol, "request no longer matches cached response")
         return
     }
-    let superseded = io.jobs[j.to_u64()].validation_superseded
-    // A disk hit may have restored the original key while we waited. A
-    // newer network response, however, owns its key and must survive.
-    if !superseded { io.cache.remove_variant(k.meta) }
+    let action = io.jobs[j.to_u64()].validation_save
+    // Retire disk restores and competing validations of the original key
+    // before the merge can change it.
+    if !(action is .Discard) { io.retire_variant(k.meta, false) }
     let replaced:Set<str> = Set.new()
     for h in headers {
         if h.name == "content-length" || h.name == "set-cookie" || h.name == "content-encoding" { continue }
@@ -517,26 +548,32 @@ pub fn Io.cache_revalidated(mut io: Io, j: u32, headers: Vec<Header>) needs { st
     k.meta.until = lifetime(k.meta.headers,k.meta.status,io.unix)
     k.meta.age = response_age(k.meta.headers,io.unix)
     k.meta.stored = io.unix
-    if superseded {
-        io.cache_answer(j, move k, .Discard)
-        return
-    }
-    let store = io.cache_variant(j.to_u64(), mut k.meta, headers)
-    if !store {
-        io.cache_invalidate(k.meta.url)
-    } else {
-        io.supersede_validations(k.meta.url)
-        // Retire the old key even if the replacement exceeds the budget
-        // or cannot be written.
-        if !k.meta.disk || replaced.contains("vary") || replaced.contains("no-vary-search") {
-            io.cache.remove_disk(k.meta.url)
+    if !(action is .Discard) {
+        if !io.cache_variant(j.to_u64(), mut k.meta, headers) {
+            if action is .Write { io.cache_invalidate(k.meta.url) }
+            action = .Discard
+        } else if action is .Restore && io.variant_in_use(k.meta) {
+            // The new key itself can collide with the competing write.
+            action = .Discard
+        } else {
+            io.retire_variant(k.meta, action is .Write)
+            if action is .Write && (!k.meta.disk || replaced.contains("vary") || replaced.contains("no-vary-search")) {
+                io.cache.remove_disk(k.meta.url)
+            }
         }
     }
-    io.cache_answer(j, move k, if store { .Write } else { .Discard })
+    io.cache_answer(j, move k, action)
 }
 
 priv fn Io.cache_invalidate(mut io: Io, url: str) needs { std.sys.Fs } {
-    io.supersede_validations(url)
+    for i in 0..io.jobs.len() {
+        if io.jobs[i].phase == .Body || io.jobs[i].keep.is_empty() { continue }
+        let pending: view Metadata = io.jobs[i].keep[0].meta
+        if search_match(pending.url, url, pending.headers) {
+            if pending.url != url { io.cache.invalidate_alias(pending.url, url) }
+            io.jobs[i].validation_save = .Discard
+        }
+    }
     io.cache.invalidate(url)
 }
 
@@ -551,9 +588,19 @@ priv fn Cache.invalidate(mut cache: Cache, url: str) needs { std.sys.Fs } {
                 drop.push(s)
             }
         }
-        for s in drop { let _ = cache.unlink_slot(s) }
+        for s in drop {
+            if move cache.unlink_slot(s) is .Some(k) { cache.invalidate_alias(k.meta.url, url) }
+        }
     }
     cache.remove_disk(url)
+}
+
+/// Another variant may now own this file with different query rules.
+priv fn Cache.invalidate_alias(cache: Cache, stored: str, url: str) needs { std.sys.Fs } {
+    if cache.dir.is_empty() { return }
+    if cache_load(cache.dir, stored, cache.limit) is .Some(k) && search_match(stored, url, k.meta.headers) {
+        cache.remove_disk(stored)
+    }
 }
 
 priv fn Cache.remove_disk(cache: Cache, url: str) needs { std.sys.Fs } {
@@ -589,11 +636,19 @@ pub fn Io.cache_begin(mut io: Io, ji: u64, status: u16, reason: str, headers: Ve
     let store = io.cache_variant(ji, mut meta, headers)
     if !store || io.jobs[ji].req.cache == .Reload { io.cache_invalidate(meta.url) }
     if !store { return }
+    meta.partition = cache_partition(io, ji)
     let cc = header_all(headers, "cache-control")
-    if meta.until <= io.unix && cache_seconds(net.lower(cc),"max-age").is_none() && !has_header(headers, "expires") && !has_header(headers, "etag") && !has_header(headers, "last-modified") { return }
+    if meta.until <= io.unix && cache_seconds(net.lower(cc),"max-age").is_none() && !has_header(headers, "expires") && !has_header(headers, "etag") && !has_header(headers, "last-modified") {
+        // A private replacement can revoke an older public response even
+        // when the replacement itself cannot be stored.
+        if !meta.disk {
+            io.retire_variant(meta, true)
+            io.cache.remove_disk(meta.url)
+        }
+        return
+    }
     io.jobs[ji].sent = []
     meta.headers.retain({ field => field.name != "set-cookie" })
-    meta.partition = cache_partition(io, ji)
     meta.age = response_age(headers, io.unix)
     io.jobs[ji].keep.push(CacheKeep { meta: move meta })
 }
@@ -606,7 +661,7 @@ pub fn Io.cache_body(mut io: Io, j: u64, bytes: [u8]) {
 
 pub fn Io.cache_end(mut io: Io, j: u64) needs { std.sys.Fs } {
     if move (try io.jobs[j].keep.pop()) is .Ok(k) {
-        io.supersede_validations(k.meta.url)
+        io.retire_variant(k.meta, true)
         if !k.meta.disk { io.cache.remove_disk(k.meta.url) }
         io.cache.save(move k, .Write)
     }

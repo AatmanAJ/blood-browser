@@ -63,7 +63,8 @@ priv struct Job {
     /// Validators and the like for this hop.
     extra: Vec<net.Header> = []
     sent: Vec<net.Header> = []
-    validation_superseded: bool = false
+    /// A competing write may take the disk slot (.Restore) or the entire variant (.Discard).
+    validation_save: CacheSave = .Write
     validation_protocol: str = ""
     validation_headers: Vec<Header> = []
     keep: Vec<CacheKeep> = []
