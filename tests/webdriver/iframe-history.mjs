@@ -253,6 +253,39 @@ async function exercise(name) {
     const answer = await send('script.evaluate', {target: {context}, expression, awaitPromise: false});
     assert.equal(answer.type, 'success');
   };
+  if (name.startsWith('restore siblings')) {
+    const original = [1, 2].map(i => inline(near, name + ' X' + i));
+    const outer = inline(near, original.map(url => `<iframe src="${url}"></iframe>`).join(''));
+    await navigate(context, inline(near, `<iframe src="${first}"></iframe>`));
+    const parent = (await tree()).children[0].context;
+    await navigate(parent, outer);
+    const children = async () => (await tree()).children[0].children;
+    const [a, b] = (await children()).map(f => f.context);
+    await navigate(a, next);
+    await navigate(b, inline(near, name + ' Y2'));
+
+    // Cancel the pending parent replacement one step into its history.
+    // Both children survive and must return to their initial documents.
+    const pending = hold(first);
+    await travel(-3);
+    await pending.started;
+    const [left, right] = original.map(hold);
+    let settled = false;
+    const forward = classic('forward').then(() => null, e => e).finally(() => { settled = true; });
+    await Promise.all([left.started, right.started]);
+    right.release();
+    await until(() => loads.get(b) === original[1], 'second child to load');
+    assert.deepEqual((await children()).map(f => f.url), [next, original[1]]);
+    const early = settled;
+    const fail = name.endsWith('failure');
+    left.release(fail ? 'disconnect' : undefined);
+    const result = await forward;
+    assert.ok(!early, 'Forward returned while the first child was pending');
+    if (fail) assert.match(result?.message ?? '', /Frame navigation failed/);
+    else assert.equal(result, null);
+    assert.deepEqual((await children()).map(f => f.url), fail ? [next, original[1]] : original);
+    return;
+  }
   if (name.startsWith('restore child')) {
     const x = inline(near, name + ' X');
     const y = name.endsWith('fragment') ? x + '#Y' : inline(near, name + ' Y');
@@ -377,6 +410,36 @@ async function exercise(name) {
     await slow.started;
   } else await navigate(frame, next);
   const current = async () => (top ? await tree() : (await tree()).children[0]).url;
+
+  if (name.startsWith('script before headers')) {
+    const last = inline(near, name + ' C');
+    const outgoing = hold(last);
+    await evaluate(context, 'document.querySelector("iframe").src=' + JSON.stringify(last));
+    await outgoing.started;
+    const pending = hold(next), replacement = hold(first);
+    events.length = 0;
+    await travel(-1);
+    await pending.started;
+    await evaluate(context, 'history.back()');
+    await replacement.started;
+    assert.ok(navigationEvents(frame, 'navigationAborted').some(e => e.url === next));
+    const fail = name.endsWith('failure');
+    replacement.release(fail ? 'disconnect' : undefined);
+    if (fail) {
+      await until(() => navigationEvents(frame, 'navigationFailed').some(e => e.url === first), 'A to fail');
+      await assert.rejects(travel(1), /no such history entry/);
+      outgoing.release();
+      await until(() => loads.get(frame) === last, 'C to finish');
+    } else {
+      await until(() => loads.get(frame) === first, 'A to load before C');
+      assert.equal(await current(), first);
+      outgoing.release();
+    }
+    pending.release();
+    await classic(fail ? 'back' : 'forward');
+    assert.equal(await current(), next);
+    return;
+  }
 
   if (name.startsWith('consecutive ') || name.startsWith('reverse halfway ')) {
     const consecutive = name.startsWith('consecutive ');
@@ -578,6 +641,8 @@ try {
     'deferred refresh', 'outgoing refresh', 'late refresh',
     'consecutive back', 'consecutive forward', 'reverse halfway back', 'reverse halfway forward',
     'consecutive script back', 'consecutive script forward',
+    'script before headers', 'script before headers failure',
+    'restore siblings', 'restore siblings failure',
     'restore child', 'restore child script', 'restore child fragment',
     'siblings commit first', 'siblings fail first',
     'siblings forward while pending', 'srcdoc superseded',
