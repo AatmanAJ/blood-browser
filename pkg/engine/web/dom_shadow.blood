@@ -225,12 +225,12 @@ pub fn HTMLSlotElement_assign(mut rt: js.Runtime, this: base.NodeId, nodes: Vec<
         if rt.host.dom.manual_slot.remove(n.ix) is .Some(other) {
             let rest = rt.host.dom.manual.remove(other.ix) ?? []
             rest.retain { x => x != n }
-            rt.host.dom.manual.insert(other.ix, move rest)
+            if !rest.is_empty() { rt.host.dom.manual.insert(other.ix, move rest) }
         }
         rt.host.dom.manual_slot.insert(n.ix, this)
         list.push(n)
     }
-    rt.host.dom.manual.insert(this.ix, move list)
+    if !list.is_empty() { rt.host.dom.manual.insert(this.ix, move list) }
     let root = rt.host.doc.root_of(this)
     if has_flag(rt.host.doc, root, dom.F_SHADOW_ROOT) { reassign(mut rt, root) }
 }

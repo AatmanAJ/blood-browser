@@ -62,6 +62,29 @@ def run(sock):
     def evaluate(expression):
         return call("Runtime.evaluate", expression=expression, returnByValue=True)["result"]["value"]
 
+    # Detached assignment tables must not keep either endpoint alive.
+    assert evaluate("""
+        var slotRefs = [], heldSlot, heldNode;
+        (() => {
+            for (const mode of ['empty', 'clear', 'assigned', 'forward', 'reverse']) {
+                const slot = document.createElement('slot'), node = document.createTextNode(mode);
+                if (mode !== 'empty') slot.assign(node);
+                if (mode === 'empty' || mode === 'clear') slot.assign();
+                if (mode === 'forward') heldSlot = slot;
+                if (mode === 'reverse') heldNode = node;
+                slotRefs.push([new WeakRef(slot), new WeakRef(node)]);
+            }
+        })(); true
+    """)
+    for _ in range(2):
+        call("Runtime.collectGarbage")
+    alive = evaluate("slotRefs.map(pair => pair.map(ref => !!ref.deref()))")
+    assert alive == [[False, False]] * 3 + [[True, True]] * 2, alive
+    assert evaluate("heldSlot = heldNode = null; true")
+    for _ in range(2):
+        call("Runtime.collectGarbage")
+    assert evaluate("slotRefs.every(pair => pair.every(ref => !ref.deref()))")
+
     # Query only the button. Neither its parent nor its text is returned
     # as a node, but both IDs escape. Split all three into separate trees
     # so the published button cannot keep either relative alive.

@@ -344,7 +344,7 @@ test "manual assignment tables and detached trees stay bounded across full colle
                         const text=document.createTextNode('old');
                         if ('$mode' !== 'empty') slot.assign(text);
                         if ('$mode' === 'move') document.createElement('slot').assign(text);
-                        if ('$mode' !== 'assigned') slot.assign();
+                        if ('$mode' === 'empty' || '$mode' === 'clear') slot.assign();
                     }
                     return true;
                 })()
