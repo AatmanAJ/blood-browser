@@ -497,3 +497,43 @@ priv fn valid_links(t: layout.Tree, d: dom.Document, st: css.Styles) -> bool {
     }
     true
 }
+
+/// For each box, the order of the item painting it and whether it starts
+/// a stacking context. Use the renderer's sorted items, including the top
+/// layer and depth groups. Offscreen items still count in a whole-page walk.
+pub fn paint_order(tree: layout.Tree, doc: dom.Document, st: css.Styles) -> Vec<(u32, bool)> {
+    if !valid_links(tree, doc, st) { return [] }
+    let sc = build(tree, doc, st)
+    if sc.items.is_empty() { return [] }
+    let ranks: Vec<u32> = [0u32 for _item in sc.items]
+    let todo: Vec<(u32, bool)> = [(0, false)]
+    let next: u32 = 0
+    while (try todo.pop()).ok() is .Some(step) {
+        let ix = step.0
+        if step.1 { ranks[ix] = next; next += 1; continue }
+        let kids: [u32] = sc.items[ix].kids
+        let flat = kids.len()
+        let before = flat
+        if sc.spatial.lookup(ix) is .Some(group) && group.preserve {
+            flat = group.flat
+            before = group.before
+        }
+        // Reverse of paint_item and paint_item_body: planes in front,
+        // nonnegative children, in-flow content, negative children, planes behind.
+        let k = kids.len()
+        while k > before { k -= 1; todo.push((kids[k], false)) }
+        k = flat
+        while k > 0 && sc.items[kids[k - 1]].z >= 0 { k -= 1; todo.push((kids[k], false)) }
+        todo.push((ix, true))
+        while k > 0 { k -= 1; todo.push((kids[k], false)) }
+        k = before
+        while k > flat { k -= 1; todo.push((kids[k], false)) }
+    }
+    let out: Vec<(u32, bool)> = []
+    for i in 0..sc.layer.len() {
+        let ix = sc.layer[i]
+        if ix == NONE { out.push((NONE, false)); continue }
+        out.push((ranks[ix], sc.items[ix].context && sc.items[ix].box == i))
+    }
+    out
+}

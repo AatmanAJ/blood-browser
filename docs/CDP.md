@@ -13,6 +13,32 @@ It connects by the bare `ws://` address, by HTTP discovery, by the full browser 
 
 Pages get 60 frames a second, as on a screen. Tests that wait for frames, like Playwright before each click, can start the browser with `--disable-frame-rate-limit`: `requestAnimationFrame` callbacks, animations and observers then run up to 1000 times a second, each still in a whole frame with its own time stamp. Animations take as long as before. A page that animates all the time uses more CPU.
 
+## DOM snapshots
+
+`DOMSnapshot.captureSnapshot` takes a required `computedStyles` array. Pass
+`[]` to skip CSS values. The command works without calling
+`DOMSnapshot.enable`. Both `enable` and `disable` return an empty object.
+
+```js
+const { documents, strings } = await session.send('DOMSnapshot.captureSnapshot', {
+  computedStyles: ['display', 'color'],
+  includePaintOrder: true,
+  includeDOMRects: true
+})
+```
+
+The first document belongs to the target. Follow
+`nodes.contentDocumentIndex` to child frames. Open and closed shadow trees
+are flattened, including slot assignments. All documents share the string
+table. A string index of `-1` means an empty value. Layout bounds are in
+document coordinates and text box ranges count UTF-16 code units.
+
+Paint order groups boxes drawn by the same stacking item. The experimental
+`includeBlendedBackgroundColors` and `includeTextColorOpacities` options
+estimate solid backgrounds and opacity along the box ancestry. They omit
+overlapping siblings, images and filters. The pseudo-element and script
+origin columns are empty. Snapshots can contain private form values.
+
 ## PDF headers and footers
 
 `Page.printToPDF` ignores the HTML in `headerTemplate` and `footerTemplate`. With `displayHeaderFooter: true`, Blood Browser uses the document title and page numbers instead, if the margins are large enough.
