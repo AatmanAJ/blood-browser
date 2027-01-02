@@ -934,3 +934,18 @@ test "HTML: changing input type carries the current sanitized value into submiss
     check_html(mut rt, "x.type='email'; x.value='a@b, c@d'; x.multiple=true; x.getAttributeNode('type').value='hidden'; new FormData(f).get('q')==='a@b,c@d'")?
     }
 }
+
+test "HTML: selectedcontent clones preserve text units and own their attribute slots" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<select><button><selectedcontent></selectedcontent></button><option>first</option><option><span></span></option></select>", """
+        const select=doc.querySelector('select'), source=select.querySelector('option span'), [hi,lo]='😀'.split('');
+        source.setAttribute('title',hi); source.textContent=lo;
+        select.selectedIndex=1;
+        const copy=select.querySelector('selectedcontent span');
+        const exact=copy!==source && copy.textContent===lo && copy.getAttribute('title')===hi;
+        copy.setAttribute('title',lo); copy.firstChild.data=hi;
+        exact && source.getAttribute('title')===hi && source.textContent===lo &&
+            copy.getAttribute('title')===lo && copy.textContent===hi
+        """, "true")?
+    }
+}

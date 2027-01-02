@@ -163,8 +163,10 @@ priv fn clip_command(mut rt: js.Runtime, name: str) -> bool needs { jsjit.RunGen
         let (_, go) = clip_event(mut rt, "paste", text)
         if !go { return true }
         let n = key_node(rt.host)
-        if text == "" || !edit_notify(mut rt, n, "insertFromPaste", if is_field(rt.host.doc, n) { .Some(text.clone()) } else { Option<str>.None }, true) { return false }
-        return edit_apply(mut rt, n, "insertFromPaste", .Some(text))
+        if text.is_empty() { return false }
+        let data = dom.DomString { text: move text }
+        if !edit_notify(mut rt, n, "insertFromPaste", if is_field(rt.host.doc, n) { .Some(data.clone()) } else { Option<dom.DomString>.None }, true) { return false }
+        return edit_apply(mut rt, n, "insertFromPaste", .Some(move data))
     }
     let (store, go) = clip_event(mut rt, name, "")
     if !go {

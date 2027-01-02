@@ -650,7 +650,7 @@ test "rich XML snapshots preserve data and leave namespace declarations alone" {
     assert markup.contains("xmlns:p=\"urn:\u{fdd0}D800\"")
     let copy = html.parse_xml(markup)
     let doc = copy.root
-    decode_rich_fragment(mut copy, doc, false)
+    decode_rich_fragment(mut copy, 0, false)
     let r = copy.at(doc).first
     assert copy.at(r).attrs.len() == 2
     for a in copy.at(r).attrs {

@@ -65,16 +65,16 @@ priv fn number_type_changed(mut h: Host, n: base.NodeId) {
 }
 
 /// What of `data` goes into `n` over its selection: everything, but in a number field.
-priv fn number_data(mut rt: js.Runtime, n: base.NodeId, data: Option<str>) -> Option<str> {
+priv fn number_data(mut rt: js.Runtime, n: base.NodeId, data: Option<dom.DomString>) -> Option<dom.DomString> {
     let .Some(piece) = data else { return .None }
-    if !rt.host.doc.is_element(n, base.atom.INPUT) || input_type(rt.host.doc, n) != "number" { return .Some(base.own(piece)) }
+    if !rt.host.doc.is_element(n, base.atom.INPUT) || input_type(rt.host.doc, n) != "number" { return .Some(piece.clone()) }
     let i = field_ix(mut rt.host, n)
     let text = edit_value(rt, n)
     let units = html_units(text)
     let b = std.num.min(rt.host.html_api.data[i].end, units)
     let a = std.num.min(rt.host.html_api.data[i].start, b)
-    let kept = number_piece(units_slice(text, 0, a), piece, units_slice(text, b, units))
-    if kept == "" { .None } else { .Some(kept) }
+    let kept = number_piece(units_slice(text, 0, a), piece.text, units_slice(text, b, units))
+    if kept == "" { .None } else { .Some(dom.DomString { text: move kept }) }
 }
 
 /// Put an edited text into an input.

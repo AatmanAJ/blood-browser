@@ -40,12 +40,11 @@ pub fn copy_room(mut rt: js.Runtime, n: base.NodeId) needs { jsjit.RunGenerated 
     rt.room(count * NODE_BYTES)?
 }
 
-/// Decode while detached, before upgrades, resource discovery or insertion
-/// can expose snapshot escapes. Values travel with their nodes even when
-/// the parser moves text out of a table or synthesizes an attribute.
-priv fn decode_rich_fragment(mut d: dom.Document, f: base.NodeId, is_html: bool) {
-    let at = next_copied(d, f, f)
-    while at.is_some() {
+/// Match the allocation range used by parser event discovery. Parsing can
+/// detach children of selectedcontent that still receive SVG load events.
+priv fn decode_rich_fragment(mut d: dom.Document, made: u64, is_html: bool) {
+    for index in made..d.nodes.len() {
+        let at = base.NodeId { ix: index.to_u32() }
         for i in 0..d.at(at).attrs.len() {
             let a: view dom.Attr = d.nodes[at.ix].attrs[i]
             if !a.value.contains(dom.RICH_ESCAPE) || (!is_html && xmlns_attribute(d, a)) { continue }
@@ -65,7 +64,6 @@ priv fn decode_rich_fragment(mut d: dom.Document, f: base.NodeId, is_html: bool)
             d.set_text(at, value.text)
             d.keep_raw(at, value)
         }
-        at = next_copied(d, at, f)
     }
 }
 
@@ -77,7 +75,7 @@ pub fn parse_markup(mut rt: js.Runtime, context: base.NodeId, text: str, shadows
     markup_room(mut rt, text)?
     if rt.host.doc.is_html(doc) {
         let f = html.parse_fragment_with(mut rt.host.doc, context, text, html.Options { scripting: markup_scripting(rt), shadow_roots: shadows })
-        if decode_rich { decode_rich_fragment(mut rt.host.doc, f, true) }
+        if decode_rich { decode_rich_fragment(mut rt.host.doc, made, true) }
         else if replacing && fold_markup(mut rt.host, context, f, made) { return base.NO_NODE }
         let registry = if rt.host.doc.is_element(context, base.atom.TEMPLATE) { NO_SLOT } else { registry_of(rt.host, context) }
         if registry != 0 { scope_fragment(mut rt.host, f, registry) }
@@ -96,7 +94,7 @@ pub fn parse_markup(mut rt: js.Runtime, context: base.NodeId, text: str, shadows
         return f
     }
     let f = parse_xml_fragment(mut rt, context, text)?
-    if decode_rich { decode_rich_fragment(mut rt.host.doc, f, false) }
+    if decode_rich { decode_rich_fragment(mut rt.host.doc, made, false) }
     let registry = registry_of(rt.host, context)
     if registry != 0 { scope_fragment(mut rt.host, f, registry) }
     f

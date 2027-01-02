@@ -812,3 +812,81 @@ test "rich history decodes before upgrades and mutation observers" {
     """)? == "true"
     }
 }
+
+test "rich history decodes discarded selectedcontent before nested SVG load" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<div contenteditable><select><button><selectedcontent></selectedcontent></button><option>chosen</option></select>tail</div>")?
+    defer p.close()
+    assert p.evaluate("""
+        const d=document.body.firstChild, hi='😀'[0], svg=()=>document.createElementNS('http://www.w3.org/2000/svg','svg');
+        const outer=svg(), inner=svg();
+        globalThis.loads=[];
+        inner.setAttribute('onload',"loads.push([this.getAttribute('data-unit'),this.textContent,this.parentNode.parentNode])");
+        inner.setAttribute('data-unit',hi); inner.textContent=hi;
+        outer.append(inner); d.querySelector('selectedcontent').append(outer);
+        d.focus(); getSelection().collapse(d.lastChild,4);
+        document.execCommand('insertText',false,'x'); loads.length=0;
+        document.execCommand('undo') && document.execCommand('redo') && loads.length===2 &&
+            loads.every(([attr,text,parent])=>attr===hi && text===hi && parent===null) &&
+            d.querySelector('selectedcontent').textContent==='chosen'
+    """)? == "true"
+    }
+}
+
+test "insertText joins separately inserted units and reports exact input data" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<input maxlength=2><textarea></textarea><div contenteditable></div>")?
+    defer p.close()
+    assert p.evaluate("""
+        const [hi,lo]='😀'.split(''), insert=s=>document.execCommand('insertText',false,s);
+        Array.from(document.body.children).every(e=>{
+            const value=()=>e.localName==='div'?e.textContent:e.value, seen=[];
+            e.oninput=ev=>seen.push(ev.data);
+            e.focus();
+            if(e.localName==='div') getSelection().collapse(e,0);
+            return insert(hi) && value()===hi && insert(lo) && value()==='😀' &&
+                seen.length===2 && seen[0]===hi && seen[1]===lo &&
+                document.execCommand('undo') && value()==='' && document.execCommand('redo') && value()==='😀'
+        })
+    """)? == "true"
+    }
+}
+
+test "insertText keeps isolated units through maxlength and newline normalization" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<input maxlength=4><textarea maxlength=5></textarea>")?
+    defer p.close()
+    assert p.evaluate("""
+        const [i,t]=document.body.children, [hi,lo]='😀'.split(''), nl=String.fromCharCode(10), cr=String.fromCharCode(13);
+        function check(e,s,want) {
+            let seen;
+            e.oninput=ev=>seen=ev.data;
+            e.focus();
+            return document.execCommand('insertText',false,s) && e.value===want && seen===want &&
+                e.selectionStart===want.length && document.execCommand('undo') && e.value==='' &&
+                document.execCommand('redo') && e.value===want
+        }
+        check(i,hi+cr+nl+lo+'�x'+nl,hi+' '+lo+'�') &&
+            check(t,lo+cr+nl+hi+cr+hi+'x',lo+nl+hi+nl+hi)
+    """)? == "true"
+    }
+}
+
+test "insertText splits rich lines without losing isolated units" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<div contenteditable></div>")?
+    defer p.close()
+    assert p.evaluate("""
+        const d=document.body.firstChild, [hi,lo]='😀'.split(''), seen=[];
+        const nl=String.fromCharCode(10), cr=String.fromCharCode(13);
+        d.oninput=e=>seen.push(e.data);
+        d.focus(); getSelection().collapse(d,0);
+        const intact=()=>d.textContent===hi+lo+'�'+hi+lo && d.firstChild.textContent===hi &&
+            d.lastChild.textContent===lo;
+        document.execCommand('insertText',false,hi+cr+nl+lo+cr+'�'+hi+nl+lo) &&
+            seen.length===7 && seen[0]===hi && seen[1]===null && seen[2]===lo &&
+            seen[4]==='�'+hi && seen[6]===lo && intact() &&
+            document.execCommand('undo') && d.textContent==='' && document.execCommand('redo') && intact()
+    """)? == "true"
+    }
+}
