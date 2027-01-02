@@ -44,8 +44,39 @@ priv fn due_scripts(mut p: Page) -> bool needs { jsjit.RunGenerated } {
     changed
 }
 
+priv fn tracking_parser_slots(h: Host) -> bool {
+    !h.view.scripts.dom_ready && (h.view.scripts.slots || !h.view.parser.is_empty())
+}
+
+/// Include both sides of a transfer, once per batch. Check again at delivery
+/// since a script may replace or remove a child before the checkpoint.
+priv fn collect_slot_transfers(h: Host, mut signals: Vec<base.NodeId>) -> Set<u32> {
+    let changed: Set<u32> = Set.new()
+    for slot in signals { let _ = changed.insert(slot.ix) }
+    for child in h.dom.slot_counts.keys_view() {
+        let .Some(prev) = h.dom.slot_counts.lookup(child) else { continue }
+        if child >= h.doc.nodes.len() || prev >= h.doc.nodes.len() { continue }
+        let old = base.NodeId { ix: prev }
+        let current = slot_of(h, base.NodeId { ix: child })
+        if current == old { continue }
+        if current.is_some() && changed.insert(current.ix) { signals.push(current) }
+        if is_slot(h.doc, old) && changed.insert(prev) { signals.push(old) }
+    }
+    changed
+}
+
+/// Queue parser-driven slot changes before the next script can queue jobs,
+/// even when no MutationObserver is watching the parser.
+priv fn reconcile_parser_slots(mut rt: js.Runtime) {
+    if rt.host.dom.slot_counts.is_empty() || !tracking_parser_slots(rt.host) { return }
+    let pending: Vec<base.NodeId> = []
+    let _ = collect_slot_transfers(rt.host, mut pending)
+    for slot in pending { signal_slot(mut rt, slot) }
+}
+
 /// document.write also needs these records synchronously for takeRecords().
 priv fn publish_parser_edits(mut rt: js.Runtime) {
+    reconcile_parser_slots(mut rt)
     if rt.host.view.scripts.parser_edits.is_empty() { return }
     let changes = std.mem.take(mut rt.host.view.scripts.parser_edits)
     for c in changes {

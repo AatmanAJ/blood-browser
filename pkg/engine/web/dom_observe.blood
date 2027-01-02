@@ -243,22 +243,10 @@ priv fn notify_observers(mut rt: js.Runtime) needs { jsjit.RunGenerated } {
     let signals = std.mem.take(mut rt.host.dom.signals)
     // Until parsing finishes, remember which children have already been
     // reported in this realm. The parser can append more between scripts.
-    if !signals.is_empty() && !rt.host.view.scripts.dom_ready && (rt.host.view.scripts.slots || !rt.host.view.parser.is_empty()) {
+    if (!signals.is_empty() || !rt.host.dom.slot_counts.is_empty()) && tracking_parser_slots(rt.host) {
         rt.host.view.scripts.slots = true
         if !rt.host.dom.slot_counts.is_empty() {
-            let changed: Set<u32> = Set.new()
-            for slot in signals { let _ = changed.insert(slot.ix) }
-            // A different slot can trigger this batch. Report both sides of
-            // a parser-driven transfer before a queued script can reverse it.
-            for child in rt.host.dom.slot_counts.keys_view() {
-                let .Some(prev) = rt.host.dom.slot_counts.lookup(child) else { continue }
-                if child >= rt.host.doc.nodes.len() || prev >= rt.host.doc.nodes.len() { continue }
-                let old = base.NodeId { ix: prev }
-                let current = slot_of(rt.host, base.NodeId { ix: child })
-                if current == old { continue }
-                if current.is_some() && changed.insert(current.ix) { signals.push(current) }
-                if is_slot(rt.host.doc, old) && changed.insert(prev) { signals.push(old) }
-            }
+            let changed = collect_slot_transfers(rt.host, mut signals)
             // Replace the whole batch, including slots that lost their last child.
             let stale: Vec<u32> = []
             for child in rt.host.dom.slot_counts.keys_view() {
