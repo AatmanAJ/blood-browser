@@ -215,3 +215,19 @@ test "SVG text hits follow positioned spans and transforms, not CSS x and y" {
     assert p.evaluate("Array.from(document.querySelectorAll('tspan[id]'),x=>x.getBoundingClientRect().x).join()")? == "\"40,200\""
     }
 }
+
+test "a Range ending before a retained combining mark includes the uppercase base" {
+    provide { jsjit.RunGenerated.Off } {
+        let rt = js.Runtime.new()?
+        defer rt.close()
+        lab(mut rt, "<!doctype html><p style='text-transform:uppercase'>e\u{301}x</p>")
+        assert run(mut rt, """
+            const text = document.querySelector('p').firstChild, r = document.createRange();
+            r.setStart(text, 0);
+            r.setEnd(text, 1);
+            const base = r.getBoundingClientRect().width;
+            r.setEnd(text, 3);
+            base > 0 && base < r.getBoundingClientRect().width
+            """) == "true"
+    }
+}

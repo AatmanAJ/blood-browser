@@ -210,3 +210,47 @@ test "DOMSnapshot includes the first letter and tail with their original DOM off
         }
     }
 }
+
+test "DOMSnapshot keeps a first letter before a discarded whitespace tail" {
+    provide { jsjit.RunGenerated.Off } {
+        let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: false })
+        defer p.close()
+        let _ = p.set_content("""
+            <!doctype html><style>div::first-letter{font-size:32px}</style>
+            <div>A <section>B</section></div>
+            """, "https://example.test/")
+        let c = runtime_test_cdp()
+        let opts = std.json.Value.parse(r#"{"computedStyles":[],"includePaintOrder":true}"#)?
+        let result = std.json.Value.parse(capture_snapshot(c, mut p, opts)?)?
+        let doc = j_item(j_at(result, "documents"), 0)
+        let tree = j_at(doc, "layout")
+        let boxes = j_at(doc, "textBoxes")
+        let rows = j_at(boxes, "layoutIndex")
+        assert rows.len() == 2
+        let row = snap_test_at(rows, 0)
+        let node = snap_test_at(j_at(tree, "nodeIndex"), row)
+        assert snap_test_text(j_at(result, "strings"), j_at(j_at(doc, "nodes"), "nodeValue"), node) == "A "
+        assert snap_test_text(j_at(result, "strings"), j_at(tree, "text"), row) == "A "
+        assert snap_test_at(j_at(boxes, "start"), 0) == 0 && snap_test_at(j_at(boxes, "length"), 0) == 1
+        assert (j_item(j_item(j_at(tree, "bounds"), row), 2).as_f64() ?? 0.0) > 0.0
+        assert snap_test_at(j_at(tree, "paintOrders"), row) == 1
+    }
+}
+
+test "DOMSnapshot capitalizes at word boundaries across inline boxes" {
+    provide { jsjit.RunGenerated.Off } {
+        let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: false })
+        defer p.close()
+        let _ = p.set_content("""
+            <!doctype html><p style="text-transform:capitalize">hel<span>lo</span> <i>world</i></p>
+            """, "https://example.test/")
+        let c = runtime_test_cdp()
+        let opts = std.json.Value.parse(r#"{"computedStyles":[]}"#)?
+        let result = std.json.Value.parse(capture_snapshot(c, mut p, opts)?)?
+        let doc = j_item(j_at(result, "documents"), 0)
+        let text = j_at(j_at(doc, "layout"), "text")
+        let joined = ""
+        for i in 0..text.len() { joined.push(snap_test_text(j_at(result, "strings"), text, i)) }
+        assert joined == "Hello World"
+    }
+}

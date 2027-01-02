@@ -168,8 +168,7 @@ priv fn snapshot_text(mut t: SnapLayout, h: web.Host, b: u32, fragments: [u32]) 
     let src: view str = h.doc.at(x.node).text
     let tx: view css.TextStyle = st.texts[st.pool[x.style].text]
     let end = std.num.min(x.source_to.to_u64(), src.len())
-    let inside = tx.transform is .Capitalize && layout.inside_word(src[..x.source_from])
-    layout.label_case(tx, src[x.source_from..end], inside)
+    layout.label_case(tx, src[x.source_from..end], x.starts_in_word)
 }
 
 /// Solid backgrounds and group opacity along the containing box chain.
@@ -309,6 +308,14 @@ priv fn snapshot_document(c: Cdp, mut rt: js.Runtime, frame: u32, indices: Map<u
         let n = item.0
         snapshot_node(mut nodes, mut names, mut rt, n, row, item.1, item.2)
         let b = if row == 0 { 0u32 } else if n.ix < rt.host.view.tree.of_node.len() { rt.host.view.tree.of_node[n.ix] } else { layout.NONE }
+        // The principal box can be a whitespace tail that layout drops
+        // before a block. The first letter still owns a live fragment.
+        if (b >= order.len() || order[b].0 == layout.NONE) && split.get_view(n.ix) is .Some(pieces) {
+            for i in 0..pieces.len() {
+                let k = pieces[i]
+                if order[k].0 != layout.NONE && !fragments[k].is_empty() { b = k; break }
+            }
+        }
         let laid_out = b < order.len() && order[b].0 != layout.NONE
         if laid_out {
             snapshot_layout(mut boxes, mut names, mut rt, n, row, b, order[b].1, fragments, split, page, o)

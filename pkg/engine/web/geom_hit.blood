@@ -643,15 +643,35 @@ priv fn text_steps(h: Host, b: u32) -> Vec<(u32, u32)> {
         // marks, keeping both ends of the resulting run in DOM bytes.
         let next = i + a.len
         if !space && (tx.transform is .Uppercase | .Lowercase) && (a.c >= 128 || next < end && src.byte(next) >= 128) {
+            let marks = next
             while next < end {
                 let mark = std.text.decode_char(src, next)
                 if unorm.combining_class(mark.c) == 0 { break }
                 next += mark.len
             }
             let mapped = layout.label_case(tx, src[i..next])
+            let before = j
             for _ in mapped.chars() {
                 if j >= shown.len() { break }
                 j += std.text.decode_char(shown, j).len
+            }
+            // A Range can end between a base and a retained mark. Count
+            // back from the rendered end so expansions of the base still
+            // occupy their full width. Casing may also remove a mark.
+            let at = next
+            let pos = j
+            while at > marks && pos > before {
+                let prev = src.floor_char_boundary(at - 1)
+                let start = shown.floor_char_boundary(pos - 1)
+                if src[prev..at] != shown[start..pos] { break }
+                at = prev
+                pos = start
+            }
+            while at < next {
+                out.push((at.to_u32(), x.text_from + pos.to_u32()))
+                let size = std.text.decode_char(src, at).len
+                at += size
+                pos += size
             }
         } else { j += c.len }
         i = next

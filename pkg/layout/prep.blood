@@ -626,7 +626,11 @@ priv fn push_text(mut c: Ctx, mut p: Prep, s: css.Styles, mut db: fonts.FontDb, 
         .None => { push_spaced(mut c, mut p, s, mut db, box, tx, t); return }
         .Uppercase => unorm.upper_in(t, lang)
         .Lowercase => unorm.lower_in(t, lang)
-        .Capitalize => capitalize(t, lang, inside_word(p.text))
+        .Capitalize => {
+            let inside = inside_word(p.text)
+            c.t.boxes[box].starts_in_word = inside
+            capitalize(t, lang, inside)
+        }
         .FullWidth => full_width(t)
         .FullSizeKana => kana(t)
     }

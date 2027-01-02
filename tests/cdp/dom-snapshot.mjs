@@ -186,6 +186,39 @@ try {
     assert.ok(source.nodeName.some(i => split.strings[i] === '::first-letter'));
   }
 
+  const baseWidth = await page.eval(`
+    document.body.innerHTML = \`
+      <style>div::first-letter{font-size:32px}</style>
+      <div>A <section>B</section></div>
+      <p style="text-transform:capitalize">hel<span>lo</span> <i>world</i></p>
+      <em style="text-transform:uppercase">e\u0301x</em>
+    \`;
+    const marked = document.querySelector('em').firstChild, range = document.createRange();
+    range.setStart(marked, 0);
+    range.setEnd(marked, 1);
+    range.getBoundingClientRect().width
+  `);
+  assert.ok(baseWidth > 0);
+  const context = await capture({ computedStyles: [], includePaintOrder: true });
+  const { nodes: dom, layout: boxes, textBoxes: runs } = context.documents[0];
+  const textRow = value => {
+    const i = boxes.nodeIndex.findIndex(n => context.strings[dom.nodeValue[n]] === value);
+    assert.ok(i >= 0, value);
+    return i;
+  };
+  const rendered = value => context.strings[boxes.text[textRow(value)]];
+  assert.deepEqual(['hel', 'lo', 'world', 'e\u0301x'].map(rendered), ['Hel', 'lo', 'World', 'E\u0301X']);
+  assert.ok(baseWidth < boxes.bounds[textRow('e\u0301x')][2]);
+  // The whitespace after A is discarded before the block. Blink's
+  // pseudo-element and Blood's text row both retain the visible initial.
+  const initial = blood ? textRow('A ') : boxes.nodeIndex.findIndex(n => context.strings[dom.nodeName[n]] === '::first-letter');
+  assert.ok(initial >= 0 && boxes.bounds[initial][2] > 0);
+  assert.equal(boxes.paintOrders[initial], boxes.paintOrders[textRow('B')]);
+  if (blood) {
+    assert.equal(rendered('A '), 'A ');
+    assert.deepEqual(runs.layoutIndex.flatMap((r, i) => r === initial ? [[runs.start[i], runs.length[i]]] : []), [[0, 1]]);
+  }
+
   await page.eval(`
     document.documentElement.lang = 'it';
     document.body.innerHTML = \`
