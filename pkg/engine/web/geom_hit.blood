@@ -643,10 +643,11 @@ priv fn text_steps(h: Host, b: u32) -> Vec<(u32, u32)> {
         // marks, keeping both ends of the resulting run in DOM bytes.
         let next = i + a.len
         if !space && (tx.transform is .Uppercase | .Lowercase) && (a.c >= 128 || next < end && src.byte(next) >= 128) {
-            let marks = next
+            let marks = out.len()
             while next < end {
                 let mark = std.text.decode_char(src, next)
                 if unorm.combining_class(mark.c) == 0 { break }
+                out.push((next.to_u32(), 0))
                 next += mark.len
             }
             let mapped = layout.label_case(tx, src[i..next])
@@ -655,23 +656,21 @@ priv fn text_steps(h: Host, b: u32) -> Vec<(u32, u32)> {
                 if j >= shown.len() { break }
                 j += std.text.decode_char(shown, j).len
             }
-            // A Range can end between a base and a retained mark. Count
-            // back from the rendered end so expansions of the base still
-            // occupy their full width. Casing may also remove a mark.
+            // Walk back over retained marks. A consumed mark shares
+            // its rendered position with the following boundary, so a
+            // range ending before it still includes the whole base.
+            let k = out.len()
             let at = next
             let pos = j
-            while at > marks && pos > before {
-                let prev = src.floor_char_boundary(at - 1)
-                let start = shown.floor_char_boundary(pos - 1)
-                if src[prev..at] != shown[start..pos] { break }
+            while k > marks {
+                k -= 1
+                let prev = out[k].0.to_u64()
+                if pos > before {
+                    let start = shown.floor_char_boundary(pos - 1)
+                    if src[prev..at] == shown[start..pos] { pos = start }
+                }
+                out[k] = (prev.to_u32(), x.text_from + pos.to_u32())
                 at = prev
-                pos = start
-            }
-            while at < next {
-                out.push((at.to_u32(), x.text_from + pos.to_u32()))
-                let size = std.text.decode_char(src, at).len
-                at += size
-                pos += size
             }
         } else { j += c.len }
         i = next
@@ -774,14 +773,28 @@ pub fn text_rects(mut h: Host, n: base.NodeId, from: u32, to: u32) -> Vec<base.R
         }
         return []
     }
-    let owner = line_owner(h, b)
-    if owner == NO_BOX { return [] }
-    let steps = text_steps(h, b)
     let src: view str = h.doc.at(n).text
-    let a = shown_at(steps, unit_to_byte(src, from).to_u32())
-    let z = shown_at(steps, unit_to_byte(src, to).to_u32())
-    let m = fragment_matrix(h,owner)
     let out: Vec<base.Rect> = []
+    text_piece_rects(h, b, unit_to_byte(src, from).to_u32(), unit_to_byte(src, to).to_u32(), mut out)
+    out
+}
+
+/// Visit the leading spaces, first letter and tail in source order.
+/// A floated first letter can have its own lines and coordinate system.
+priv fn text_piece_rects(h: Host, b: u32, from: u32, to: u32, mut out: Vec<base.Rect>) {
+    let x: view layout.LBox = h.view.tree.boxes[b]
+    if x.previous_piece != NO_BOX && from <= x.source_from {
+        text_piece_rects(h, x.previous_piece, from, to, mut out)
+    }
+    if from == to {
+        if from < x.source_from || from > x.source_to || !out.is_empty() { return }
+    } else if to <= x.source_from || from >= x.source_to { return }
+    let owner = line_owner(h, b)
+    if owner == NO_BOX { return }
+    let steps = text_steps(h, b)
+    let a = shown_at(steps, std.num.max(from, x.source_from))
+    let z = shown_at(steps, std.num.min(to, x.source_to))
+    let m = fragment_matrix(h,owner)
     let cursor = fragments(h,b,owner)
     while next_fragment(mut cursor,h) is .Some(k) {
         let f = h.view.tree.frags[k]
@@ -795,7 +808,6 @@ pub fn text_rects(mut h: Host, n: base.NodeId, from: u32, to: u32) -> Vec<base.R
         let q = advance_to(h, f, z)
         out.push(map_bounds(m, base.Rect { x: f.x + std.f32.min(p, q), y: f.y, w: (q - p).abs(), h: f.h }))
     }
-    out
 }
 
 // -- Range ----------------------------------------------------------------------------------------------------

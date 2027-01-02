@@ -247,6 +247,9 @@ priv fn add_text(mut c: Ctx, s: css.Styles, parent: u32, style: u32, node: base.
     if node.is_some() && src != NONE {
         c.t.boxes[x].source_from = from
         c.t.boxes[x].source_to = from + t.len().to_u32()
+        if from > 0 && node.ix < c.t.of_node.len() {
+            c.t.boxes[x].previous_piece = c.t.of_node[node.ix]
+        }
     }
     c.w[x].src = src
     c.attach(parent, x)
@@ -919,7 +922,8 @@ priv fn drop_child(mut c: Ctx, p: u32, before: u32, at: u32) {
     c.t.boxes[at].parent = NONE
     c.t.boxes[at].origin = NONE
     let n = c.t.boxes[at].node
-    if n.is_some() && c.t.of_node[n.ix] == at { c.t.of_node[n.ix] = NONE }
+    // A dropped whitespace tail can follow a visible first letter.
+    if n.is_some() && c.t.of_node[n.ix] == at { c.t.of_node[n.ix] = c.t.boxes[at].previous_piece }
 }
 
 priv fn is_table_part(k: Kind) -> bool { k is .TableGroup | .TableRow | .TableCell | .TableCaption | .TableColumn }

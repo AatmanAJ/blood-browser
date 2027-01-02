@@ -74,6 +74,8 @@ pub struct LBox {
     /// that the box represents the entire text node.
     pub source_from: u32 = 0
     pub source_to: u32 = NONE
+    /// Earlier part of the same text node, across ::first-letter boxes.
+    pub previous_piece: u32 = NONE
     /// Table cells: row, column and spans.
     pub row: u32 = 0
     pub col: u32 = 0

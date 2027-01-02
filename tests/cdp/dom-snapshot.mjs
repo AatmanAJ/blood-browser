@@ -219,6 +219,37 @@ try {
     assert.deepEqual(runs.layoutIndex.flatMap((r, i) => r === initial ? [[runs.start[i], runs.length[i]]] : []), [[0, 1]]);
   }
 
+  const selected = await page.eval(`(() => {
+    document.body.innerHTML = '<style>div::first-letter{font-size:32px}</style><div>Abc</div><div>A <section>B</section></div><p lang="tr" style="text-transform:lowercase">I\u0307x</p>';
+    const [word, single] = document.querySelectorAll('div'), turkish = document.querySelector('p');
+    const rects = (el, from, to) => {
+      const r = document.createRange();
+      r.setStart(el.firstChild, from);
+      r.setEnd(el.firstChild, to);
+      return Array.from(r.getClientRects(), q => [q.x, q.y, q.width, q.height]);
+    };
+    return {
+      first: rects(word, 0, 1), both: rects(word, 0, 2), tail: rects(word, 1, 2),
+      single: rects(single, 0, 1), caret: rects(word, 1, 1),
+      base: rects(turkish, 0, 1), dotted: rects(turkish, 0, 2), dot: rects(turkish, 1, 2),
+    };
+  })()`);
+  assert.equal(selected.first.length, 1);
+  assert.equal(selected.tail.length, 1);
+  assert.ok(selected.first[0][2] > 0 && selected.tail[0][2] > 0 && selected.first[0][3] > selected.tail[0][3]);
+  assert.deepEqual(selected.both, [...selected.first, ...selected.tail]);
+  assert.ok(selected.single[0][2] > 0);
+  assert.equal(selected.caret.length, 1);
+  assert.equal(selected.caret[0][2], 0);
+  assert.ok(selected.base[0][2] > 0);
+  assert.deepEqual(selected.base, selected.dotted);
+  assert.equal(selected.dot[0][2], 0);
+  const lower = await capture({ computedStyles: [] });
+  const { layout: lowerLayout, textBoxes: lowerBoxes } = lower.documents[0];
+  const ix = lowerLayout.text.findIndex(i => lower.strings[i] === 'ix');
+  assert.ok(ix >= 0);
+  assert.deepEqual(lowerBoxes.layoutIndex.flatMap((r, i) => r === ix ? [[lowerBoxes.start[i], lowerBoxes.length[i]]] : []), [[0, 1], [2, 1]]);
+
   await page.eval(`
     document.documentElement.lang = 'it';
     document.body.innerHTML = \`
