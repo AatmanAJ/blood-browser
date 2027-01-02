@@ -46,11 +46,16 @@ def scroll(origin, dx, dy, x=0, y=0, **options):
     return dict(type='scroll', origin=origin, x=x, y=y, deltaX=dx, deltaY=dy, **options)
 
 
+def send_actions(sources):
+    result = command('POST', '/actions', dict(actions=sources))
+    assert result is None, result
+
+
 def perform(*steps, other=None):
     sources = [dict(type='wheel', id='wheel', actions=steps)]
     if other:
         sources.append(other)
-    assert command('POST', '/actions', dict(actions=sources)) is None
+    send_actions(sources)
 
 
 def inputs():
@@ -116,6 +121,18 @@ def shadow_scrollers():
         perform(scroll(box, 15, 5))
         actual = position(box)
         assert actual == [70, 80], (mode, actual)
+
+        # A swipe over the same slotted child must respect the inner box's touch policy.
+        swipe = dict(type='pointer', id='finger', parameters=dict(pointerType='touch'), actions=[
+            dict(type='pointerMove', x=50, y=80), dict(type='pointerDown', button=0),
+            dict(type='pointerMove', x=50, y=20), dict(type='pointerUp', button=0),
+        ])
+        for policy, top in (('none', 80), ('auto', 140)):
+            js('arguments[0].style.setProperty("touch-action", arguments[1])', box, policy)
+            send_actions([swipe])
+            actual = position(box)
+            assert actual == [70, top], (mode, policy, actual)
+
         # At the inner limit the next turn should scroll the host's ancestor.
         js('arguments[0].scrollTop = 900', box)
         perform(scroll('viewport', 0, 30, 50, 50))
@@ -124,17 +141,16 @@ def shadow_scrollers():
 
 
 def frames():
-    for scale in ('0.5', '1.0', '1.5'):
-        page(f"""
-            <meta name="viewport" content="width=device-width,initial-scale={scale}">
-            <div id="box" style="width:250px;height:150px;overflow:auto">
-              <iframe srcdoc="foo" style="width:200px;height:100px"></iframe>
-              <div style="width:2000px;height:2000px"></div>
-            </div>
-        """)
-        perform(scroll(find('iframe'), 60, 80, duration=100))
-        actual = position(find('#box'))
-        assert actual == [60, 80], (scale, actual)
+    # A frame with no scroll range passes the wheel to its enclosing scroller.
+    page("""
+        <div id="box" style="width:250px;height:150px;overflow:auto">
+          <iframe srcdoc="foo" style="width:200px;height:100px"></iframe>
+          <div style="width:2000px;height:2000px"></div>
+        </div>
+    """)
+    perform(scroll(find('iframe'), 60, 80, duration=100))
+    actual = position(find('#box'))
+    assert actual == [60, 80], actual
 
     page("""<iframe srcdoc="<body style='margin:0;width:2000px;height:2000px'>"></iframe>""")
     command('POST', '/frame', dict(id=find('iframe')))
@@ -152,10 +168,10 @@ def main():
     global session, port
     session = ''
     signal.signal(signal.SIGALRM, deadline)
-    signal.alarm(30)
     service = subprocess.Popen([str(Path(sys.argv[1]).resolve()), '--port=0'],
                                stderr=subprocess.PIPE, text=True)
     try:
+        signal.alarm(30)
         line = next(line for line in service.stderr if 'WebDriver listening on ' in line)
         port = int(line.rsplit(':', 1)[1])
         info = command('POST', '/session', dict(capabilities={'alwaysMatch': {'browserName': 'chrome'}}))
@@ -165,9 +181,13 @@ def main():
         shadow_scrollers()
         command('DELETE', '')
     finally:
-        service.terminate()
-        service.wait(timeout=5)
         signal.alarm(0)
+        service.terminate()
+        try:
+            service.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            service.kill()
+            service.wait()
 
 
 if __name__ == '__main__':

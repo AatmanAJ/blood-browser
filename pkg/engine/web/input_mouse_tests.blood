@@ -283,6 +283,24 @@ test "input: wheel may be canceled, passive listeners cannot cancel" {
     assert p.host.view.scroll.y == 50.0
     }
 }
+
+test "input: a wheel over directly slotted text targets the slot and scrolls its container" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<div id=host>Wheel here</div>")?
+    defer p.close()
+    let _ = p.evaluate("""
+    const root = document.querySelector('#host').attachShadow({mode:'closed'});
+    root.innerHTML = '<div style="height:100px;overflow:auto"><slot></slot><div style="height:300px"></div></div>';
+    const inner = root.firstChild;
+    let target = '';
+    inner.addEventListener('wheel', e => target = e.target.localName);
+    """)?
+    p.scroll_at(13.0, 13.0, 0.0, 50.0)?
+    assert p.evaluate("target")? == "\"slot\""
+    assert p.evaluate("inner.scrollTop")? == "50"
+    }
+}
+
 test "input: a wheel over slotted content scrolls the slot's container, then the host's ancestor" {
     provide { jsjit.RunGenerated.Off } {
     let p = input_page("""
