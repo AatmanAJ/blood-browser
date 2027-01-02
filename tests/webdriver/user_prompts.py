@@ -6,6 +6,7 @@ from queue import Queue
 import subprocess
 import sys
 from threading import Thread
+from time import monotonic, sleep
 from urllib.parse import quote
 
 
@@ -24,6 +25,13 @@ def command(method, path, data=None, status=200):
 
 def script(session, code, *args):
     return command('POST', session + '/execute/sync', dict(script=code, args=args))
+
+
+def wait_for_script(session, condition):
+    deadline = monotonic() + 5
+    while not script(session, 'return ' + condition):
+        assert monotonic() < deadline, condition
+        sleep(0.01)
 
 
 def check(session, behavior, kind, endpoint):
@@ -81,10 +89,71 @@ def check_source(session):
     command('POST', session + '/url', dict(url='data:application/xhtml+xml,' + quote(xml)))
     source = command('GET', session + '/source')
     assert 'outside' not in source and source == script(session, 'return document.documentElement.outerHTML')
+
+    def whole_document():
+        source = command('GET', session + '/source')
+        assert '<!--outside-->' in source and source == script(
+            session, 'return new XMLSerializer().serializeToString(document)'), source
+
+    assert script(session, '''
+        document.body.setAttribute("xmlns", "urn:test");
+        return document.body.getAttributeNode("xmlns").namespaceURI === null;
+    ''')
+    whole_document()
+    script(session, 'document.body.removeAttribute("xmlns")')
     script(session, 'document.documentElement.appendChild(document.createComment("a--b"))')
-    source = command('GET', session + '/source')
-    assert '<!--outside-->' in source and source == script(
-        session, 'return new XMLSerializer().serializeToString(document)'), source
+    whole_document()
+
+
+def enter_frame_fullscreen(session):
+    command('POST', session + '/frame', dict(id=0))
+    script(session, '''
+        document.body.innerHTML = "<button>Enter</button>";
+        document.querySelector("button").onclick = () => document.body.requestFullscreen();
+    ''')
+    button = command('POST', session + '/element', dict(using='css selector', value='button'))
+    element = button['element-6066-11e4-a52e-4f735466cecf']
+    command('POST', session + '/element/' + element + '/click', {})
+    assert script(session, 'return document.fullscreenElement === document.body && document.body.matches(":fullscreen")')
+
+
+def check_frame_retirement(session):
+    # Observe the original element while its document is still reachable.
+    enter_frame_fullscreen(session)
+    command('POST', session + '/frame', dict(id=None))
+    assert script(session, '''
+        window.frame = document.querySelector("iframe");
+        window.oldBody = frame.contentDocument.body;
+        return oldBody.matches(":fullscreen");
+    ''')
+    script(session, 'frame.contentWindow.location.href = "about:blank"')
+    wait_for_script(session, 'frame.contentDocument && frame.contentDocument !== oldBody.ownerDocument')
+    assert script(session, '''
+        return !oldBody.matches(":fullscreen") && !oldBody.ownerDocument.fullscreenElement
+            && !frame.contentDocument.fullscreenElement;
+    ''')
+
+    script(session, 'frame.srcdoc = "<iframe srcdoc=inner></iframe>"')
+    wait_for_script(session, '!!frame.contentDocument?.querySelector("iframe")?.contentDocument?.body')
+    command('POST', session + '/frame', dict(id=0))
+    enter_frame_fullscreen(session)
+    command('POST', session + '/frame', dict(id=None))
+    assert script(session, '''
+        const inner = frame.contentDocument.querySelector("iframe").contentDocument;
+        const body = inner.body;
+        if (!body.matches(":fullscreen")) return false;
+        frame.remove();
+        return !body.matches(":fullscreen") && !inner.fullscreenElement;
+    ''')
+    # Pass the retired-document retention limit before the next top-level exit.
+    script(session, '''
+        window.oldBody = null;
+        for (let i = 0; i < 16; ++i) {
+            const child = document.createElement("iframe");
+            document.body.appendChild(child);
+            child.remove();
+        }
+    ''')
 
 
 def check_fullscreen(session, page):
@@ -122,15 +191,7 @@ def check_fullscreen(session, page):
             assert ['visible', False] in events, events
 
     window('rect', normal)
-    command('POST', session + '/frame', dict(id=0))
-    script(session, '''
-        document.body.innerHTML = "<button>Enter</button>";
-        document.querySelector("button").onclick = () => document.body.requestFullscreen();
-    ''')
-    button = command('POST', session + '/element', dict(using='css selector', value='button'))
-    element = button['element-6066-11e4-a52e-4f735466cecf']
-    command('POST', session + '/element/' + element + '/click', {})
-    assert script(session, 'return document.fullscreenElement === document.body && document.body.matches(":fullscreen")')
+    enter_frame_fullscreen(session)
     window('fullscreen')
     assert script(session, 'return document.fullscreenElement === document.body')
     window('rect', normal)
@@ -148,6 +209,12 @@ def check_fullscreen(session, page):
     ''')
     assert sizes == [[780, 520], [780, 520]], sizes
     restored()
+    check_frame_retirement(session)
+    window('fullscreen')
+    script(session, 'return document.exitFullscreen()')
+    restored()
+    command('POST', session + '/url', dict(url=page))
+
     # A retired child's queued request must not consume the top document's exit job.
     window('fullscreen')
     script(session, '''
@@ -156,6 +223,20 @@ def check_fullscreen(session, page):
         child.remove();
         return document.exitFullscreen();
     ''')
+    restored()
+    window('fullscreen')
+    size = script(session, '''
+        const original = document.documentElement;
+        document.open();
+        document.write("<p>reopened</p>");
+        document.close();
+        return [innerWidth, innerHeight, original.matches(":fullscreen"), document.body.textContent];
+    ''')
+    assert size == [780, 520, False, 'reopened'], size
+    restored()
+    window('fullscreen')
+    script(session, 'location.href = arguments[0]', "javascript:'<p>replaced</p>'")
+    wait_for_script(session, 'document.body?.textContent === "replaced"')
     restored()
     window('fullscreen')
     script(session, 'document.documentElement.remove()')

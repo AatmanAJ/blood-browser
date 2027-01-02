@@ -5,21 +5,36 @@ namespace web
 pub struct ScreenState {
     /// Document and element (html_key), the shown one last in each document.
     priv full: Vec<u64> = []
-    /// Requests and exits that wait for their turn.
-    priv asked: Vec<ScreenAsk> = []
 }
-priv struct ScreenAsk { doc: u32, node: base.NodeId, promise: Option<js.Root>, prefixed: bool, enter: bool }
+
+priv fn screen_live(h: Host, doc: u32) -> bool {
+    let at = doc
+    for _i in 0..=MAX_FRAME_DEPTH {
+        if at >= h.documents() { return false }
+        let v: view View = frame_view(h, at)
+        if v.retired || v.gone { return false }
+        if v.parent == NO_SLOT { return true }
+        at = v.parent
+    }
+    false
+}
 
 /// The shown fullscreen element. An element that left the document isn't it any more.
 priv fn fullscreen_of(h: Host, this: base.NodeId) -> base.NodeId {
     if this != h.doc.root { return base.NO_NODE }
+    fullscreen_in(h, h.at)
+}
+
+priv fn fullscreen_in(h: Host, doc: u32) -> base.NodeId {
+    if h.html_api.screen.full.is_empty() || !screen_live(h, doc) { return base.NO_NODE }
+    let d: view dom.Document = frame_tree(h, doc)
     let i = h.html_api.screen.full.len()
     while i != 0 {
         i -= 1
         let key = h.html_api.screen.full[i]
-        if key >> 32 != h.at { continue }
+        if key >> 32 != doc { continue }
         let n = base.NodeId { ix: key.to_u32() }
-        if connected(h.doc, n) { return n }
+        if n.ix < d.nodes.len() && connected(d, n) { return n }
     }
     base.NO_NODE
 }
@@ -56,27 +71,27 @@ priv fn retarget_node(d: dom.Document, n: base.NodeId, root: base.NodeId) -> bas
     at
 }
 
-priv fn screen_ask(mut rt: js.Runtime, n: base.NodeId, promise: Option<js.Root>, prefixed: bool, enter: bool) {
-    rt.host.html_api.screen.asked.push(ScreenAsk { doc: rt.host.at, node: n, promise, prefixed, enter })
-    win_job(mut rt, 25, [], 0)
+/// Keep the request and its promise in the requesting document's job. Retiring
+/// the document cancels that job along with its other platform tasks.
+priv fn screen_ask(mut rt: js.Runtime, n: base.NodeId, promise: js.Value, enter: bool) {
+    let doc = js.Value.uint(rt.host.at.to_u64())
+    win_job(mut rt, 25, [doc, js.Value.uint(n.ix.to_u64()), promise, js.Value.bool(enter)], 0)
 }
 pub fn Element_request_fullscreen(mut rt: js.Runtime, this: base.NodeId, options: FullscreenOptions) -> js.Value {
     let p = rt.new_promise()
-    let r = rt.root(p)
-    screen_ask(mut rt, this, .Some(r), false, true)
+    screen_ask(mut rt, this, p, true)
     p
 }
-pub fn Element_webkit_request_fullscreen(mut rt: js.Runtime, this: base.NodeId, options: FullscreenOptions) { screen_ask(mut rt, this, .None, true, true) }
-pub fn Element_webkit_request_full_screen(mut rt: js.Runtime, this: base.NodeId, options: FullscreenOptions) { screen_ask(mut rt, this, .None, true, true) }
+pub fn Element_webkit_request_fullscreen(mut rt: js.Runtime, this: base.NodeId, options: FullscreenOptions) { screen_ask(mut rt, this, js.UNDEFINED, true) }
+pub fn Element_webkit_request_full_screen(mut rt: js.Runtime, this: base.NodeId, options: FullscreenOptions) { screen_ask(mut rt, this, js.UNDEFINED, true) }
 pub fn Document_exit_fullscreen(mut rt: js.Runtime, this: base.NodeId) -> js.Value needs { jsjit.RunGenerated } fails { js.Throw } {
     if fullscreen_of(rt.host, this).is_none() { fail rt.type_error("Document not active") }
     let p = rt.new_promise()
-    let r = rt.root(p)
-    screen_ask(mut rt, this, .Some(r), false, false)
+    screen_ask(mut rt, this, p, false)
     p
 }
 pub fn Document_webkit_exit_fullscreen(mut rt: js.Runtime, this: base.NodeId) {
-    if fullscreen_of(rt.host, this).is_some() { screen_ask(mut rt, this, .None, true, false) }
+    if fullscreen_of(rt.host, this).is_some() { screen_ask(mut rt, this, js.UNDEFINED, false) }
 }
 pub fn Document_webkit_cancel_full_screen(mut rt: js.Runtime, this: base.NodeId) { Document_webkit_exit_fullscreen(mut rt, this) }
 
@@ -87,33 +102,33 @@ priv fn screen_event(mut rt: js.Runtime, n: base.NodeId, prefixed: bool, name: s
     let _ = fire_event(mut rt, target, full, true, false, true)
 }
 /// One turn: `win_run_job` 25.
-priv fn screen_turn(mut rt: js.Runtime) needs { jsjit.RunGenerated } {
-    // A pending promise is rooted in the requesting document's heap.
-    let doc = rt.host.at
-    let i = rt.host.html_api.screen.asked.find_index({ a => a.doc == doc }) ?? return
-    let ask = rt.host.html_api.screen.asked.remove(i) catch { _ => return }
-    let promise = if ask.promise is .Some(r) { let p = rt.rooted(r); rt.unroot(r); p } else { js.UNDEFINED }
-    if !ask.enter {
+priv fn screen_turn(mut rt: js.Runtime, job: js.Value) needs { jsjit.RunGenerated } {
+    let doc = rt.hidden(job, 2).as_num().to_u32()
+    if rt.host.at != doc || !screen_live(rt.host, doc) { return }
+    let promise = rt.hidden(job, 4)
+    let prefixed = !promise.is_object()
+    if rt.hidden(job, 5) == js.FALSE {
         let n = leave_fullscreen(mut rt.host)
         if n.is_some() {
             exit_fullscreen_children(mut rt.host)
-            screen_event(mut rt, n, ask.prefixed, "fullscreenchange")
+            screen_event(mut rt, n, prefixed, "fullscreenchange")
         }
         if promise.is_object() { rt.resolve(promise, js.UNDEFINED) }
         return
     }
-    let n = ask.node
+    let n = base.NodeId { ix: rt.hidden(job, 3).as_num().to_u32() }
+    if n.ix >= rt.host.doc.nodes.len() { return }
     let why = if !connected(rt.host.doc, n) { "Element is not connected" }
         else if pop_open(rt.host.doc, n) { "The element is already open as a Popover, and therefore cannot enter fullscreen." }
         else if html_tag(rt.host.doc, n) == "dialog" { "Dialog elements are invalid" }
         else if !take_activation(mut rt.host) { "Permissions check failed" }
         else { "" }
     if why != "" {
-        screen_event(mut rt, n, ask.prefixed, "fullscreenerror")
+        screen_event(mut rt, n, prefixed, "fullscreenerror")
         if promise.is_object() { let e = rt.type_error(why); rt.reject(promise, e.v) }
         return
     }
-    enter_fullscreen(mut rt, n, ask.prefixed)
+    enter_fullscreen(mut rt, n, prefixed)
     if promise.is_object() { rt.resolve(promise, js.UNDEFINED) }
 }
 
@@ -128,7 +143,7 @@ priv fn enter_fullscreen(mut rt: js.Runtime, n: base.NodeId, prefixed: bool) nee
 }
 
 pub fn Page.is_fullscreen(p: Page) -> bool {
-    p.host.html_api.screen.full.any({ key => key >> 32 == p.top })
+    fullscreen_in(p.host, p.top).is_some()
 }
 
 /// A script may read the restored viewport in fullscreenchange or the exit
@@ -170,6 +185,23 @@ priv fn leave_fullscreen(mut h: Host) -> base.NodeId {
     }
     n
 }
+/// A removed frame can still have live descendants until unload runs. Clear
+/// their flags now, while references to the old elements can still observe them.
+priv fn retire_fullscreen(mut h: Host, root: u32) {
+    let i = h.html_api.screen.full.len()
+    while i != 0 {
+        i -= 1
+        let key = h.html_api.screen.full[i]
+        let doc = (key >> 32).to_u32()
+        if !frame_descendant(h, doc, root) { continue }
+        let _ = h.html_api.screen.full.remove(i) catch { _ => continue }
+        let n = base.NodeId { ix: key.to_u32() }
+        if doc >= h.documents() || frame_view(h, doc).gone || n.ix >= frame_tree(h, doc).nodes.len() { continue }
+        if doc == h.at { html_flag(mut h.doc, n, dom.F_FULLSCREEN, false) }
+        else { html_flag(mut h.parked[doc].doc, n, dom.F_FULLSCREEN, false) }
+    }
+}
+
 /// Clear descendant flags before any listener can observe the exit. Each document
 /// receives its own event from its own task queue.
 priv fn exit_fullscreen_children(mut h: Host) {
@@ -177,7 +209,7 @@ priv fn exit_fullscreen_children(mut h: Host) {
     let children: Vec<u32> = []
     for key in h.html_api.screen.full {
         let doc = (key >> 32).to_u32()
-        if doc != root && frame_descendant(h, doc, root) && !children.contains(doc) { children.push(doc) }
+        if doc != root && screen_live(h, doc) && frame_descendant(h, doc, root) && !children.contains(doc) { children.push(doc) }
     }
     for doc in children {
         h.enter(doc)
@@ -203,12 +235,13 @@ priv fn screen_removed(mut h: Host) {
     for key in h.html_api.screen.full {
         if key >> 32 != h.at { continue }
         let n = base.NodeId { ix: key.to_u32() }
-        if !connected(h.doc, n) { gone.push(n) }
+        if n.ix >= h.doc.nodes.len() || !connected(h.doc, n) { gone.push(n) }
     }
     if !gone.is_empty() { exit_fullscreen_children(mut h) }
     for n in gone {
         let key = html_key(h, n)
         h.html_api.screen.full.retain { x => x != key }
+        if n.ix >= h.doc.nodes.len() { continue }
         html_flag(mut h.doc, n, dom.F_FULLSCREEN, false)
         h.schedule(.FullscreenLeft, 0, 0, false)
     }
