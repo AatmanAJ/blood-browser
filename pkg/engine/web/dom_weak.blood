@@ -85,6 +85,20 @@ priv fn pin_arena<T>(mut a: Alive, rt: js.Runtime, s: Arena<T>, f: (mut Alive, d
     }
 }
 
+// A rule, rule list, declaration or media list can reach its sheet
+// without keeping the sheet wrapper itself alive.
+priv fn sheet_owner(h: Host, id: u32) -> base.NodeId {
+    if id >= h.cssom.sheets.len() { return base.NO_NODE }
+    let sheet: view SheetNode = h.cssom.sheets[id]
+    if sheet.doc != h.at || sheet.slot >= h.view.sheets.len() { return base.NO_NODE }
+    h.view.sheets[sheet.slot].owner
+}
+
+priv fn rule_owner(h: Host, id: u32) -> base.NodeId {
+    if id >= h.cssom.rules.len() { return base.NO_NODE }
+    sheet_owner(h, h.cssom.rules[id].sheet)
+}
+
 /// Pin what the page or a platform object that was reached holds.
 priv fn pin_held(mut a: Alive, rt: js.Runtime) {
     let h: view Host = rt.host
@@ -133,11 +147,28 @@ priv fn pin_held(mut a: Alive, rt: js.Runtime) {
     pin_arena(mut a, rt, s.resize_observer_entry) { a, d, x => a.pin(d, x.target) }
     pin_arena(mut a, rt, s.svg_animated_rect) { a, d, x => a.pin(d, x.n) }
     pin_arena(mut a, rt, s.svg_animated_string) { a, d, x => a.pin(d, x.n) }
+    pin_arena(mut a, rt, s.style_sheet) { a, d, x => a.pin(d, sheet_owner(h, x.id)) }
+    pin_arena(mut a, rt, s.css_rule) { a, d, x => a.pin(d, rule_owner(h, x.id)) }
+    pin_arena(mut a, rt, s.css_rule_list) { a, d, x =>
+        match x.of {
+            .Sheet(id) => a.pin(d, sheet_owner(h, id))
+            .Rule(id) => a.pin(d, rule_owner(h, id))
+            .None => {}
+        }
+    }
+    pin_arena(mut a, rt, s.media_list) { a, d, x =>
+        match x.of {
+            .Sheet(id) => a.pin(d, sheet_owner(h, id))
+            .Rule(id) => a.pin(d, rule_owner(h, id))
+            .None => {}
+        }
+    }
     pin_arena(mut a, rt, s.style_sheet_list) { a, d, x => a.pin(d, x.root) }
     pin_arena(mut a, rt, s.text_track) { a, d, x => a.pin(d, x.owner) }
     pin_arena(mut a, rt, s.text_track_list) { a, d, x => a.pin(d, x.owner) }
     pin_arena(mut a, rt, s.css_style_declaration) { a, d, x =>
         match x.of {
+            .Rule(id) => a.pin(d, rule_owner(h, id))
             .Inline(n) | .Computed { node: n, .. } => a.pin(d, n)
             _ => {}
         }
@@ -257,7 +288,11 @@ priv fn pin_native(mut a: Alive, h: Host) {
     for n in v.styles.containers { a.pin(d, n) }
     for k in v.styles.asked_for.keys_view() { a.pin(d, base.NodeId { ix: k.0 }) }
     for k in v.styles.pseudos.keys_view() { a.pin(d, base.NodeId { ix: k.0 }) }
-    for s in v.sheets { a.pin(d, s.owner) }
+    // Imports share the top-level owner. Pending responses still use it
+    // even if the sheet was removed before the request finished.
+    for s in v.sheets {
+        if (!s.dead && s.depth == 0) || s.state is .Loading || s.waits { a.pin(d, s.owner) }
+    }
     for x in v.anchors {
         a.pin(d, x.node)
         if x.at is .Box(n) { a.pin(d, n) }
@@ -424,6 +459,21 @@ pub fn sweep_trees(mut rt: js.Runtime, mut a: Alive) {
     for k in rt.host.dom.inert.keys() {
         if !keep[k] { let _ = rt.host.dom.inert.remove(k) }
     }
+    // Slot indices are stable for imports and CSSOM. Sever dead DOM
+    // references rather than shifting any later slot.
+    for i in 0..rt.host.view.sheets.len() {
+        let owner = rt.host.view.sheets[i].owner
+        if owner.is_none() || keep[owner.ix] { continue }
+        rt.host.view.sheets[i].dead = true
+        rt.host.view.sheets[i].owner = base.NO_NODE
+        rt.host.view.sheets[i].sheet.owner = base.NO_NODE
+        let key = (rt.host.at.to_u64() << 32) | i
+        if rt.host.cssom.by_slot.remove(key) is .Some(id) {
+            rt.host.cssom.sheets[id].slot = NO_SLOT
+        }
+        rt.host.view.sheets_dirty = true
+    }
+    rt.host.view.css.forget_dead_owners(keep)
     // Drop the element's use before reusing its slot. The picture is shared.
     for k in rt.host.view.images.keys() {
         if !keep[k] { let _ = rt.host.view.images.remove(k) }

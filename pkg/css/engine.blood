@@ -226,6 +226,19 @@ pub fn Engine.set_sheets(mut e: Engine, move sheets: Vec<Sheet>) {
         e.print_names[e.author_start.to_u64()+i] = if edition == 0 { NAMELESS + e.nameless } else { NAMED + edition }
     }
 }
+/// A removed sheet can still be installed until the next style pass.
+/// Do not let its scope anchor alias a reused DOM slot in the meantime.
+pub fn Engine.forget_dead_owners(mut e: Engine, keep: [bool]) {
+    for i in 0..e.sheets.len() {
+        let owner = e.sheets[i].owner
+        if owner.ix < keep.len() && !keep[owner.ix] {
+            e.sheets[i].owner = base.NO_NODE
+            e.host_stamp = 0
+            e.sheets_new = true
+        }
+    }
+}
+
 /// A loader slot can lend its parsed data until the next sheet rebuild.
 /// The offset is relative to the author group, even after a user-sheet
 /// change. Reclaim immediately before set_sheets, never during matching.
