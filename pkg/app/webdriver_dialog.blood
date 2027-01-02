@@ -55,6 +55,10 @@ priv fn dialog_open(mut f: Front, t: u64, v: std.json.Value) needs { std.sys.Pol
     if f.peers[x.peer].tag == x.tag { driver_reply(mut f, x.peer, x.client, "null") }
 }
 
+priv fn unexpected_dialog(dialog: PromptState) -> DriverError {
+    DriverError { code: "unexpected alert open", message: "Unexpected user prompt", data: "{\"text\":${q(dialog.message)}}" }
+}
+
 priv fn handle_dialog(mut f: Front, t: u32, d: u64, op: str, v: std.json.Value) -> Option<str> needs { std.sys.Poll, Sys } fails { DriverError } {
     let bidi = op == "browsingContext.handleUserPrompt"
     let current = f.targets[t].prompt.clone()
@@ -84,7 +88,7 @@ priv fn handle_dialog(mut f: Front, t: u32, d: u64, op: str, v: std.json.Value) 
             if j_has(f.drivers[d].prompt_handlers, kind) { behavior = j_str(f.drivers[d].prompt_handlers, kind) }
             if behavior != "ignore" { dialog_send(mut f, t, behavior.starts_with("accept"), dialog.text) }
             if behavior == "ignore" || behavior.ends_with("notify") {
-                fail DriverError { code: "unexpected alert open", message: "Unexpected user prompt", data: "{\"text\":${q(dialog.message)}}" }
+                fail unexpected_dialog(dialog)
             }
             .None
         }

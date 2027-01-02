@@ -78,8 +78,15 @@ priv fn bidi_command(mut f: Front, i: u64, id: i64, op: str, v: std.json.Value) 
         let tab = wd_string(v,"clientWindow")?
         let target = f.targets.find_index({ t => t.live && t.tab == tab && f.drivers[d].contexts.contains(t.ctx) }) ?? fail wd_error("no such client window",tab)
         let t = target.to_u32()
+        let fullscreen = wd_string(v,"state")? == "fullscreen"
+        // BiDi already applied the target's prompt policy in dialog_open.
+        // An unanswered prompt blocks the page queue, including the resize
+        // acknowledgement. Leave both prompt and window untouched.
+        if fullscreen && f.targets[t].prompt is .Some(dialog) && !dialog.answered {
+            fail unexpected_dialog(dialog)
+        }
         let result = driver_rect(mut f,d,t,op,v)?
-        if j_str(v,"state") != "fullscreen" { return .Some(result) }
+        if !fullscreen { return .Some(result) }
         // Wait behind driver.resize, like Classic. A page without a root
         // publishes its fullscreen exit before acknowledging this command.
         driver_send(mut f,d,i,id,t,op,.Null)?

@@ -66,6 +66,21 @@ def exercise(driver):
         change = 'browser.setClientWindowState'
         tab_id = current()['clientWindow']
         normal = send(change, clientWindow=tab_id, state='normal', x=25, y=40, width=780, height=520)
+        # The modal blocks page commands, but not the front's window inventory.
+        for kind in ('alert', 'confirm', 'prompt'):
+            driver.execute_script(f'{kind}("still here")')
+            alert = driver.switch_to.alert
+            try:
+                send(change, clientWindow=tab_id, state='invalid', error='invalid argument')
+                send(change, clientWindow='missing', state='fullscreen', error='no such client window')
+                send(change, clientWindow=tab_id, state='fullscreen', error='unexpected alert open')
+                assert alert.text == 'still here'
+                assert current() == normal
+            finally:
+                alert.dismiss()
+            assert evaluate(main, '!document.fullscreen && innerWidth === 780 && innerHeight === 520')
+            assert current() == normal
+
         full = send(change, clientWindow=tab_id, state='fullscreen')
         assert full == current() and full['state'] == 'fullscreen', full
         assert evaluate(main, 'document.fullscreen && innerWidth') == full['width']
@@ -170,5 +185,6 @@ opts = webdriver.ChromeOptions()
 opts.add_argument('--headless')
 opts.add_argument('--no-sandbox')
 opts.enable_bidi = True
+opts.unhandled_prompt_behavior = 'ignore'
 with webdriver.Chrome(service=Service(str(Path(sys.argv[1]).resolve())), options=opts) as session:
     exercise(session)
