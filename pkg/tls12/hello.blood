@@ -62,16 +62,13 @@ priv fn push_share(seed: [u8; 32], group: u16, mut out: std.bytes.Bytes) {
     }
 }
 
-/// draft-ietf-tls-ecdhe-mlkem orders both the share and the secret KEM first.
-priv fn hybrid_agree(seed: [u8; 32], ct: [u8], mut out: [u8]) -> bool {
-    let dk: [u8; 2400] = [0; 2400]
+/// After share length validation, an explicit decapsulation error is local
+/// (draft-ietf-tls-ecdhe-mlkem section 4.2). Implicit rejection yields a secret.
+priv fn hybrid_decaps(dk: [u8], ct: [u8], mut out: [u8]) fails { Error } {
     let ss: [u8; 32] = [0; 32]
-    hybrid_key(seed, mut dk)
-    let ok = mlkem_decaps(dk, ct, mut ss)
-    wipe(mut dk)
+    defer wipe(mut ss)
+    if !mlkem_decaps(dk, ct, mut ss) { fail broken(AL_INTERNAL, "ML-KEM-768 decapsulation failed.") }
     let _ = std.slice.copy_bytes(mut out[0..32], ss)
-    wipe(mut ss)
-    ok
 }
 
 /// The shared secret with the server's public key. Answers its length.
@@ -87,7 +84,7 @@ priv fn agree(seed: [u8; 32], group: u16, peer: [u8], mut out: [u8; 64]) -> u64 
             let at: u64 = if hybrid { 32 } else { 0 }
             let _ = std.slice.copy_bytes(mut out[at..at+32], s)
             wipe(mut s)
-            !hybrid || hybrid_agree(seed, peer[0..1088], mut out)
+            true
         } catch { std.crypto.X25519Error.LowOrderPoint => false }
         wipe(mut k)
         ok
@@ -117,7 +114,15 @@ priv fn agree(seed: [u8; 32], group: u16, peer: [u8], mut out: [u8; 64]) -> u64 
         ok
     }
     if !ok { fail broken(AL_ILLEGAL, "The server sent a key exchange value that isn't valid.") }
-    if hybrid { 64 } else if group == G_P384 { 48 } else { 32 }
+    if hybrid {
+        // The ML-KEM secret precedes the X25519 secret in the key schedule.
+        let dk: [u8; 2400] = [0; 2400]
+        defer wipe(mut dk)
+        hybrid_key(seed, mut dk)
+        hybrid_decaps(dk, peer[0..1088], mut out)?
+        return 64
+    }
+    if group == G_P384 { 48 } else { 32 }
 }
 
 priv fn open_ext(mut out: std.bytes.Bytes, ty: u16) -> u64 {

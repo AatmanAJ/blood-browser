@@ -447,6 +447,30 @@ test "TLS 1.3 retry sends exactly one requested share and binds the server to it
     }
 }
 
+test "TLS 1.2 resumption clears the ephemeral seed at ServerHello" {
+    let cl = test_client(Options {})
+    let wire = std.bytes.Bytes.new()
+    let plain = std.bytes.Bytes.new()
+    let first = test_conn(mut cl, 1, mut wire)
+    assert first.receive(mut cl, unhex(REC_RSA12_1), mut plain, mut wire) is .Closed
+    let c = test_conn(mut cl, 2, mut wire)
+    let flight = unhex(REC_RSA12_2)
+    let end = 5 + std.bytes.load_u16_be(flight, 3).to_u64()
+    assert c.receive(mut cl, flight[0..end], mut plain, mut wire) is .Handshaking
+    assert c.resumed && c.step is .Ccs12 && std.bytes.eq(c.seed, [0u8; 32])
+    assert c.receive(mut cl, flight[end..flight.len()], mut plain, mut wire) is .Closed
+}
+
+test "hybrid decapsulation reports a damaged local key as internal_error" {
+    let dk: [u8; 2400] = [0; 2400]
+    hybrid_key([1; 32], mut dk)
+    dk[2336] = dk[2336] ^ 1
+    let shared: [u8; 64] = [0; 64]
+    let .Err(e) = try hybrid_decaps(dk, [0u8; 1088], mut shared) else { assert false; return }
+    assert e.answer == AL_INTERNAL
+    wipe(mut dk)
+}
+
 test "hybrid ServerHello rejects wrong lengths and low-order X25519" {
     for size in [32u64, 1119u64, 1120u64, 1121u64] {
         let peer: Vec<u8> = Vec.filled(size, 0u8)
