@@ -1,0 +1,46 @@
+namespace app
+
+test "WebAuthn options, wire format and counter sentinel" {
+    let options = std.json.Value.parse("{\"protocol\":\"ctap2\",\"transport\":\"usb\"}")?
+    let device = webauthn_options(options,3,"device")?
+    assert device.cdp && device.consent && !device.verified && !device.resident && device.version == "ctap2_0"
+    for bad in ["{\"protocol\":\"ctap3\",\"transport\":\"usb\"}", "{\"protocol\":\"u2f\",\"transport\":\"internal\"}",
+        "{\"protocol\":\"ctap2\",\"transport\":\"usb\",\"hasResidentKey\":1}"] {
+        let value = std.json.Value.parse(bad)?
+        assert (try webauthn_options(value,0,"device")).is_err()
+    }
+    let r = web.TestRegistration { id:"-_8", rp:"example.org", key:[255], algorithm:"P-256", user:"_w" }
+    let params = std.json.Value.parse("{\"signCount\":-1,\"backupEligibility\":true}")?
+    assert (try registration_properties(mut r,params)).is_err()
+    registration_properties(mut r,params,true)?
+    let wire = std.json.Value.parse(webauthn_json(r,r.counter))?
+    assert j_str(wire,"credentialId") == "+/8=" && j_str(wire,"userHandle") == "/w=="
+    assert j_num(wire,"signCount",0.0) == -1.0 && j_bool(wire,"backupEligibility",false)
+    assert credential_id(j_str(wire,"credentialId"))? == r.id
+}
+
+test "WebAuthn opt-in is shared by enabled sessions only and leaves WebDriver devices alone" {
+    provide { jsjit.RunGenerated.Off } {
+    let c = runtime_test_cdp()
+    c.sess = [PageSess { ix:1, sid:"one" },PageSess { ix:2, sid:"two" }]
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts:true, visuals:false })
+    defer p.close()
+    p.host.tools.on = true
+    let _ = p.set_content("<p>ok","https://login.example.org/")
+    let params = std.json.Value.parse("{\"options\":{\"protocol\":\"ctap2\",\"transport\":\"internal\",\"hasUserVerification\":true}}")?
+    assert (try webauthn_command(mut c,mut p,1,"WebAuthn.addVirtualAuthenticator",params)).is_err()
+    let _ = webauthn_command(mut c,mut p,1,"WebAuthn.enable",.Null)?
+    let answer = webauthn_command(mut c,mut p,1,"WebAuthn.addVirtualAuthenticator",params)?
+    let id = std.json.Value.parse(answer)?
+    assert (try webauthn_command(mut c,mut p,2,"WebAuthn.getCredentials",id)).is_err()
+    let _ = webauthn_command(mut c,mut p,2,"WebAuthn.enable",.Null)?
+    assert p.evaluate("PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()")? == "true"
+    disable_webauthn(mut c,mut p,1)
+    assert webauthn_command(mut c,mut p,2,"WebAuthn.getCredentials",id)? == "{\"credentials\":[]}"
+    p.host.tools.test_devices.push(web.TestAuthenticator { window:c.window,id:"wd",protocol:"ctap2",transport:"usb",
+        resident:false,verification:false,verified:false,consent:true })
+    disable_webauthn(mut c,mut p,2)
+    assert p.host.tools.test_devices.len() == 1 && p.host.tools.test_devices[0].id == "wd"
+    assert p.evaluate("'PublicKeyCredential' in window")? == "false"
+    }
+}

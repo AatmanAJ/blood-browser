@@ -1,0 +1,41 @@
+namespace web
+
+test "WebAuthn none attestation encodes CBOR byte string lengths across both boundaries" {
+    for n in [23u64,24,255,256,400] {
+        let data: Vec<u8> = []
+        for _i in 0..n { data.push(0) }
+        let bytes = attestation_none(data)
+        let end = bytes.len()-n
+        if n <= 23 { assert bytes[end-1] == 0x57 }
+        else if n <= 255 { assert bytes[end-2] == 0x58 && bytes[end-1] == n.to_u8() }
+        else { assert bytes[end-3] == 0x59 && bytes[end-2] == 1 && bytes[end-1] == (n-256).to_u8() }
+    }
+}
+
+test "WebAuthn RP IDs respect label boundaries, private registries and IP addresses" {
+    assert auth_rp("login.example.co.uk","example.co.uk")
+    assert !auth_rp("login.example.co.uk","co.uk")
+    assert !auth_rp("a.github.io","github.io")
+    assert !auth_rp("notexample.org","example.org")
+    assert !auth_rp("127.0.0.1","0.0.1")
+    assert auth_rp("localhost","localhost")
+}
+
+test "WebAuthn constructors and secure origin checks follow inspected window opt-in" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = nav_lab()?
+    defer rt.close()
+    rt.host.doc.url = "https://login.example.co.uk/"
+    rt.host.tools.auth_windows.push(0)
+    expose_test_credentials(mut rt)
+    assert nav_gives(mut rt,"put(typeof PublicKeyCredential);try{new PublicKeyCredential()}catch(e){put(e.name)};PublicKeyCredential.isConditionalMediationAvailable().then(put)", "function|TypeError|false")?
+    assert nav_gives(mut rt,"var ask=rpId=>navigator.credentials.get({publicKey:{rpId,challenge:new Uint8Array([1])}}).catch(e=>put(e.name));ask('co.uk');ask('example.co.uk');ask('wrong.uk')", "SecurityError|NotAllowedError|SecurityError")?
+    rt.host.tools.auth_windows.clear()
+    expose_test_credentials(mut rt)
+    rt.collect()
+    assert nav_gives(mut rt,"put(typeof PublicKeyCredential)","undefined")?
+    rt.host.tools.auth_windows.push(0)
+    expose_test_credentials(mut rt)
+    assert nav_gives(mut rt,"PublicKeyCredential.getClientCapabilities().then(x=>put(x.userVerifyingPlatformAuthenticator))","false")?
+    }
+}

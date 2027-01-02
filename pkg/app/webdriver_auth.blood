@@ -22,12 +22,13 @@ priv fn device_bool(v: std.json.Value, k: str, fallback: bool) -> bool fails { D
     j_at(v,k).as_bool() ?? fail invalid_arg("Expected boolean $k")
 }
 
-priv fn registration_properties(mut r: web.TestRegistration, v: std.json.Value) fails { DriverError } {
+priv fn registration_properties(mut r: web.TestRegistration, v: std.json.Value, cdp: bool = false) fails { DriverError } {
     let backup = device_bool(v,"backupState",r.backup)?
     let eligible = device_bool(v,"backupEligibility",r.eligible)?
     if v.get_view("signCount").is_some() {
         let n = j_at(v,"signCount")
-        if n.is_null() { r.counter = .None }
+        // CDP uses -1 for the absent counter, WebDriver uses null.
+        if (if cdp { n.as_f64() == .Some(-1.0) } else { n.is_null() }) { r.counter = .None }
         else {
             if !wd_integer(n,0.0,4294967295.0) { fail invalid_arg("Invalid signCount") }
             r.counter = .Some((n.as_u64() ?? fail invalid_arg("Invalid signCount")).to_u32())
@@ -49,8 +50,8 @@ priv fn import_registration(device: web.TestAuthenticator, v: std.json.Value) ->
     let blob = if j_has(v,"largeBlob") { std.enc.base64_str(test_bytes(wd_string(v,"largeBlob")?,16384)?,.UrlNoPad) } else { "" }
     let key = test_bytes(wd_string(v,"privateKey")?,8192)?
     let algorithm = web.test_key_algorithm(key) ?? fail invalid_arg("Expected supported PKCS8 key")
-    let record = web.TestRegistration { id, rp, resident, key, algorithm, user, blob }
-    registration_properties(mut record,v)?
+    let record = web.TestRegistration { id, rp, resident, key, algorithm, user, blob, eligible: device.eligible, backup: device.backup }
+    registration_properties(mut record,v,device.cdp)?
     record
 }
 
@@ -75,10 +76,7 @@ priv fn device_command(mut c: Cdp, mut p: web.Page, op: str, v: std.json.Value) 
         if p.host.tools.test_devices.len() >= 16 { fail wd_error("unknown error","Virtual device limit") }
         let id = c.fresh_id()
         p.host.tools.test_devices.push(web.TestAuthenticator { id: id.clone(), window: c.window, protocol, transport, resident, verification, consent, verified })
-        if p.open_heap(p.top) is .Some(h) {
-            web.expose_test_credentials(mut p.runtimes[h.ix])
-            p.close_heap(h)
-        }
+        refresh_webauthn(mut p)
         return q(id)
     }
     let parts = op.split("/")
@@ -86,6 +84,7 @@ priv fn device_command(mut c: Cdp, mut p: web.Page, op: str, v: std.json.Value) 
     let at = p.host.tools.test_devices.find_index({ a => a.window == c.window && a.id == parts[2] }) ?? fail invalid_arg("Unknown authenticator")
     if parts.len() == 3 && parts[0] == "DELETE webauthn" {
         let _ = try p.host.tools.test_devices.remove(at)
+        refresh_webauthn(mut p)
         return "null"
     }
     if parts.len() == 4 {
