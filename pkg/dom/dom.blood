@@ -35,6 +35,8 @@ pub struct Attr {
 }
 
 pub struct Node {
+    /// Allocation order, independent of the reusable arena index.
+    pub birth: u64 = 0
     pub kind: Kind
     pub ns: Ns = .None
     /// Form membership, form state and arena flags.
@@ -143,6 +145,8 @@ priv fn changed_at(mut d: Document, node: base.NodeId, part: u32) {
 }
 
 pub struct Document {
+    /// Serial for the next allocation. Unlike allocated(), never rewinds on collection.
+    pub next_birth: u64 = 1
     /// Modal dialogs and popovers paint in order of entry, not DOM order.
     /// Keyed by node index, with the document version on entry as the rank.
     pub top_layer: Map<u32,u64> = Map.new()
@@ -240,6 +244,8 @@ pub fn Document.new() -> Document {
 pub fn Document.at(d: Document, n: base.NodeId) -> view Node { d.nodes[n.ix] }
 
 priv fn add(mut d: Document, move n: Node) -> base.NodeId {
+    n.birth = d.next_birth
+    d.next_birth += 1
     let id = base.NodeId { ix: if d.index[CURSOR].ix < d.index[END_FREE].ix { d.index[d.index[CURSOR].ix].ix } else { d.nodes.len().to_u32() } }
     let part = n.kind is .Element && n.ns is .Html && (n.name == base.atom.INPUT || n.name == base.atom.BUTTON || n.name == base.atom.SELECT ||
         n.name == base.atom.TEXTAREA || n.name == base.atom.FORM || n.name == base.atom.FIELDSET)

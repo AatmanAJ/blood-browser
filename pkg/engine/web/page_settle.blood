@@ -374,8 +374,8 @@ priv fn renew_quiet(h: Host, version: u64, index: u64) -> bool {
     output_changed(h.doc, version, index)
 }
 
-/// How long one place of a document has been changing, in page time, and the most children it had. `born`: how many nodes the
-/// document had when it began.
+/// How long one place of a document has been changing, in page time, and the most children it had.
+/// `born` is the first allocation serial after the initial turn.
 @derive(Copy)
 priv struct Stir { since: u64, last: u64 = 0, turns: u32 = 0, kids: u32 = 0, grew: bool = false, born: u64 = 0 }
 
@@ -391,7 +391,7 @@ priv const BUILDING: u32 = 32
 @derive(Copy, Eq, Hash)
 priv struct Kin { up: u32, name: u32, part: u32 }
 @derive(Copy)
-priv struct Swarm { since: u64, last: u64 = 0, turns: u32 = 0, low: u32, high: u32, astray: u32 = 0 }
+priv struct Swarm { since: u64, last: u64 = 0, turns: u32 = 0, low: u64, high: u64, astray: u32 = 0 }
 
 /// Letters or cards that come in one after the other take their turns in order, each once. Children that are written in
 /// no order, or again after they had come to rest, this many times, are a motion without end.
@@ -406,7 +406,7 @@ priv fn kin_of(h: Host, p: dom.Place) -> Option<Kin> {
 /// One write to a child in a turn at `at`. `before` is what was known of its place.
 priv fn swarm(mut h: Host, p: dom.Place, before: Option<Stir>, at: u64) {
     let .Some(kin) = kin_of(h, p) else { return }
-    let ix = p.node.ix
+    let ix = h.doc.at(p.node).birth
     let s = h.view.swarms.lookup(kin) ?? Swarm { since: at, low: ix, high: ix }
     if at > s.since {
         // What the first turn did to all of them was to get them ready.
@@ -437,7 +437,7 @@ priv fn stirred(mut h: Host, at: u64) -> bool {
         if p.node.ix >= h.doc.nodes.len() { return true }
         let key = stir_key(p.node, p.part)
         let before = h.view.stirs.lookup(key)
-        let s = before ?? Stir { since: at, born: h.doc.nodes.len() }
+        let s = before ?? Stir { since: at, born: h.doc.next_birth }
         if s.last == at { continue }
         swarm(mut h, p, before, at)
         let kids = if p.part == dom.PLACE_CHILDREN { h.doc.nodes[p.node.ix].kids } else { 0 }
@@ -469,7 +469,7 @@ priv fn in_motion(h: Host, p: dom.Place, at: u64) -> bool {
     let up = h.doc.nodes[p.node.ix].parent
     for _ in 0..32 {
         if up.is_none() { return false }
-        if h.view.stirs.lookup(stir_key(up, dom.PLACE_CHILDREN)) is .Some(s) && moving(s, at) && p.node.ix.to_u64() >= s.born { return true }
+        if h.view.stirs.lookup(stir_key(up, dom.PLACE_CHILDREN)) is .Some(s) && moving(s, at) && h.doc.at(p.node).birth >= s.born { return true }
         up = h.doc.nodes[up.ix].parent
     }
     false
