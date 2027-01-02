@@ -281,6 +281,19 @@ await withPage('data:text/html,initial', async ({ page, send, sessionId, event, 
   assert.equal(events('credentialAdded').at(-1).params.authenticatorId, secondUsb.authenticatorId);
   const [saved] = (await auth('getCredentials', secondUsb)).credentials;
   await auth('addCredential', { ...first, credential: saved });
+
+  // Only the first device is verified, and only the second simulates presence.
+  await auth('setUserVerified', { ...secondUsb, isUserVerified: false });
+  const asserted = events('credentialAsserted').length;
+  await evaluate('pending(login())');
+  assert.equal(await evaluate('statusText'), 'pending');
+  await auth('setUserVerified', { ...secondUsb, isUserVerified: true });
+  assert.equal(await evaluate('statusText'), 'done');
+  assert.equal(events('credentialAsserted').length, asserted + 1);
+  const resumed = events('credentialAsserted').at(-1).params;
+  assert.equal(resumed.authenticatorId, secondUsb.authenticatorId);
+  sameCredential(resumed.credential, { ...saved, signCount: saved.signCount + 1 });
+
   await auth('setAutomaticPresenceSimulation', { ...secondUsb, enabled: false });
   await evaluate('pending(login())');
   await auth('removeVirtualAuthenticator', first);
@@ -289,6 +302,18 @@ await withPage('data:text/html,initial', async ({ page, send, sessionId, event, 
   assert.equal(await evaluate('statusText'), 'done');
   assert.equal(events('credentialAsserted').at(-1).params.authenticatorId, secondUsb.authenticatorId);
   await auth('setAutomaticPresenceSimulation', { ...secondUsb, enabled: false });
+
+  // Removing the last matching registration ends a waiting assertion.
+  await evaluate('pending(login())');
+  assert.equal(await evaluate('statusText'), 'pending');
+  await auth('removeCredential', { ...secondUsb, credentialId: saved.credentialId });
+  assert.equal(await evaluate('statusText'), 'NotAllowedError');
+  await auth('addCredential', { ...secondUsb, credential: saved });
+  await evaluate('pending(login())');
+  assert.equal(await evaluate('statusText'), 'pending');
+  await auth('clearCredentials', secondUsb);
+  assert.equal(await evaluate('statusText'), 'NotAllowedError');
+
   await evaluate('pending(register(-7))');
   const added = await auth('addVirtualAuthenticator', { options: { ...usb, automaticPresenceSimulation: true } });
   assert.equal(await evaluate('statusText'), 'done');

@@ -169,6 +169,10 @@ priv fn webauthn_command(mut c: Cdp, mut p: web.Page, session: u32, method: str,
         return "{}"
     }
     let result = webauthn_device(mut c,mut p.host.tools.test_devices[i],method,v) catch { DriverError { message, .. } => fail cdp_params(message) }
-    if method is "WebAuthn.setAutomaticPresenceSimulation" | "WebAuthn.addCredential" { p.refresh_webauthn() }
+    // Verification, presence and matching registrations determine which devices can respond.
+    if method is "WebAuthn.setUserVerified" | "WebAuthn.setAutomaticPresenceSimulation"
+        | "WebAuthn.addCredential" | "WebAuthn.removeCredential" | "WebAuthn.clearCredentials" {
+        p.refresh_webauthn()
+    }
     result
 }
