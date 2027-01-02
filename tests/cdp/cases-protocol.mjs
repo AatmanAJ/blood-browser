@@ -111,6 +111,84 @@ t('file chooser observation and interception are independent per session', async
 t('events go only to sessions that asked', async ({ cdp, eq }) => { const p = await cdp.page(); const b = (await cdp.send('Target.attachToTarget', { targetId: p.targetId, flatten: true })).sessionId; await p.send('Runtime.enable'); await p.send('Runtime.evaluate', { expression: 'console.log(1)' }); await p.wait('Runtime.consoleAPICalled'); eq(cdp.events.some(e => e.sessionId === b && e.method === 'Runtime.consoleAPICalled'), false); });
 t('discovery tells of targets', async ({ cdp, eq, ok }) => { await cdp.send('Target.setDiscoverTargets', { discover: true }); const p = await cdp.page(); ok(cdp.events.some(e => e.method === 'Target.targetCreated' && e.params.targetInfo.targetId === p.targetId)); await cdp.send('Target.closeTarget', { targetId: p.targetId }); const d = await cdp.wait('Target.targetDestroyed'); eq(d.params.targetId, p.targetId); });
 t('auto-attach holds a page until it is let go', async ({ cdp, base, eq }) => { await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }); cdp.events.length = 0; const { targetId } = await cdp.send('Target.createTarget', { url: base + '/?held' }); const a = await cdp.waitAny(m => m.method === 'Target.attachedToTarget' && m.params.targetInfo.targetId === targetId); eq(a.params.waitingForDebugger, true); const s = a.params.sessionId; await sleep(100); await cdp.send('Runtime.runIfWaitingForDebugger', {}, s); let title; for (let i = 0; i < 100 && title !== 'Home'; i++) { await sleep(20); title = (await cdp.send('Runtime.evaluate', { expression: 'document.title' }, s).catch(() => ({ result: {} }))).result.value; } eq(title, 'Home'); });
+const autoAttach = (client, enabled, filter) => client.send('Target.setAutoAttach', {
+  autoAttach: enabled, waitForDebuggerOnStart: enabled, flatten: true, filter,
+});
+const title = async p => (await p.send('Runtime.evaluate', { expression: 'document.title' })).result.value;
+
+t('disabling auto-attach resumes a page and keeps its explicit session', async ({ cdp, base, eq }) => {
+  await autoAttach(cdp, true);
+  cdp.events.length = 0;
+  const p = await cdp.page(base + '/?paused');
+  const { sessionId, waitingForDebugger } = (await cdp.wait('Target.attachedToTarget')).params;
+  eq(waitingForDebugger, true);
+  eq(await title(p), '');
+  await p.send('Page.enable');
+  await autoAttach(cdp, false);
+  const detached = cdp.events.filter(e => e.method === 'Target.detachedFromTarget' && e.params.targetId === p.targetId);
+  eq(detached.map(e => e.params.sessionId), [sessionId]);
+  eq((await cdp.send('Page.enable', {}, sessionId).catch(e => e)).code, -32001);
+  await p.wait('Page.loadEventFired');
+  eq(await title(p), 'Home');
+});
+
+t('disabling auto-attach leaves another client holding the page', async ({ cdp, base, eq }) => {
+  const other = await Cdp.open(cdp.url);
+  try {
+    await autoAttach(cdp, true);
+    await autoAttach(other, true);
+    other.events.length = 0;
+    const p = await cdp.page(base + '/?two-holds');
+    const { sessionId, waitingForDebugger } = (await other.wait('Target.attachedToTarget')).params;
+    eq(waitingForDebugger, true);
+    await p.send('Page.enable');
+    await autoAttach(cdp, false);
+    await sleep(100);
+    eq(await title(p), '');
+    await other.send('Runtime.runIfWaitingForDebugger', {}, sessionId);
+    await p.wait('Page.loadEventFired');
+    eq(await title(p), 'Home');
+  } finally { other.ws.terminate(); }
+});
+
+t('auto-attach filters affect new attachments and keep existing sessions', async ({ cdp, eq }) => {
+  const p = await cdp.page();
+  cdp.events.length = 0;
+  await autoAttach(cdp, true);
+  const attached = () => cdp.events.filter(e => e.method === 'Target.attachedToTarget' && e.params.targetInfo.targetId === p.targetId);
+  eq(attached().length, 1);
+  const { sessionId, waitingForDebugger } = attached()[0].params;
+  eq(waitingForDebugger, false);
+  await autoAttach(cdp, true, []);
+  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+  eq(cdp.events.some(e => e.method === 'Target.attachedToTarget' && e.params.targetInfo.targetId === targetId), false);
+  await autoAttach(cdp, true);
+  eq(attached().length, 1);
+  eq((await autoAttach(cdp, false, [{ type: 'page' }]).catch(e => e)).code, -32602);
+  await cdp.send('Page.enable', {}, sessionId);
+  await autoAttach(cdp, false, []);
+  eq((await cdp.send('Page.enable', {}, sessionId).catch(e => e)).code, -32001);
+  await p.send('Page.enable');
+});
+
+t('disabling page auto-attach releases a paused worker', async ({ cdp, eq }) => {
+  const p = await cdp.page();
+  await autoAttach(p, true);
+  await p.send('Runtime.evaluate', { expression: `
+    window.worker = new Worker(URL.createObjectURL(new Blob(['postMessage(42)'], {type:'text/javascript'})));
+    window.reply = new Promise(resolve => worker.onmessage = e => resolve(e.data)); void 0` });
+  const { sessionId, waitingForDebugger, targetInfo } = (await p.wait('Target.attachedToTarget')).params;
+  eq([targetInfo.type, waitingForDebugger], ['worker', true]);
+  const explicit = await p.send('Target.attachToTarget', { targetId: targetInfo.targetId, flatten: true });
+  await autoAttach(p, false);
+  const detached = await p.wait('Target.detachedFromTarget');
+  eq([detached.params.sessionId, detached.params.targetId], [sessionId, targetInfo.targetId]);
+  eq((await cdp.send('Runtime.enable', {}, sessionId).catch(e => e)).code, -32001);
+  eq((await p.send('Runtime.evaluate', { expression: 'reply', awaitPromise: true })).result.value, 42);
+  eq((await cdp.send('Runtime.evaluate', { expression: '6*7' }, explicit.sessionId)).result.value, 42);
+  await p.send('Runtime.evaluate', { expression: 'worker.terminate()' });
+});
+
 t('a context closes its pages', async ({ cdp, eq }) => { const { browserContextId } = await cdp.send('Target.createBrowserContext'); const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank', browserContextId }); await cdp.send('Target.disposeBrowserContext', { browserContextId }); eq((await cdp.send('Target.getTargets')).targetInfos.some(x => x.targetId === targetId), false); const e = await cdp.send('Target.createTarget', { url: 'about:blank', browserContextId }).catch(e => e); eq(e instanceof Error, true); });
 for (const [method, how] of [['Target.closeTarget', 'closed by the client'], ['Page.close', 'closed through its session']]) t(`a page ${how} keeps what pagehide saves and sends`, async ({ cdp, eq }) => {
   const beacons = [];
