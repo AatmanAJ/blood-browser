@@ -144,7 +144,7 @@ priv fn attribute_text(mut rt: js.Runtime, n: base.NodeId, name: str, plain: boo
 // -- Code from strings --
 /// What `eval` got: the text to run, or a value that isn't code.
 pub fn eval_code(mut rt: js.Runtime, v: js.Value) -> js.Value needs { jsjit.RunGenerated } fails { js.Throw } {
-    if v.is_object() { return if trusted_value(rt, v, .Script) is .Some(s) { dom_string(mut rt, s) } else { v } }
+    if v.is_object() { return if trusted_value(rt, v, .Script) is .Some(s) { web.bind.dom_string(mut rt, s) } else { v } }
     if !v.is_string() || rt.host.view.csp.is_empty() || rt.host.tools.asked { return v }
     let text = rt.to_utf8(v)
     code_allowed(mut rt, text, "eval")?
