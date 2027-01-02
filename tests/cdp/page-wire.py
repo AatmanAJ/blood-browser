@@ -27,7 +27,7 @@ def read(sock, n):
     return data
 
 
-def next_message(sock):
+def next_message(sock, expected_session=1):
     while True:
         n, kind, session = struct.unpack("<IBI", read(sock, 9))
         data = read(sock, n - 5)
@@ -35,7 +35,7 @@ def next_message(sock):
             continue
         if kind == 0xF2:
             return ("ready", struct.unpack("<Q", data)[0])
-        assert kind == 1 and session == 1
+        assert kind == 1 and session == expected_session
         value = json.loads(data)
         assert "error" not in value, value
         return value

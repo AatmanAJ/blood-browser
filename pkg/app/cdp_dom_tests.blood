@@ -87,3 +87,29 @@ test "partial accessibility replies publish only emitted DOM-backed IDs and thei
     assert p.host.doc.occupied(button) && p.host.doc.occupied(panel)
     }
 }
+
+test "Blood.restore drops saved searches even when their session detached" {
+    provide { jsjit.RunGenerated.Off } {
+    let c = runtime_test_cdp()
+    c.sess.push(PageSess { ix: 1, sid: "owner" })
+    c.sess.push(PageSess { ix: 2, sid: "searcher" })
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    p.host.tools.on = true
+    let _ = p.set_content("<p id=orphan>old</p>", "about:blank")
+    let _ = p.evaluate("true")?
+    let n = p.host.doc.find(dom.PAGE, base.atom.P)
+    let query = std.json.Value.parse("{\"query\":\"#orphan\"}")?
+    let _ = search_command(mut c, mut p, 2, "DOM.performSearch", query)?
+    assert p.host.view.searches.len() == 1 && !p.host.doc.at(n).published()
+    let _ = checkpoint_command(mut c, mut p, 1, "Blood.checkpoint")?
+    front_says(mut c, mut p, 2, std.json.Value.parse("{\"op\":\"detach\"}")?)
+    assert p.host.view.searches.is_empty() && c.sess.len() == 1
+    let _ = checkpoint_command(mut c, mut p, 1, "Blood.restore")?
+    assert p.host.view.searches.is_empty()
+    let _ = p.evaluate("document.body.replaceChildren(); true")?
+    p.host.ensure_layout()
+    p.collect_garbage(0)
+    assert !p.host.doc.occupied(n)
+    }
+}

@@ -62,6 +62,25 @@ def run(sock):
     def evaluate(expression):
         return call("Runtime.evaluate", expression=expression, returnByValue=True)["result"]["value"]
 
+    # A owns the checkpoint. B's search is in the saved View, but B
+    # will no longer be in the session table when A restores it.
+    assert evaluate("""
+        document.body.innerHTML='<aside id="orphan"></aside>';
+        var orphanRef=new WeakRef(document.body.firstChild);
+        true
+    """)
+    sock.sendall(frame(2, dict(op="attach", sid="searcher"), 2))
+    seq += 1
+    sock.sendall(frame(1, dict(id=seq, method="DOM.performSearch", params=dict(query="#orphan")), 2))
+    reply = read(sock, expected_session=2)
+    assert reply["id"] == seq and reply["result"]["resultCount"] == 1, reply
+    call("Blood.checkpoint")
+    sock.sendall(frame(2, dict(op="detach"), 2))
+    call("Blood.restore")
+    assert evaluate("document.body.replaceChildren(); document.body.offsetWidth; true")
+    call("Runtime.collectGarbage")
+    assert evaluate("!orphanRef.deref()"), "restored a detached session's search"
+
     # Object-only HTML reads expose text, not a permanent node number.
     assert evaluate("var readRefs=[]; true")
     for _ in range(8):
