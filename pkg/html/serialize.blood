@@ -38,6 +38,8 @@ pub struct Serialization {
     pub shadow_roots: Vec<base.NodeId> = []
     /// The first `<meta>` written that names an encoding names UTF-8.
     pub utf8: bool = false
+    /// Internal rich-edit snapshots only. Public markup remains scalar text.
+    pub preserve_surrogates: bool = false
 }
 
 pub fn serialize_with(doc: dom.Document, n: base.NodeId, outer: bool, options: Serialization) -> str {
@@ -83,7 +85,7 @@ priv fn escaped(mut out: str, s: str, attr: bool, xml_mode: bool) {
     if start < b.len() { out.push(s[start..]) }
 }
 
-priv fn tag_markup(mut out: str, doc: dom.Document, id: base.NodeId, closing: bool, xml_mode: bool, utf8: bool = false) {
+priv fn tag_markup(mut out: str, doc: dom.Document, id: base.NodeId, closing: bool, xml_mode: bool, utf8: bool = false, preserve_surrogates: bool = false) {
     let n: view dom.Node = doc.at(id)
     out.push(if closing { "</" } else { "<" })
     if n.prefix != base.NO_ATOM && (xml_mode || !(n.ns is .Html | .Svg | .MathMl)) {
@@ -106,7 +108,11 @@ priv fn tag_markup(mut out: str, doc: dom.Document, id: base.NodeId, closing: bo
     // Polyfills look for this to see whether customized built-in elements work, and take over if it's missing.
     if !xml_mode && !doc.is_names.is_empty() && doc.is_names.lookup(id.ix) is .Some(is) && !(doc.atoms.find("is") is .Some(key) && doc.has_attr(id, key)) {
         out.push(" is=\"")
-        escaped(mut out, doc.atoms.text(is), true, false)
+        if preserve_surrogates {
+            let encoded = dom.encode_rich_str(base.own(doc.atoms.text(is)))
+            escaped(mut out, encoded, true, false)
+        }
+        else { escaped(mut out, doc.atoms.text(is), true, false) }
         out.push("\"")
     }
     for a in n.attrs {
@@ -123,33 +129,45 @@ priv fn tag_markup(mut out: str, doc: dom.Document, id: base.NodeId, closing: bo
         }
         out.push(doc.atoms.text(a.name))
         out.push("=\"")
-        if utf8 && a.ns is .None { escaped(mut out, utf8_value(doc, id, a.name, a.value), true, xml_mode) }
+        if preserve_surrogates {
+            let encoded = dom.encode_rich_dom(doc.attr_data(a))
+            escaped(mut out, encoded, true, xml_mode)
+        }
+        else if utf8 && a.ns is .None { escaped(mut out, utf8_value(doc, id, a.name, a.value), true, xml_mode) }
         else { escaped(mut out, a.value, true, xml_mode) }
         out.push("\"")
     }
 }
 
-priv fn leaf_markup(mut out: str, doc: dom.Document, n: dom.Node, scripting: bool, xml_mode: bool) {
+priv fn leaf_markup(mut out: str, doc: dom.Document, id: base.NodeId, options: Serialization, xml_mode: bool) {
+    let n = doc.at(id)
+    let rich = options.preserve_surrogates && !(n.kind is .Doctype)
+    let encoded = if rich { dom.encode_rich_dom(doc.data(id)) } else { "" }
+    if rich { write_leaf(mut out, doc, n, encoded, options.scripting, xml_mode) }
+    else { write_leaf(mut out, doc, n, n.text, options.scripting, xml_mode) }
+}
+
+priv fn write_leaf(mut out: str, doc: dom.Document, n: dom.Node, text: str, scripting: bool, xml_mode: bool) {
     match n.kind {
         .CData if xml_mode => {
             out.push("<![CDATA[")
-            out.push(n.text.replace("]]>", "]]]]><![CDATA[>"))
+            out.push(text.replace("]]>", "]]]]><![CDATA[>"))
             out.push("]]>")
         }
         .Text | .CData => {
-            if !xml_mode && literal_parent(doc, n.parent, scripting) { out.push(n.text) }
-            else { escaped(mut out, n.text, false, xml_mode) }
+            if !xml_mode && literal_parent(doc, n.parent, scripting) { out.push(text) }
+            else { escaped(mut out, text, false, xml_mode) }
         }
         .Comment => {
             out.push("<!--")
-            out.push(n.text)
+            out.push(text)
             out.push("-->")
         }
         .ProcessingInstruction => {
             out.push("<?")
             out.push(doc.atoms.text(n.name))
             out.push(" ")
-            out.push(n.text)
+            out.push(text)
             out.push("?>")
         }
         .Doctype => {
@@ -170,23 +188,6 @@ priv fn leaf_markup(mut out: str, doc: dom.Document, n: dom.Node, scripting: boo
 
 priv fn serial_first(doc: dom.Document, n: dom.Node) -> base.NodeId {
     if n.content.is_some() { doc.at(n.content).first } else { n.first }
-}
-
-/// Visit the nodes represented by innerHTML, including template contents
-/// in place of ordinary children. A template fragment links back via host.
-pub fn next_serialized(doc: dom.Document, n: base.NodeId, top: base.NodeId) -> base.NodeId {
-    let node = doc.at(n)
-    if !(node.kind is .Element && serial_void(node)) {
-        let first = serial_first(doc, node)
-        if first.is_some() { return first }
-    }
-    let at = n
-    while at.is_some() && at != top {
-        if doc.at(at).next.is_some() { return doc.at(at).next }
-        at = doc.at(at).parent
-        if at.is_some() && at != top && doc.at(at).kind is .Fragment { at = doc.at(at).host }
-    }
-    base.NO_NODE
 }
 
 @derive(Copy)
@@ -216,7 +217,7 @@ priv fn markup(doc: dom.Document, root: base.NodeId, outer: bool, options: Seria
                 utf8 = false
                 change = e != E_UTF8
             }
-            tag_markup(mut out, doc, v.node, false, xml_mode, change)
+            tag_markup(mut out, doc, v.node, false, xml_mode, change, options.preserve_surrogates)
             if xml_mode {
                 ns = xml_namespaces(mut out, doc, n, ns, v.detached)
                 if serial_first(doc, n).is_none() {
@@ -228,7 +229,7 @@ priv fn markup(doc: dom.Document, root: base.NodeId, outer: bool, options: Seria
             if !xml_mode && serial_void(n) { continue }
             stack.push(Visit { node: v.node, close: true })
         } else if !(n.kind is .Document | .Fragment) {
-            leaf_markup(mut out, doc, n, options.scripting, xml_mode)
+            leaf_markup(mut out, doc, v.node, options, xml_mode)
             continue
         }
         let first = serial_first(doc, n)

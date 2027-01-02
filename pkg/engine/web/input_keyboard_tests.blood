@@ -718,3 +718,97 @@ test "rich undo keeps NULs aligned across comments, RCDATA, raw text and merged 
     """)? == "true"
     }
 }
+
+test "rich history keeps synthesized is attributes separate from title and text" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<div contenteditable>tail</div>")?
+    defer p.close()
+    assert p.evaluate("""
+        const d=document.body.firstChild, hi=String.fromCharCode(0xd800), nul=String.fromCharCode(0);
+        const names=['x-�','x-'+String.fromCharCode(0xfdd0)];
+        for (const is of names) {
+            const s=document.createElement('span',{is});
+            s.setAttribute('title',nul); s.textContent=hi;
+            d.insertBefore(s,d.lastChild);
+        }
+        const intact=()=>names.every((is,i)=>{
+            const s=d.children[i];
+            return s.getAttribute('is')===is && s.getAttribute('title')===nul && s.textContent===hi
+        });
+        d.focus(); getSelection().collapse(d.lastChild,4);
+        document.execCommand('insertText',false,'x') && document.execCommand('undo') &&
+            intact() && d.lastChild.data==='tail' && document.execCommand('redo') &&
+            intact() && d.lastChild.data==='tailx'
+    """)? == "true"
+    }
+}
+
+test "rich history follows text foster-parented before a table" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<div contenteditable>tail</div>")?
+    defer p.close()
+    assert p.evaluate("""
+        const d=document.body.firstChild, hi=String.fromCharCode(0xd800), nul=String.fromCharCode(0);
+        const table=document.createElement('table');
+        table.setAttribute('title',nul); table.textContent=hi;
+        d.insertBefore(table,d.lastChild);
+        const intact=()=>d.firstChild.data===hi && d.firstChild.nextSibling.localName==='table' &&
+            d.firstChild.nextSibling.getAttribute('title')===nul;
+        d.focus(); getSelection().collapse(d.lastChild,4);
+        document.execCommand('insertText',false,'x') && document.execCommand('undo') &&
+            intact() && d.lastChild.data==='tail' && document.execCommand('redo') &&
+            intact() && d.lastChild.data==='tailx'
+    """)? == "true"
+    }
+}
+
+test "rich history escapes literal prefixes and preserves merged text and template contents" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<div contenteditable><b></b><!--c--><textarea></textarea><script type=text/plain></script><template><i></i></template>tail</div>")?
+    defer p.close()
+    assert p.evaluate("""
+        const d=document.body.firstChild, esc=String.fromCharCode(0xfdd0), [hi,lo]='😀'.split('');
+        const mix=[esc,esc+'0',esc+'1',esc+'D800',String.fromCharCode(0),'�',hi,lo,'😀','&amp;'].join('|');
+        const b=d.firstChild, nested=()=>d.querySelector('template').content.firstChild;
+        b.setAttribute('title',mix); b.append(esc,'D800',mix); b.nextSibling.data=mix;
+        d.querySelector('textarea').textContent=mix; d.querySelector('script').textContent=mix;
+        nested().textContent=mix; nested().setAttribute('title',mix);
+        const intact=()=>d.firstChild.getAttribute('title')===mix && d.firstChild.textContent===esc+'D800'+mix &&
+            d.firstChild.nextSibling.data===mix && d.querySelector('textarea').value===mix &&
+            d.querySelector('script').textContent===mix && nested().textContent===mix &&
+            nested().getAttribute('title')===mix;
+        d.focus(); getSelection().collapse(d.lastChild,4);
+        document.execCommand('insertText',false,'x') && document.execCommand('undo') &&
+            intact() && d.lastChild.data==='tail' && document.execCommand('redo') &&
+            intact() && d.lastChild.data==='tailx'
+    """)? == "true"
+    }
+}
+
+test "rich history decodes before upgrades and mutation observers" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<div contenteditable><x-saved></x-saved>tail</div>")?
+    defer p.close()
+    assert p.evaluate("""
+        const d=document.body.firstChild, hi=String.fromCharCode(0xd800), seen=[];
+        customElements.define('x-saved',class extends HTMLElement {
+            static get observedAttributes(){return ['title']}
+            attributeChangedCallback(name,old,value){seen.push([old,value,this.textContent])}
+        });
+        d.firstChild.setAttribute('title',hi); d.firstChild.textContent=hi;
+        d.focus(); getSelection().collapse(d.lastChild,4);
+        document.execCommand('insertText',false,'x'); seen.length=0;
+        const obs=new MutationObserver(()=>{});
+        obs.observe(d,{childList:true,subtree:true,attributeOldValue:true,characterDataOldValue:true});
+        function restored(command){
+            if(!document.execCommand(command)) return false;
+            const records=obs.takeRecords();
+            return records.some(r=>Array.from(r.addedNodes).includes(d.firstChild)) &&
+                records.every(r=>r.type==='childList') && d.firstChild.textContent===hi &&
+                d.firstChild.getAttribute('title')===hi;
+        }
+        restored('undo') && restored('redo') && seen.length===2 &&
+            seen.every(([old,value,text])=>old===null && value===hi && text===hi)
+    """)? == "true"
+    }
+}

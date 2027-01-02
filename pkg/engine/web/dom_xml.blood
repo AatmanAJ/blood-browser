@@ -81,7 +81,13 @@ priv fn XmlOut.escape(mut x: XmlOut, s: str, attr: bool) {
 
 priv const VOID_TAGS: str = "area base basefont bgsound br col embed frame hr img input keygen link meta param source track wbr"
 
-pub fn xml_markup(d: dom.Document, top: base.NodeId, outer: bool) -> str {
+priv fn xmlns_attribute(d: dom.Document, a: dom.Attr) -> bool {
+    if a.ns is .XmlNs { return true }
+    let word = d.atoms.text(a.name)
+    a.ns is .None && (word == "xmlns" || word.starts_with("xmlns:"))
+}
+
+pub fn xml_markup(d: dom.Document, top: base.NodeId, outer: bool, preserve_surrogates: bool = false) -> str {
     let x = XmlOut {}
     x.known.push(Declared { prefix: "xml", uri: "http://www.w3.org/XML/1998/namespace" })
     // The default namespace around the node at hand, one per open element.
@@ -100,11 +106,14 @@ pub fn xml_markup(d: dom.Document, top: base.NodeId, outer: bool) -> str {
             let _ = try around.pop()
             continue
         }
+        let rich = preserve_surrogates && has_data(e.kind)
+        let encoded = if rich { dom.encode_rich_dom(d.data(v.node)) } else { "" }
+        let text: view str = if rich { encoded } else { e.text }
         match e.kind {
             .Element => {
                 let mark = x.known.len()
                 let inside = around[around.len() - 1].clone()
-                let name = open_tag(mut x, d, v.node, mut inside)
+                let name = open_tag(mut x, d, v.node, mut inside, preserve_surrogates)
                 let html = e.ns is .Html
                 let first = if e.content.is_some() { d.nodes[e.content.ix].first } else { e.first }
                 if first.is_none() && (!html || has_word(VOID_TAGS, d.atoms.text(e.name))) {
@@ -119,10 +128,10 @@ pub fn xml_markup(d: dom.Document, top: base.NodeId, outer: bool) -> str {
                 push_children(d, if e.content.is_some() { e.content } else { v.node }, mut work)
             }
             .Document | .Fragment => push_children(d, v.node, mut work)
-            .Text => x.escape(e.text, false)
-            .CData => { x.out.push("<![CDATA["); x.out.push(e.text); x.out.push("]]>") }
-            .Comment => { x.out.push("<!--"); x.out.push(e.text); x.out.push("-->") }
-            .ProcessingInstruction => { x.out.push("<?"); x.out.push(d.atoms.text(e.name)); x.out.push(" "); x.out.push(e.text); x.out.push("?>") }
+            .Text => x.escape(text, false)
+            .CData => { x.out.push("<![CDATA["); x.out.push(text); x.out.push("]]>") }
+            .Comment => { x.out.push("<!--"); x.out.push(text); x.out.push("-->") }
+            .ProcessingInstruction => { x.out.push("<?"); x.out.push(d.atoms.text(e.name)); x.out.push(" "); x.out.push(text); x.out.push("?>") }
             .Doctype => {
                 x.out.push("<!DOCTYPE ")
                 x.out.push(d.atoms.text(e.name))
@@ -149,7 +158,7 @@ priv fn push_children(d: dom.Document, n: base.NodeId, mut work: Vec<XmlVisit>) 
 
 /// Write `<name attributes` and give the name. `inside` is the default namespace around the element
 /// and becomes that of its children.
-priv fn open_tag(mut x: XmlOut, d: dom.Document, n: base.NodeId, mut inside: str) -> str {
+priv fn open_tag(mut x: XmlOut, d: dom.Document, n: base.NodeId, mut inside: str, preserve_surrogates: bool) -> str {
     let e: view dom.Node = d.nodes[n.ix]
     // What the element itself declares.
     let local: Vec<Declared> = []
@@ -206,7 +215,10 @@ priv fn open_tag(mut x: XmlOut, d: dom.Document, n: base.NodeId, mut inside: str
     for a in e.attrs {
         let word = base.own(d.atoms.text(a.name))
         let p = base.own(d.atoms.text(a.prefix))
-        if a.ns is .None { x.attribute(word, a.value); continue }
+        let rich = preserve_surrogates && !xmlns_attribute(d, a)
+        let encoded = if rich { dom.encode_rich_dom(d.attr_data(a)) } else { "" }
+        let value: view str = if rich { encoded } else { a.value }
+        if a.ns is .None { x.attribute(word, value); continue }
         if a.ns is .XmlNs {
             if a.value == "http://www.w3.org/XML/1998/namespace" || (p.is_empty() && drop_default) { continue }
             if !p.is_empty() {
@@ -225,7 +237,7 @@ priv fn open_tag(mut x: XmlOut, d: dom.Document, n: base.NodeId, mut inside: str
             x.attribute("xmlns:$made", uri)
             made
         }
-        x.attribute("$use:$word", a.value)
+        x.attribute("$use:$word", value)
     }
     name
 }

@@ -173,3 +173,18 @@ test "joining separate text nodes pairs adjacent surrogates and keeps the suffix
     assert joined.text == "a😀b" && joined.raw.is_empty()
     assert d.data(a).raw == hi.raw && d.data(b).raw == lo.raw
 }
+
+test "rich text escapes are prefix-free and preserve every surrogate" {
+    let units: Vec<u16> = [0xFDD0, 0, 0xFFFD, 0xD83D, 0xDE00, 0xD800, 65, 0xDFFF]
+    let text = encode_rich_dom(DomString.from_units(units))
+    assert text == "\u{fdd0}0\u{fdd0}1�😀\u{fdd0}D800A\u{fdd0}DFFF"
+    assert decode_rich_str(text).units() == units
+    for c in 0xD800u16..0xE000u16 { units.push(c); units.push(32) }
+    assert decode_rich_str(encode_rich_dom(DomString.from_units(units))).units() == units
+    for s in ["\u{fdd0}", "\u{fdd0}D800", "\u{fdd0}0", "\u{fdd0}1", "\x00", "�😀"] {
+        assert decode_rich_str(encode_rich_str(s)).text == s
+    }
+    for bad in ["\u{fdd0}", "\u{fdd0}D7FF", "\u{fdd0}DffF", "\u{fdd0}D8", "\u{fdd0}E000"] {
+        assert decode_rich_str(bad).text == bad
+    }
+}

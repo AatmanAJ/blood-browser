@@ -597,8 +597,12 @@ test "saved DOM strings distinguish isolated units, literal replacements and the
         let value = dom.DomString.from_units(u)
         assert unpack_dom(pack_dom(value)) == value
     }
-    let (text, marks) = unpack_rich(pack_rich("\x00a\x00", [0xD800, 0xDC00, 0xFFFD]))
-    assert text == "\x00a\x00" && marks == [0xD800, 0xDC00, 0xFFFD]
+    for s in ["", "plain", "\x00R", "\x00Ptext", "\x00a\x00", "\u{fdd0}D800"] {
+        for rich in [false, true] {
+            let (text, encoded) = unpack_rich(pack_rich(s.clone(), rich))
+            assert text == s && encoded == rich
+        }
+    }
 }
 
 test "custom elements receive exact observed values on upgrade, change and removal" {
@@ -625,5 +629,38 @@ test "RadioNodeList distinguishes isolated units from literal replacements" {
         list.value=hi;
         second && a.checked && !b.checked && list.value===hi
         """, "true")?
+    }
+}
+
+test "rich XML snapshots preserve data and leave namespace declarations alone" {
+    let d = html.parse_xml("<r xmlns:p='urn:\u{fdd0}D800' p:note='text'>a<![CDATA[b]]><!--c--><?pi data?></r>")
+    let root = d.at(d.root).first
+    let note = d.atoms.intern("note")
+    let prefix = d.atoms.intern("p")
+    let uri = d.atoms.intern("urn:\u{fdd0}D800")
+    let value = dom.DomString.from_units([0xD800, 0xFDD0, 0, 0xFFFD])
+    d.set_attr_in_owned(root, note, dom.Namespace { ns: .Other, uri }, prefix, value.text.clone(), value.raw)
+    let child = d.at(root).first
+    while child.is_some() {
+        d.set_text(child, value.text)
+        d.keep_raw(child, value)
+        child = d.at(child).next
+    }
+    let markup = xml_markup(d, root, true, true)
+    assert markup.contains("xmlns:p=\"urn:\u{fdd0}D800\"")
+    let copy = html.parse_xml(markup)
+    let doc = copy.root
+    decode_rich_fragment(mut copy, doc, false)
+    let r = copy.at(doc).first
+    assert copy.at(r).attrs.len() == 2
+    for a in copy.at(r).attrs {
+        if a.ns is .XmlNs { assert a.value == "urn:\u{fdd0}D800" }
+        else { assert copy.attr_data(a) == value }
+    }
+    assert copy.at(r).kids == 4
+    let at = copy.at(r).first
+    while at.is_some() {
+        assert copy.data(at) == value
+        at = copy.at(at).next
     }
 }
