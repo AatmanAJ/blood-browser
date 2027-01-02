@@ -70,7 +70,7 @@ priv fn kem_decode(input: [u8], bits: u32, mut a: [u32]) -> bool {
     let used: u32 = 0
     let at: u64 = 0
     let bad: u32 = 0
-    for i in 0..a.len {
+    for coefficient in mut a {
         while used < bits {
             buf = buf | (input[at].to_u32() << used)
             at += 1
@@ -80,10 +80,10 @@ priv fn kem_decode(input: [u8], bits: u32, mut a: [u32]) -> bool {
         buf = buf >> bits
         used -= bits
         if bits == 12 {
-            a[i] = kem_reduce(v)
-            bad = bad | (v ^ a[i])
+            coefficient = kem_reduce(v)
+            bad = bad | (v ^ coefficient)
         } else {
-            a[i] = (KEM_Q*v + (1u32 << (bits-1))) >> bits
+            coefficient = (KEM_Q*v + (1u32 << (bits-1))) >> bits
         }
     }
     bad == 0

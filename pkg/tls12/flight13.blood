@@ -1,6 +1,11 @@
 /// TLS 1.3 after ServerHello (RFC 8446).
 namespace tls12
 
+/// A group request replaces both initial shares. A cookie alone leaves them in place.
+priv fn offered_share(c: Conn, group: u16) -> bool {
+    if c.group == 0 { group == G_X25519MLKEM768 || group == G_X25519 } else { group == c.group }
+}
+
 /// HelloRetryRequest: the server wants a share for another group, or its cookie back.
 priv fn retry13(mut c: Conn, msg: [u8], suite: u64, x: HelloExts, last: bool, mut wire: std.bytes.Bytes) fails { Error } {
     at_boundary(last)?
@@ -11,7 +16,9 @@ priv fn retry13(mut c: Conn, msg: [u8], suite: u64, x: HelloExts, last: bool, mu
         let b2 = b
         group = get16(mut b2, msg)?
         done(b2)?
-        let known = group == G_X25519MLKEM768
+        // RFC 8446 section 4.2.8 forbids asking for a share already sent.
+        if offered_share(c, group) { fail broken(AL_ILLEGAL, "The server asked for a key share it already received.") }
+        let known = false
         for g in GROUPS { if g == group { known = true } }
         if !known { fail broken(AL_ILLEGAL, "The server asked for a key exchange group that makes no sense.") }
     }
@@ -50,8 +57,7 @@ priv fn accept13(mut c: Conn, msg: [u8], suite: u64, x: HelloExts, last: bool) f
     let group = get16(mut share, msg)?
     let peer = get_vec(mut share, msg, 2)?
     done(share)?
-    let offered = if c.group == 0 { group == G_X25519MLKEM768 || group == G_X25519 } else { group == c.group }
-    if !offered { fail broken(AL_ILLEGAL, "The server used a key exchange group nobody offered.") }
+    if !offered_share(c, group) { fail broken(AL_ILLEGAL, "The server used a key exchange group nobody offered.") }
     c.group = group
     c.v13 = true
     c.suite = suite

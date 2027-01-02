@@ -385,6 +385,7 @@ test "TLS 1.3 completes hybrid and X25519 with no retry, P-256 with one retry" {
 }
 
 /// Synthetic HRR or ServerHello, with the session ID of test connection 1.
+/// On retry, peer holds the cookie and group zero omits key_share.
 priv fn server_share(group: u16, retry: bool, peer: [u8]) -> Vec<u8> {
     let msg = std.bytes.Bytes.new()
     msg.push_byte(HS_SERVER_HELLO)
@@ -397,13 +398,21 @@ priv fn server_share(group: u16, retry: bool, peer: [u8]) -> Vec<u8> {
     msg.push_byte(0)
     let exts = open(mut msg, 2)
     msg.push_bytes([0,43,0,2,3,4])
-    let share = open_ext(mut msg, EXT_KEY_SHARE)
-    msg.push_u16_be(group)
-    if !retry {
+    if retry && peer.len > 0 {
+        let cookie = open_ext(mut msg, EXT_COOKIE)
         msg.push_u16_be(peer.len.to_u16())
         msg.push_bytes(peer)
+        shut(mut msg, cookie, 2)
     }
-    shut(mut msg, share, 2)
+    if group != 0 {
+        let share = open_ext(mut msg, EXT_KEY_SHARE)
+        msg.push_u16_be(group)
+        if !retry {
+            msg.push_u16_be(peer.len.to_u16())
+            msg.push_bytes(peer)
+        }
+        shut(mut msg, share, 2)
+    }
     shut(mut msg, exts, 2)
     shut(mut msg, body, 3)
     let wire = std.bytes.Bytes.new()
@@ -411,8 +420,17 @@ priv fn server_share(group: u16, retry: bool, peer: [u8]) -> Vec<u8> {
     wire.into_vec()
 }
 
+test "TLS 1.3 rejects retries requesting an initial share even with a cookie" {
+    for group in [G_X25519MLKEM768, G_X25519] {
+        for cookie in ["", "cookie"] {
+            let c = answer_with(server_share(group, true, cookie), .Both)
+            assert c.state() is .Failed && c.error().answer == AL_ILLEGAL && !c.retried
+        }
+    }
+}
+
 test "TLS 1.3 retry sends exactly one requested share and binds the server to it" {
-    for (group, size) in [(G_X25519MLKEM768, 1216u64), (G_X25519, 32u64), (G_P256, 65u64), (G_P384, 97u64)] {
+    for (group, size) in [(G_P256, 65u64), (G_P384, 97u64)] {
         let cl = test_client(Options {})
         let wire = std.bytes.Bytes.new()
         let plain = std.bytes.Bytes.new()
@@ -424,8 +442,7 @@ test "TLS 1.3 retry sends exactly one requested share and binds the server to it
         assert shares.len == 6 + size
         assert std.bytes.load_u16_be(shares, 0).to_u64() == size + 4
         assert std.bytes.load_u16_be(shares, 2) == group && std.bytes.load_u16_be(shares, 4).to_u64() == size
-        let other = if group == G_X25519 { G_X25519MLKEM768 } else { G_X25519 }
-        assert c.receive(mut cl, server_share(other, false, std.crypto.x25519_public([2; 32])), mut plain, mut wire) is .Failed
+        assert c.receive(mut cl, server_share(G_X25519, false, std.crypto.x25519_public([2; 32])), mut plain, mut wire) is .Failed
         assert c.error().message.contains("nobody offered")
     }
 }
@@ -441,13 +458,13 @@ test "hybrid ServerHello rejects wrong lengths and low-order X25519" {
     }
 }
 
-test "a hybrid retry derives the server's KEM then X25519 secret" {
+test "a cookie-only retry still derives the server's KEM then X25519 secret" {
     let cl = test_client(Options {})
     let wire = std.bytes.Bytes.new()
     let plain = std.bytes.Bytes.new()
     let c = test_conn(mut cl, 1, mut wire)
     wire.clear()
-    assert c.receive(mut cl, server_share(G_X25519MLKEM768, true, ""), mut plain, mut wire) is .Handshaking
+    assert c.receive(mut cl, server_share(0, true, "cookie"), mut plain, mut wire) is .Handshaking
     let shares = client_extension(wire.view_range(6, wire.len()), EXT_KEY_SHARE)?
     let ct: [u8; 1088] = [0; 1088]
     let kem: [u8; 32] = [0; 32]

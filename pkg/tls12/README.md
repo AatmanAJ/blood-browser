@@ -39,9 +39,10 @@ TLS 1.3 ClientHello and transcript; there is no entry point for an external hell
 So we implement both client flights here using Blood primitives. One ClientHello
 offers both versions, with X25519MLKEM768 and X25519 shares. No retry on an unauthenticated version
 alert, extra TCP connection or fallback to an older protocol. A TLS 1.3 HelloRetryRequest
-can change the share or supply a cookie once on the same connection. For compatibility,
-a request for either initial group also gets a single share, a departure from RFC 8446
-section 4.2.8. A cookie alone preserves both shares.
+can request a new share or supply a cookie once on the same connection. Under RFC 8446
+section 4.2.8, the server may request a single P-256 or P-384 share. Requesting either
+share already sent, or an unsupported group, ends the handshake with `illegal_parameter`.
+A cookie alone preserves both initial shares.
 
 - TLS 1.3 prefers X25519MLKEM768 (0x11ec). The client derives the ML-KEM-768 seed
   from the connection seed and regenerates the key for decapsulation. The two X25519
