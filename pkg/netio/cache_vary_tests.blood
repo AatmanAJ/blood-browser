@@ -891,3 +891,66 @@ test "conditions configured while waiting replace generated validators" {
         check_configured_condition(true, true)?
     }
 }
+
+priv fn check_stream_invalidation(dir: str, alias: bool)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process }
+    fails { std.Malformed, std.sys.IoError } {
+    let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
+    defer events.release()
+    let io = variant_test_io(events, dir)?
+    defer io.close()
+    let other = "https://example.test/language?a=3"
+    let old = variant_job(mut io, .Default)?
+    let live = variant_job(mut io, .Default, other)?
+    for j in [old, live] {
+        let fields: Vec<Header> = [Header { name: "cache-control", value: "max-age=3600" }]
+        if j == old && alias { fields.push(Header { name: "no-vary-search", value: "params" }) }
+        io.jobs[j.to_u64()].req.stream = true
+        assert io.job_head(j, 200, "OK", fields, "http/1.1")
+        assert events.try_recv() is .Ok(.Head { .. })
+        io.job_body(j, std.bytes.of_str("first"))
+        assert events.try_recv() is .Ok(.Data { bytes, .. }) && bytes == std.bytes.of_str("first")
+        assert !io.jobs[j.to_u64()].keep.is_empty()
+    }
+
+    let target = if alias { "https://example.test/language?a=2" } else { VARY_URL }
+    let post = io.job_place(Job { req: Request { url: target.clone() }, url: std.url.parse(target)?, method: "POST", phase: .Sent })
+    assert io.job_head(post, 200, "OK", [], "http/1.1")
+    io.job_end(post)
+    assert events.try_recv() is .Ok(.Head { .. })
+    assert events.try_recv() is .Ok(.Done { .. })
+
+    // Invalidation must not interrupt delivery or cancel the unrelated store.
+    for j in [live, old] {
+        io.job_body(j, std.bytes.of_str("last"))
+        io.job_end(j)
+        assert events.try_recv() is .Ok(.Data { bytes, .. }) && bytes == std.bytes.of_str("last")
+        assert events.try_recv() is .Ok(.Done { .. })
+    }
+    if !dir.is_empty() {
+        assert cache_load(dir, other, 65536) is .Some(k) && k.bytes == std.bytes.of_str("firstlast")
+        assert cache_load(dir, VARY_URL, 65536).is_none()
+        io.cache = Cache.new(io.config.cache_bytes, dir)
+    }
+    let miss = variant_job(mut io, .Default)?
+    assert !io.cache_try(miss) && io.jobs[miss.to_u64()].keep.is_empty()
+    let hit = variant_job(mut io, .Default, other)?
+    assert io.cache_try(hit)
+    check_variant_index(io.cache, false, other)
+}
+
+test "POST prevents an older streaming GET from repopulating memory" {
+    provide { std.sys.Host } {
+        for alias in [false, true] { check_stream_invalidation("", alias)? }
+    }
+}
+
+test "POST prevents an older streaming GET from repopulating disk" {
+    provide { std.sys.Host } {
+        for alias in [false, true] {
+            let dir = std.test.TempDir.new()?
+            defer dir.close_quiet()
+            check_stream_invalidation(dir.path(), alias)?
+        }
+    }
+}
