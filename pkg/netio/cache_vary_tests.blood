@@ -368,37 +368,85 @@ test "a 200 changing Vary prevents a disk restore while the replacement body is 
     }
 }
 
-test "a delayed 304 clearing Vary cannot shadow a newer unvaried response evicted to disk" {
-    provide { std.sys.Host } {
-        let dir = std.test.TempDir.new()?
-        defer dir.close_quiet()
-        let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
-        defer events.release()
-        let io = variant_test_io(events, dir.path())?
-        defer io.close()
-        io.config.accept_language = "en"
-        seed_variant(mut io, 3600, true)?
-        let a = start_validation(mut io)?
-        io.config.accept_language = "fr"
-        let c = variant_job(mut io, .Default)?
-        assert !io.cache_try(c) && io.jobs[c.to_u64()].keep.is_empty()
-        let sent = io.job_headers(c.to_u64(), false)
-        io.jobs[c.to_u64()].sent = move sent
-        assert io.job_head(c, 200, "OK", [Header { name: "cache-control", value: "max-age=3600" }], "http/1.1")
-        io.job_body(c, std.bytes.of_str("fr"))
-        io.job_end(c)
-        assert events.try_recv() is .Ok(.Head { .. })
-        assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("fr")
-        io.cache = Cache.new(io.config.cache_bytes, dir.path())
+test "variant overlap respects query aliases and distinguishes absent from empty fields" {
+    let empty = Metadata { url: VARY_URL, reason: "OK", headers: [], until: 100, disk: false,
+        vary: [Header { name: "x-test", value: "" }] }
+    let missing = Metadata { absent: ["x-test"], ..empty.clone() }
+    assert !variants_overlap(empty, missing) && !variants_overlap(missing, empty)
+    let other = Metadata { url: "https://example.test/language?a=2", vary: [], ..empty.clone() }
+    assert !variants_overlap(empty, other)
+    let alias = Metadata { headers: [Header { name: "no-vary-search", value: "params" }], ..other }
+    assert variants_overlap(empty, alias) && variants_overlap(alias, missing)
+    let en = Metadata { vary: [Header { name: "accept-language", value: "en" }], ..empty.clone() }
+    let fr = Metadata { vary: [Header { name: "accept-language", value: "fr" }], ..empty }
+    assert !variants_overlap(en, fr) && variants_overlap(en, missing)
+}
+
+priv fn check_delayed_vary(dir: str, by_language: bool, validate_fr: bool = false)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process }
+    fails { std.Malformed, std.sys.IoError } {
+    let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
+    defer events.release()
+    let io = variant_test_io(events, dir)?
+    defer io.close()
+    io.config.accept_language = "en"
+    seed_variant(mut io, 3600, true)?
+    let a = start_validation(mut io)?
+    io.config.accept_language = "fr"
+    let c = variant_job(mut io, .Default)?
+    assert !io.cache_try(c) && io.jobs[c.to_u64()].keep.is_empty()
+    let sent = io.job_headers(c.to_u64(), false)
+    io.jobs[c.to_u64()].sent = move sent
+    let fields: Vec<Header> = [Header { name: "cache-control", value: "max-age=3600" }, Header { name: "etag", value: "\"fr\"" }]
+    if by_language { fields.push(Header { name: "vary", value: "Accept-Language" }) }
+    assert io.job_head(c, 200, "OK", fields, "http/1.1")
+    io.job_body(c, std.bytes.of_str("fr"))
+    io.job_end(c)
+    assert events.try_recv() is .Ok(.Head { .. })
+    assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("fr")
+    if !dir.is_empty() {
+        io.cache = Cache.new(io.config.cache_bytes, dir)
         check_empty_cache(io.cache)
-        assert !io.job_head(a, 304, "Not Modified", [Header { name: "vary", value: "" }], "http/1.1")
-        assert events.try_recv() is .Ok(.Head { .. })
-        assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("en")
-        let hit = variant_job(mut io, .Default)?
-        assert io.cache_try(hit)
+    }
+    let pending = NONE
+    if validate_fr {
+        pending = variant_job(mut io, .NoCache)?
+        assert !io.cache_try(pending)
+        let validating = io.job_headers(pending.to_u64(), false)
+        assert header_all(validating, "if-none-match") == "\"fr\""
+        io.jobs[pending.to_u64()].sent = move validating
+        check_empty_cache(io.cache)
+    }
+    assert !io.job_head(a, 304, "Not Modified", [Header { name: "vary", value: "" }], "http/1.1")
+    assert events.try_recv() is .Ok(.Head { .. })
+    assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("en")
+    if validate_fr {
+        check_empty_cache(io.cache)
+        assert !io.job_head(pending, 304, "Not Modified", [], "http/1.1")
         assert events.try_recv() is .Ok(.Head { .. })
         assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("fr")
     }
+    let hit = variant_job(mut io, .Default)?
+    assert io.cache_try(hit)
+    assert events.try_recv() is .Ok(.Head { .. })
+    assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("fr")
+}
+
+test "a delayed 304 clearing Vary cannot shadow a newer language variant in memory" {
+    provide { std.sys.Host } { check_delayed_vary("", true)? }
+}
+
+test "a delayed 304 clearing Vary cannot shadow a newer response evicted to disk" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        check_delayed_vary(dir.path(), false)?
+        check_delayed_vary(dir.path(), true)?
+    }
+}
+
+test "a delayed 304 clearing Vary cannot shadow a pending language variant" {
+    provide { std.sys.Host } { check_delayed_vary("", true, true)? }
 }
 
 test "304 adding Vary to a private replacement cannot expose the old public disk copy" {

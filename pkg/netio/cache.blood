@@ -230,6 +230,19 @@ priv fn same_variant(a: Metadata, b: Metadata) -> bool {
     a.url == b.url && a.partition == b.partition && a.vary == b.vary && a.absent == b.absent
 }
 
+/// Two keys can select the same request unless a field constrained by both
+/// disagrees. A field omitted from either Vary list imposes no shared constraint.
+priv fn variants_overlap(a: Metadata, b: Metadata) -> bool {
+    if a.partition != b.partition { return false }
+    if !search_match(a.url, b.url, a.headers) && !search_match(b.url, a.url, b.headers) { return false }
+    for field in a.vary {
+        if header_get(b.vary, field.name) is .Some(value) {
+            if field.value != value || a.absent.contains(field.name) != b.absent.contains(field.name) { return false }
+        }
+    }
+    true
+}
+
 priv fn Cache.variant_slot(cache: Cache, meta: Metadata) -> u32 {
     if cache.by_url.get_view(meta.url) is .Some(list) {
         for idx in 0..list.len() {
@@ -514,10 +527,9 @@ priv fn Io.retire_variant(mut io: Io, meta: Metadata, takes_disk: bool) {
 }
 
 /// The URL has one disk slot, which may belong to a different variant.
-priv fn Cache.has_disk_variant(cache: Cache, meta: Metadata) -> bool needs { std.sys.Fs } {
-    if cache.dir.is_empty() { return false }
-    if cache_load(cache.dir, meta.url, cache.limit) is .Some(k) { return same_variant(k.meta, meta) }
-    false
+priv fn Cache.disk_entry(cache: Cache, url: str) -> Option<CacheKeep> needs { std.sys.Fs } {
+    if cache.dir.is_empty() { return .None }
+    cache_load(cache.dir, url, cache.limit)
 }
 
 /// Retire the original key at headers so another request cannot restore it
@@ -526,18 +538,23 @@ priv fn retire_selected_variant(mut io: Io, ji: u64) needs { std.sys.Fs } {
     if io.jobs[ji].validation_save is .Discard { return }
     if move (try io.jobs[ji].keep.pop()) is .Ok(k) {
         io.retire_variant(k.meta, false)
-        if k.meta.disk && io.cache.has_disk_variant(k.meta) { io.cache.remove_disk(k.meta.url) }
+        if k.meta.disk && io.cache.disk_entry(k.meta.url) is .Some(disk) && same_variant(disk.meta, k.meta) {
+            io.cache.remove_disk(k.meta.url)
+        }
     }
 }
 
 priv fn Io.variant_in_use(io: Io, meta: Metadata) -> bool needs { std.sys.Fs } {
-    if io.cache.variant_slot(meta) != NONE { return true }
+    for slot in io.cache.slots {
+        if slot.keep is .Some(k) && variants_overlap(k.meta, meta) { return true }
+    }
     for i in 0..io.jobs.len() {
         if io.jobs[i].phase == .Body || io.jobs[i].keep.is_empty() || io.jobs[i].validation_save is .Discard { continue }
-        if same_variant(io.jobs[i].keep[0].meta, meta) { return true }
+        if variants_overlap(io.jobs[i].keep[0].meta, meta) { return true }
     }
     // The competing write may already have been evicted from memory.
-    io.cache.has_disk_variant(meta)
+    if io.cache.disk_entry(meta.url) is .Some(disk) { return variants_overlap(disk.meta, meta) }
+    false
 }
 
 pub fn Io.cache_revalidated(mut io: Io, j: u32, headers: Vec<Header>) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
@@ -608,8 +625,7 @@ priv fn Cache.invalidate(mut cache: Cache, url: str) needs { std.sys.Fs } {
 
 /// Another variant may now own this file with different query rules.
 priv fn Cache.invalidate_alias(cache: Cache, stored: str, url: str) needs { std.sys.Fs } {
-    if cache.dir.is_empty() { return }
-    if cache_load(cache.dir, stored, cache.limit) is .Some(k) && search_match(stored, url, k.meta.headers) {
+    if cache.disk_entry(stored) is .Some(k) && search_match(stored, url, k.meta.headers) {
         cache.remove_disk(stored)
     }
 }
