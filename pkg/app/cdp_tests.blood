@@ -1077,3 +1077,25 @@ test "Fetch retirement on slot replacement releases the old document only" {
         assert p.host.backlog.any({ e => e is .Failed { id, message, .. } && id == late && message == "net::ERR_ABORTED" })
     }
 }
+
+test "history starts a child load even before the outgoing frame commits" {
+    provide { jsjit.RunGenerated.Off } {
+        let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: false })
+        defer p.close()
+        let _ = p.set_content("<iframe id=f src='/first'></iframe>", "https://example.test/")
+        let id = net.ReqId { raw: p.host.io.next_id }
+        p.host.on_event(.Head { id, head: net.Head { url: "https://example.test/first", status: 200,
+            status_text: "OK", protocol: "h2", redirected: false, headers: [net.Header { name: "content-type", value: "text/html" }] } })
+        p.host.on_event(.Done { id, bytes: [] })
+        p.wait(.Load, 2000)?
+        let c = runtime_test_cdp()
+        sync_frames(mut c, mut p)
+        let child = c.frames[1].id.clone()
+        let _ = p.evaluate("f.src='/pending'; 1")?
+        sync_frames(mut c, mut p)
+        assert !c.frames[1].seen.commit
+        assert history_to(mut c, mut p, 0)? == child
+        assert c.nav.is_none() && c.frames[1].pending_request != 0
+        assert c.frames[1].pending_loader != c.frames[1].loader
+    }
+}

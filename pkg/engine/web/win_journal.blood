@@ -443,13 +443,19 @@ priv fn has_place(h: Host, context: u32, window: u32) -> bool {
     d < h.documents() && !frame_view(h, d).retired
 }
 
-pub fn Page.make_journeys(mut p: Page) needs { jsjit.RunGenerated } { let _ = run_travels(mut p) }
+/// Return the outgoing documents that need a new load. A controller must
+/// start these even when the outgoing frame has yet to commit.
+pub fn Page.make_journeys(mut p: Page) -> Vec<u32> needs { jsjit.RunGenerated } {
+    let loads: Vec<u32> = []
+    let all = std.mem.take(mut p.host.travels)
+    for t in all { journey(mut p, t.0, t.1, t.2, mut loads) }
+    loads
+}
 
 /// Make the journeys that scripts and clients asked for. True when there were any.
 priv fn run_travels(mut p: Page) -> bool needs { jsjit.RunGenerated } {
     if p.host.travels.is_empty() { return false }
-    let all = std.mem.take(mut p.host.travels)
-    for t in all { journey(mut p, t.0, t.1, t.2) }
+    let _ = p.make_journeys()
     true
 }
 
@@ -460,7 +466,7 @@ priv fn may_send(h: Host, by: u32, context: u32, window: u32) -> bool {
     is_under(h, frame_current(h, context), by)
 }
 
-priv fn journey(mut p: Page, window: u32, delta: i64, by: u32) needs { jsjit.RunGenerated } {
+priv fn journey(mut p: Page, window: u32, delta: i64, by: u32, mut loads: Vec<u32>) needs { jsjit.RunGenerated } {
     let .Some(j) = p.host.journals.lookup(window) else { return }
     // Steps of frames that have gone don't count.
     let to = j.at
@@ -490,6 +496,7 @@ priv fn journey(mut p: Page, window: u32, delta: i64, by: u32) needs { jsjit.Run
         let .Some(e) = j.entry(c, to) else { continue }
         let doc = if c == window { p.host.window_doc(c) } else { frame_current(p.host, c) }
         if doc == NO_SLOT { continue }
+        if e.doc != doc { loads.push(doc) }
         arrive_at(mut p, doc, e)
     }
 }

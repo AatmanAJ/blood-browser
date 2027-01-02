@@ -191,7 +191,8 @@ priv fn control_call(mut c: Cdp, mut p: web.Page, s: u32, request: std.json.Valu
         return
     }
     c.driver.failed = ""
-    let result = try control_command(mut c, mut p, op, v, deadline)
+    let context = if op.starts_with("browsingContext.") { j_str(v,"context") } else { "" }
+    let result = try control_command(mut c, mut p, op, v, deadline, mut context)
     p.host.enter(p.top)
     settle(mut c, mut p)
     let implicit = j_at(request, "implicit").as_u64() ?? 0
@@ -209,7 +210,6 @@ priv fn control_call(mut c: Cdp, mut p: web.Page, s: u32, request: std.json.Valu
             if op is "browsingContext.navigate" | "browsingContext.reload" {
                 strategy = match j_str(v, "wait") { "complete" => "normal", "interactive" => "eager", _ => "none" }
             }
-            let context = if op.starts_with("browsingContext.") { j_str(v,"context") } else { "" }
             let f = c.frame_of(context) ?? 0
             let navigation = op is "browsingContext.navigate" | "browsingContext.reload" | "POST url" | "POST refresh" | "POST forward" | "POST back" || op.ends_with("/click")
             if strategy != "none" && navigation && c.driver.failed != "" {
@@ -224,7 +224,7 @@ priv fn control_call(mut c: Cdp, mut p: web.Page, s: u32, request: std.json.Valu
     }
 }
 
-priv fn control_command(mut c: Cdp, mut p: web.Page, op: str, v: std.json.Value, deadline: u64) -> str needs { jsjit.RunGenerated, std.tasks.Tasks } fails { DriverError } {
+priv fn control_command(mut c: Cdp, mut p: web.Page, op: str, v: std.json.Value, deadline: u64, mut context: str) -> str needs { jsjit.RunGenerated, std.tasks.Tasks } fails { DriverError } {
     match op {
         "DELETE actions" | "input.releaseActions" => { release_actions(mut c, mut p)?; return if op == "DELETE actions" { "null" } else { "{}" } }
         _ if op.starts_with("GET fedcm/") || op.starts_with("POST fedcm/") => return identity_command(mut c,mut p,op,v)?
@@ -253,7 +253,7 @@ priv fn control_command(mut c: Cdp, mut p: web.Page, op: str, v: std.json.Value,
             c.driver.frame = ""
             let (urls, now) = p.host.page_history(c.window)
             let at = now.to_i64() + (if op == "POST back" { -1 } else { 1 })
-            if at >= 0 && at.to_u64() < urls.len() { history_to(mut c, mut p, at.to_u64()) catch { e => fail invalid_arg(e.message) } }
+            if at >= 0 && at.to_u64() < urls.len() { context = history_to(mut c, mut p, at.to_u64()) catch { e => fail invalid_arg(e.message) } }
             return "null"
         }
         "GET screenshot" => return control_image(mut c, mut p, false, .Null)?

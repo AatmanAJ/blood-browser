@@ -567,13 +567,27 @@ priv fn page_wishes(mut c: Cdp, mut p: web.Page) needs { jsjit.RunGenerated } {
     }
 }
 
-/// Go to step `n` of the window's history. A page that has to be loaded again is on its way after this.
-priv fn history_to(mut c: Cdp, mut p: web.Page, n: u64) needs { jsjit.RunGenerated } fails { CdpError } {
+/// Start the loads for this joint step directly. Script navigations in
+/// page_wishes wait for a commit, which a traversal can supersede.
+/// Classic moves by one step, so at most one child needs its load awaited.
+priv fn history_to(mut c: Cdp, mut p: web.Page, n: u64) -> str needs { jsjit.RunGenerated } fails { CdpError } {
     let (_, at) = p.host.page_history(c.window)
-    if n == at { return }
+    if n == at { return "" }
     p.host.travel(c.window, n.to_i64() - at.to_i64())
-    p.make_journeys()
-    if p.take_refresh(p.top) is .Some(r) { let _ = navigate(mut c, mut p, 0, r.1, r.2.url, 0, 0, false, r.2.policy)? }
+    let loads = p.make_journeys()
+    let context = ""
+    for doc in loads {
+        if doc != p.top && loads.contains(p.top) { continue }
+        let f = c.frame_of_doc(doc)
+        if c.frames[f].doc != doc { continue }
+        if f != 0 { context = c.frames[f].id.clone() }
+        // A restored srcdoc already has its content.
+        if p.take_refresh(doc) is .Some(r) {
+            c.frames[f].go = .None
+            let _ = navigate(mut c, mut p, f, r.1, r.2.url, 0, 0, false, r.2.policy)?
+        }
+    }
+    context
 }
 
 priv fn redirect_status(code: u16) -> bool { code is 301 | 302 | 303 | 307 | 308 }

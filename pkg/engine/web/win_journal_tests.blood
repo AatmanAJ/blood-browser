@@ -143,3 +143,19 @@ test "history: a full entry allocates no list of surplus controls" {
     assert used[1] == used[0]
     }
 }
+
+test "history reports only the documents replaced by a joint traversal" {
+    provide { jsjit.RunGenerated.Off } {
+        let p = input_page("<iframe id=a srcdoc='one'></iframe><iframe id=b srcdoc='two'></iframe>")?
+        defer p.close()
+        p.wait(.Load, 2000)?
+        let _ = p.evaluate("a.removeAttribute('srcdoc'); b.removeAttribute('srcdoc'); history.pushState({}, '', '#top'); 1")?
+        let first = p.host.view.frames.get(p.host.doc.find(p.host.doc.root, base.atom.IFRAME).ix)?
+        p.host.travel(0, -1)
+        assert p.make_journeys().is_empty()
+        p.host.travel(0, -2)
+        let loads = p.make_journeys()
+        assert loads.len() == 2 && loads.contains(first) && !loads.contains(p.top)
+        assert p.evaluate("[a.contentDocument.URL,b.contentDocument.URL]")? == "[\"about:srcdoc\",\"about:srcdoc\"]"
+    }
+}
