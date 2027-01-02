@@ -88,7 +88,7 @@ def run(sock):
     # Detached descendants keep their owner document, not vice versa.
     # A CSSOM rule can still lead to a removed sheet.
     assert evaluate("""
-        var weakDocs, weakStyles, keptChild, keptRule;
+        var weakDocs, weakStyles, keptChild, keptRule, styleLoads = 0;
         (() => {
             const docs = [new Document(), document.implementation.createHTMLDocument('gone'),
                 new DOMParser().parseFromString('<p>gone</p>', 'text/html')];
@@ -99,6 +99,7 @@ def run(sock):
             weakDocs = [...docs, doc].map(x => new WeakRef(x));
             weakStyles = [false, true].map(keep => {
                 const style = document.createElement('style');
+                style.onload = () => styleLoads++;
                 style.textContent = 'body { color: red }';
                 document.head.append(style);
                 if (keep) keptRule = style.sheet.cssRules[0];
@@ -109,6 +110,12 @@ def run(sock):
         document.body.offsetWidth;
         true
     """)
+    # Pending load events legitimately keep both owners until dispatch.
+    for _ in range(100):
+        if evaluate("styleLoads") == 2:
+            break
+    else:
+        raise AssertionError("style loads did not finish")
     for _ in range(2):
         call("Runtime.collectGarbage")
     alive = evaluate("weakDocs.concat(weakStyles).map(ref => !!ref.deref())")
