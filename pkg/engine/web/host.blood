@@ -160,6 +160,8 @@ pub const MAX_FRAMES: u32 = 256
 
 /// Everything about one document except the tree itself.
 pub struct View {
+    /// Inspector searches hold a snapshot only until discard or session teardown.
+    pub searches: Map<str, (u32, Vec<base.NodeId>)> = Map.new()
     /// Elements scripts gave as what an ARIA attribute names, by element and attribute.
     pub refs: Map<u64, Vec<base.NodeId>> = Map.new()
     /// What custom elements say of themselves by `ElementInternals`, by element.

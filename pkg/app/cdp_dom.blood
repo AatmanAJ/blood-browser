@@ -12,8 +12,9 @@ priv fn node_at(p: web.Page, number: u64) -> NodeAt fails { CdpError } {
     NodeAt { doc, node: base.NodeId { ix } }
 }
 
+/// Resolving an input does not expose a number. Publish at serialization only.
 /// The node a command names by `objectId`, `backendNodeId` or `nodeId`.
-priv fn node_param(c: Cdp, mut p: web.Page, v: std.json.Value, publish: bool = true) -> NodeAt needs { jsjit.RunGenerated } fails { CdpError } {
+priv fn node_param(c: Cdp, mut p: web.Page, v: std.json.Value) -> NodeAt needs { jsjit.RunGenerated } fails { CdpError } {
     let at = NodeAt { doc: 0, node: base.NO_NODE }
     if j_has(v, "objectId") {
         let r = find_object(c, j_str(v, "objectId"))?
@@ -30,7 +31,6 @@ priv fn node_param(c: Cdp, mut p: web.Page, v: std.json.Value, publish: bool = t
     else { fail cdp_fail("Either nodeId, backendNodeId or objectId must be specified") }
     p.host.enter(at.doc)
     let bad = !p.host.doc.occupied(at.node)
-    if !bad && publish { p.host.doc.publish(at.node) }
     p.host.enter(p.top)
     if bad { fail cdp_fail("Could not find node with given id") }
     at
@@ -242,34 +242,54 @@ priv fn search_nodes(mut p: web.Page, query: str) -> Vec<base.NodeId> needs { js
     out
 }
 
+// Sessions can outlive a navigation or change their target frame.
+priv fn discard_searches(mut p: web.Page, session: u32) {
+    for doc in 0..p.host.documents() {
+        p.host.view_at(doc) { mut v =>
+            for key in v.searches.keys() {
+                if v.searches.get_view(key) is .Some(snapshot) && snapshot.0 == session {
+                    let _ = v.searches.remove(key)
+                }
+            }
+        }
+    }
+}
+
 priv fn search_command(mut c: Cdp, mut p: web.Page, session: u32, method: str, v: std.json.Value) -> str needs { jsjit.RunGenerated } fails { CdpError } {
     for i in 0..c.sess.len() {
         if c.sess[i].ix != session { continue }
+        p.host.enter(p.top)
         if method == "DOM.performSearch" {
             let query = j_str(v, "query").trim()
             if query.is_empty() { fail cdp_params("Empty search query") }
-            if c.sess[i].searches.len() >= 16 { fail cdp_fail("Too many active searches") }
+            let active: u32 = 0
+            p.host.view.searches.for_each { _, snapshot => if snapshot.0 == session { active += 1 } }
+            if active >= 16 { fail cdp_fail("Too many active searches") }
             let nodes = search_nodes(mut p, query)
-            for n in nodes { p.host.doc.publish(n) }
             let count = nodes.len()
             if count > 262144 { fail cdp_fail("Too many search results") }
             let id = c.fresh_id()
-            c.sess[i].searches.insert(id.clone(), move nodes)
+            p.host.view.searches.insert(id.clone(), (session, move nodes))
             return "{\"searchId\":\"$id\",\"resultCount\":$count}"
         }
         let id = j_str(v, "searchId")
         if method == "DOM.discardSearchResults" {
-            let _ = c.sess[i].searches.remove(id)
+            if p.host.view.searches.get_view(id) is .Some(snapshot) && snapshot.0 == session {
+                let _ = p.host.view.searches.remove(id)
+            }
             return "{}"
         }
         let first = j_at(v, "fromIndex").as_u64() ?? fail cdp_params("Invalid fromIndex")
         let end = j_at(v, "toIndex").as_u64() ?? fail cdp_params("Invalid toIndex")
-        let .Some(snapshot) = c.sess[i].searches.get_view(id) else { fail cdp_fail("No search session with given id found") }
-        if first >= end || end > snapshot.len() { fail cdp_fail("Invalid search result range") }
-        let nodes = snapshot.slice(first, end)
+        let .Some(snapshot) = p.host.view.searches.get_view(id) else { fail cdp_fail("No search session with given id found") }
+        if snapshot.0 != session { fail cdp_fail("No search session with given id found") }
+        if first >= end || end > snapshot.1.len() { fail cdp_fail("Invalid search result range") }
+        let nodes: Vec<base.NodeId> = []
         let ids: Vec<str> = []
-        for n in nodes {
-            if n.ix >= p.host.doc.nodes.len() { fail cdp_fail("Search result no longer exists") }
+        for j in first..end {
+            let n = snapshot.1[j]
+            if !p.host.doc.occupied(n) { fail cdp_fail("Search result no longer exists") }
+            nodes.push(n)
             ids.push("${node_number(p.top, n)}")
         }
         reveal(mut c, mut p.host, session, nodes)
@@ -305,10 +325,12 @@ priv fn edit_attributes(mut c: Cdp, mut rt: js.Runtime, a: NodeAt, method: str, 
     }
     for pair in changes {
         web.set_attribute(mut rt, n, pair.0, pair.1) ?? fail cdp_fail("Invalid attribute name")
+        if c.sess.any({ s => s.worker == 0 && s.dom }) { rt.host.doc.publish(n) }
         c.emit(.Dom, "DOM.attributeModified", "{\"nodeId\":$id,\"name\":${q(pair.0)},\"value\":${q(pair.1)}}")
     }
     if remove && web.Element_has_attribute(rt.host.doc, n, name) {
         web.Element_remove_attribute(mut rt, n, name)
+        if c.sess.any({ s => s.worker == 0 && s.dom }) { rt.host.doc.publish(n) }
         c.emit(.Dom, "DOM.attributeRemoved", "{\"nodeId\":$id,\"name\":${q(name)}}")
     }
 }
@@ -335,7 +357,7 @@ priv fn text_edited(mut c: Cdp, mut h: web.Host, n: base.NodeId, was_visible: bo
         let session = c.sess[i].ix
         let opened = c.sess[i].dom_sent.lookup(up) ?? continue
         if c.sess[i].dom_whitespace || (visible && was_visible) {
-            if opened { c.emit_to(session, "DOM.characterDataModified", changed) }
+            if opened { h.doc.publish(n); c.emit_to(session, "DOM.characterDataModified", changed) }
         } else if visible != was_visible {
             if !opened {
                 c.emit_to(session, "DOM.childNodeCountUpdated", "{\"nodeId\":$up,\"childNodeCount\":$count}")
@@ -347,6 +369,7 @@ priv fn text_edited(mut c: Cdp, mut h: web.Host, n: base.NodeId, was_visible: bo
                 let node = node_json(c, mut h, n, 0, false)
                 c.emit_to(session, "DOM.childNodeInserted", "{\"parentNodeId\":$up,\"previousNodeId\":$before,\"node\":$node}")
             } else {
+                h.doc.publish(n)
                 c.emit_to(session, "DOM.childNodeRemoved", "{\"parentNodeId\":$up,\"nodeId\":$id}")
             }
         }

@@ -76,7 +76,7 @@ priv fn checkpoint_command(mut c: Cdp, mut p: web.Page, session: u32, method: st
             s.expanded = []
             s.dom_sent = Map.new()
             s.tree_depth = 0
-            s.searches = Map.new()
+            discard_searches(mut p, s.ix)
         }
         c.emit_in(0, .Dom, "DOM.documentUpdated", "{}")
         renew_worlds(mut c, mut p)

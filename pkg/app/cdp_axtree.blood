@@ -474,7 +474,7 @@ priv fn accessibility_command(mut c: Cdp, mut p: web.Page, session: u32, method:
     let _ = session
     if method is "Accessibility.enable" | "Accessibility.disable" { return .Some("{}") }
     let at = NodeAt { doc: 0, node: base.NO_NODE }
-    if method is "Accessibility.queryAXTree" | "Accessibility.getPartialAXTree" | "Accessibility.getAXNodeAndAncestors" { at = node_param(c, mut p, v, false)? }
+    if method is "Accessibility.queryAXTree" | "Accessibility.getPartialAXTree" | "Accessibility.getAXNodeAndAncestors" { at = node_param(c, mut p, v)? }
     else if method is "Accessibility.getFullAXTree" | "Accessibility.getRootAXNode" | "Accessibility.getChildAXNodes" {
         let name = j_str(v, "frameId")
         at.doc = c.frames[c.frame_of(name) ?? (if name == "" { 0 } else { fail cdp_fail("Frame with the given frameId is not found.") })].doc

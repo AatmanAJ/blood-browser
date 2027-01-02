@@ -104,6 +104,7 @@ priv fn drop_frame_sessions(mut c: Cdp, mut p: web.Page, f: u32) {
     let listeners: Vec<u32> = []
     for s in c.sess { if s.worker == f && s.fetch.enabled { listeners.push(s.ix) } }
     for ix in listeners { disable_fetch(mut c, mut p, ix) }
+    for s in c.sess { if s.worker == f { discard_searches(mut p, s.ix) } }
     c.sess.retain { s => s.worker != f }
     if !listeners.is_empty() { net_modes(mut c, mut p) }
 }

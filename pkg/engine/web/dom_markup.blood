@@ -140,7 +140,7 @@ priv fn can_fold(h: Host, start: u64) -> bool {
     for world in h.bindings.parked {
         if world.nodes.len() > start { return false }
     }
-    h.documents() == 1 && h.bindings.nodes.len() <= start &&
+    h.documents() == 1 && h.bindings.nodes.len() <= start && h.view.searches.is_empty() &&
         !h.observe && h.dom.watched.is_empty() && !h.dom.custom.active() && h.doc.shadows == 0 &&
         h.view.styles.of_node.len() <= start && h.view.tree.of_node.len() <= start &&
         s.node_list.at.len() == 0 && s.x_path_result.at.len() == 0 && s.abstract_range.at.len() == 0 &&

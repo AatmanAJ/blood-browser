@@ -270,6 +270,7 @@ priv fn pin_native(mut a: Alive, h: Host) {
     let v: view View = h.view
     a.pin(d, d.script_node)
     a.pin(d, v.base_node)
+    v.searches.for_each { _, snapshot => { for n in snapshot.1 { a.pin(d, n) } } }
     if cached_markup(h) {
         a.pin(d, base.NodeId { ix: v.markup_start.to_u32() })
         a.pin(d, base.NodeId { ix: (d.nodes.len() - 1).to_u32() })
