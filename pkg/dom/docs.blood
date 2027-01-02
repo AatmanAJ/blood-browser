@@ -317,6 +317,19 @@ priv fn graft_one(mut d: Document, from: Document, n: base.NodeId) -> base.NodeI
         if from.mixed.contains(n.ix) { let _ = d.mixed.insert(id.ix) }
         return id
     }
+    if e.kind is .Attribute {
+        let made = d.create_attr(name, Namespace { ns: e.ns, uri }, prefix, d.root)
+        let slot = e.raw
+        if from.attached_attr(n) is .Some(a) {
+            d.nodes[made.ix].text = a.value.clone()
+            slot = a.raw
+        } else { d.nodes[made.ix].text = e.text.clone() }
+        if slot != 0 {
+            d.raw_text.push(from.raw_text[slot - 1].clone())
+            d.nodes[made.ix].raw = d.raw_text.len().to_u32()
+        }
+        return made
+    }
     let made = add(mut d, Node { kind: e.kind, name, text: e.text.clone() })
     if from.has_raw(n) { d.keep_raw(made, from.data(n)) }
     made

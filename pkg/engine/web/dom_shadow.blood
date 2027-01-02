@@ -172,8 +172,8 @@ priv fn slots_removed(mut rt: js.Runtime, parent: base.NodeId, n: base.NodeId, s
         reassign(mut rt, n)
     }
 }
-priv fn slots_attr(mut rt: js.Runtime, n: base.NodeId, name: base.Atom, old: Option<str>, now: Option<str>) {
-    if (old ?? "") == (now ?? "") { return }
+priv fn slots_attr(mut rt: js.Runtime, n: base.NodeId, name: base.Atom, old: Option<dom.DomString>, now: Option<dom.DomString>) {
+    if (old ?? dom.DomString {}) == (now ?? dom.DomString {}) { return }
     if name == base.atom.NAME && is_slot(rt.host.doc, n) {
         let root = rt.host.doc.root_of(n)
         if has_flag(rt.host.doc, root, dom.F_SHADOW_ROOT) { reassign(mut rt, root) }

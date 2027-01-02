@@ -644,3 +644,38 @@ test "typing, undo and redo preserve isolated code units and literal replacement
     """)? == "true"
     }
 }
+
+test "a number type attribute on a textarea leaves editing and selection textual" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<textarea type=number></textarea>")?
+    defer p.close()
+    assert p.evaluate("""
+        const t=document.body.firstChild, hi='😀'[0], edit=k=>document.execCommand(k,false,'x');
+        t.focus(); t.value=hi; t.select();
+        const selected=String(getSelection())===hi;
+        t.setSelectionRange(1,1);
+        selected && edit('insertText') && t.value===hi+'x' && edit('undo') && t.value===hi &&
+            edit('redo') && t.value===hi+'x'
+    """)? == "true"
+    }
+}
+
+test "rich edit history visits nested template contents in serialization order" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<div contenteditable><template><b></b><template>text</template></template>tail</div>")?
+    defer p.close()
+    assert p.evaluate("""
+        const d=document.body.firstChild, [hi,lo]='😀'.split(''), content=()=>d.firstChild.content;
+        content().firstChild.setAttribute('title',lo);
+        content().firstChild.textContent='�'+hi;
+        content().lastChild.content.firstChild.data=lo;
+        d.lastChild.data=hi+'�';
+        const intact=()=>content().firstChild.getAttribute('title')===lo && content().firstChild.textContent==='�'+hi &&
+            content().lastChild.content.firstChild.data===lo;
+        d.focus(); getSelection().collapse(d.lastChild,2);
+        document.execCommand('insertText',false,'x') && document.execCommand('undo') &&
+            intact() && d.lastChild.data===hi+'�' && document.execCommand('redo') &&
+            intact() && d.lastChild.data===hi+'�x'
+    """)? == "true"
+    }
+}

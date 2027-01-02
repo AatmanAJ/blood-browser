@@ -133,3 +133,15 @@ priv fn store_units(mut d: Document, slot: u32, u: [u16]) -> u32 {
     d.raw_text.push(std.utf16.utf16_to_wtf8(u))
     d.raw_text.len().to_u32()
 }
+
+/// An attached Attr reads the owner's live entry. Only detached wrappers
+/// keep the value on the node itself.
+pub fn Document.attached_attr(d: Document, n: base.NodeId) -> Option<view Attr> from { d } {
+    let e = d.at(n)
+    if e.host.is_none() { return .None }
+    for i in 0..d.at(e.host).attrs.len() {
+        let a: view Attr = d.nodes[e.host.ix].attrs[i]
+        if a.name == e.name && a.ns == e.ns && a.uri == e.uri { return .Some(d.nodes[e.host.ix].attrs[i]) }
+    }
+    .None
+}

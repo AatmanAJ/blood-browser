@@ -192,6 +192,23 @@ pub fn Node_clone_node(mut rt: js.Runtime, this: base.NodeId, subtree: bool) -> 
     copy
 }
 
+/// A deep copy includes both the template fragment and any ordinary children.
+/// Walk both for the memory check and for copying live state after cloning or importing.
+priv fn next_copied(d: dom.Document, n: base.NodeId, top: base.NodeId) -> base.NodeId {
+    if d.at(n).content.is_some() { return d.at(n).content }
+    if d.at(n).first.is_some() { return d.at(n).first }
+    let at = n
+    while at.is_some() && at != top {
+        let node = d.at(at)
+        if node.next.is_some() { return node.next }
+        if node.kind is .Fragment && node.host.is_some() {
+            at = node.host
+            if d.at(at).first.is_some() { return d.at(at).first }
+        } else { at = node.parent }
+    }
+    base.NO_NODE
+}
+
 /// "Clone a node" for document `owner`.
 pub fn clone_into(mut rt: js.Runtime, n: base.NodeId, subtree: bool, owner: base.NodeId) -> base.NodeId {
     let made = rt.host.doc.nodes.len()

@@ -16,25 +16,24 @@ priv fn import_peer(mut rt:js.Runtime, owner:base.NodeId, source:u32, n:base.Nod
     if moving && (root.parent.is_some() || root.host.is_some() || root.kind is .Fragment | .Attribute) {
         fail dom_error(mut rt,"NotSupportedError","Expected a detached frame node")
     }
-    let work:Vec<base.NodeId> = [n]
     let bytes:u64 = 0
-    while (try work.pop()).ok() is .Some(top) {
-        let at = top
-        while at.is_some() {
-            let item = from.at(at)
-            if moving && (item.shadow.is_some() || item.content.is_some() || item.flags & dom.F_CUSTOM_DEFINED != 0) {
-                fail dom_error(mut rt,"NotSupportedError","Cannot transfer a stateful frame subtree")
-            }
-            bytes += NODE_BYTES + item.text.len()
-            if from.has_raw(at) { bytes += from.raw_units(at).len() * 3 }
-            if rt.host.html_api.fields.lookup((source.to_u64() << 32) | at.ix.to_u64()) is .Some(i) {
-                bytes += rt.host.html_api.data[i].value.len()
-            }
-            for a in item.attrs { bytes += 64 + a.value.len() * (if a.raw == 0 { 1 } else { 2 }) }
-            if !deep { break }
-            if item.content.is_some() { work.push(item.content) }
-            at = from.next_in(at,top)
+    let at = n
+    while at.is_some() {
+        let item = from.at(at)
+        if moving && (item.shadow.is_some() || item.content.is_some() || item.flags & dom.F_CUSTOM_DEFINED != 0) {
+            fail dom_error(mut rt,"NotSupportedError","Cannot transfer a stateful frame subtree")
         }
+        bytes += NODE_BYTES + item.text.len()
+        if item.kind is .Attribute && from.attached_attr(at) is .Some(a) {
+            bytes += a.value.len() * (if a.raw == 0 { 1 } else { 2 })
+        }
+        if from.has_raw(at) { bytes += from.raw_units(at).len() * 3 }
+        if rt.host.html_api.fields.lookup((source.to_u64() << 32) | at.ix.to_u64()) is .Some(i) {
+            bytes += rt.host.html_api.data[i].value.len()
+        }
+        for a in item.attrs { bytes += 64 + a.value.len() * (if a.raw == 0 { 1 } else { 2 }) }
+        if !deep { break }
+        at = next_copied(from,at,n)
     }
     rt.room(bytes)?
     let result = rt.host.doc.graft(rt.host.parked[source].doc,n,deep)
@@ -50,8 +49,8 @@ priv fn import_peer(mut rt:js.Runtime, owner:base.NodeId, source:u32, n:base.Nod
             field_set(mut rt.host, copy, move value, false)
         }
         if !deep { break }
-        old = rt.host.parked[source].doc.next_in(old,n)
-        copy = rt.host.doc.next_in(copy,result)
+        old = next_copied(rt.host.parked[source].doc,old,n)
+        copy = next_copied(rt.host.doc,copy,result)
     }
     result
 }

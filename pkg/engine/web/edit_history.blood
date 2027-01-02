@@ -47,12 +47,12 @@ priv fn snap_marks(data: dom.DomString, mut marks: Vec<u16>) {
 
 priv fn rich_marks(d: dom.Document, top: base.NodeId) -> Vec<u16> {
     let marks: Vec<u16> = []
-    let at = d.next_in(top, top)
+    let at = html.next_serialized(d, top, top)
     while at.is_some() {
         let node = d.at(at)
         for a in node.attrs { if a.value.contains("�") { snap_marks(d.attr_data(a), mut marks) } }
         if has_data(node.kind) && node.text.contains("�") { snap_marks(d.data(at), mut marks) }
-        at = d.next_in(at, top)
+        at = html.next_serialized(d, at, top)
     }
     marks
 }
@@ -67,7 +67,7 @@ priv fn restore_marks(text: str, marks: [u16], mut i: u64) -> dom.DomString {
 
 priv fn restore_rich(mut rt: js.Runtime, top: base.NodeId, marks: [u16]) needs { jsjit.RunGenerated } {
     let i: u64 = 0
-    let at = rt.host.doc.next_in(top, top)
+    let at = html.next_serialized(rt.host.doc, top, top)
     while at.is_some() && i < marks.len() {
         for j in 0..rt.host.doc.at(at).attrs.len() {
             if !rt.host.doc.at(at).attrs[j].value.contains("�") { continue }
@@ -78,7 +78,7 @@ priv fn restore_rich(mut rt: js.Runtime, top: base.NodeId, marks: [u16]) needs {
             let value = restore_marks(rt.host.doc.at(at).text, marks, mut i)
             if !value.raw.is_empty() || value.text != rt.host.doc.at(at).text { set_dom_data(mut rt, at, value) }
         }
-        at = rt.host.doc.next_in(at, top)
+        at = html.next_serialized(rt.host.doc, at, top)
     }
 }
 

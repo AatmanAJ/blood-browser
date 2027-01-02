@@ -184,19 +184,19 @@ pub fn HTMLFormControlsCollection_named_item(mut rt: js.Runtime, this: Handle, n
     let v = form_named(mut rt, n, name, js.NULL)
     if v.is_null() { .None } else { .Some(v) }
 }
-pub fn RadioNodeList_value(mut rt: js.Runtime, this: Handle) -> str {
+pub fn RadioNodeList_value(mut rt: js.Runtime, this: Handle) -> dom.DomString {
     let len = NodeList_length(mut rt, this)
     for i in 0u32..len {
         let n = NodeList_item(mut rt, this, i)
-        if input_type(rt.host.doc, n) == "radio" && HTMLInputElement_checked(rt.host.doc, n) { return input_value_text(rt, n) }
+        if rt.host.doc.is_element(n, base.atom.INPUT) && input_type(rt.host.doc, n) == "radio" && HTMLInputElement_checked(rt.host.doc, n) { return HTMLInputElement_value(rt, n) }
     }
-    ""
+    dom.DomString {}
 }
-pub fn RadioNodeList_set_value(mut rt: js.Runtime, this: Handle, value: str) {
+pub fn RadioNodeList_set_value(mut rt: js.Runtime, this: Handle, value: dom.DomString) {
     let len = NodeList_length(mut rt, this)
     for i in 0u32..len {
         let n = NodeList_item(mut rt, this, i)
-        if input_type(rt.host.doc, n) == "radio" && input_value_text(rt, n) == value {
+        if rt.host.doc.is_element(n, base.atom.INPUT) && input_type(rt.host.doc, n) == "radio" && HTMLInputElement_value(rt, n) == value {
             HTMLInputElement_set_checked(mut rt.host.doc, n, true)
             break
         }

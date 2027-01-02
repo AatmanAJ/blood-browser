@@ -201,10 +201,8 @@ priv fn detach_attr_node(mut rt: js.Runtime, n: base.NodeId, name: base.Atom, ns
 }
 
 pub fn attr_node_value(d: dom.Document, a: base.NodeId) -> str {
-    let e: view dom.Node = d.nodes[a.ix]
-    if e.host.is_none() { return e.text.clone() }
-    if find_attr_ns(d, e.host, dom.Namespace { ns: e.ns, uri: e.uri }, e.name) is .Some(i) { return d.nodes[e.host.ix].attrs[i].value.clone() }
-    ""
+    if d.attached_attr(a) is .Some(entry) { return entry.value.clone() }
+    d.at(a).text.clone()
 }
 
 pub fn set_attr_node_value(mut rt: js.Runtime, a: base.NodeId, v: dom.DomString) {
@@ -226,10 +224,8 @@ pub fn Attr_prefix(d: dom.Document, this: base.NodeId) -> Option<str> { prefix_t
 pub fn Attr_local_name(mut rt: js.Runtime, this: base.NodeId) -> js.Value { name_value(mut rt, rt.host.doc.nodes[this.ix].name) }
 pub fn Attr_name(d: dom.Document, this: base.NodeId) -> str { qualified(d, d.nodes[this.ix].prefix, d.nodes[this.ix].name) }
 pub fn Attr_value(d: dom.Document, this: base.NodeId) -> dom.DomString {
-    let e = d.at(this)
-    if e.host.is_none() { return d.data(this) }
-    if find_attr_ns(d, e.host, dom.Namespace { ns: e.ns, uri: e.uri }, e.name) is .Some(i) { return d.attr_data(d.at(e.host).attrs[i]) }
-    dom.DomString {}
+    if d.attached_attr(this) is .Some(a) { return d.attr_data(a) }
+    d.data(this)
 }
 pub fn Attr_set_value(mut rt: js.Runtime, this: base.NodeId, v: dom.DomString) { set_attr_node_value(mut rt, this, v) }
 pub fn Attr_owner_element(d: dom.Document, this: base.NodeId) -> base.NodeId { d.nodes[this.ix].host }

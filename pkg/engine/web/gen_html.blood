@@ -3298,7 +3298,7 @@ priv fn call_html_block_7(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> 
             1978 => {
                 let this = web.bind.this_slot(mut rt, a, web.CLS_RADIO_NODE_LIST, web.CLS_RADIO_NODE_LIST)?
                 let r = web.RadioNodeList_value(mut rt, this)
-                rt.ret = web.bind.text(mut rt, r)
+                rt.ret = web.bind.dom_string(mut rt, r)
             }
             1979 => html_1979(mut rt, a)?
             1988 => {
@@ -8604,7 +8604,7 @@ priv fn html_1979(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } f
     rt.ret = js.UNDEFINED
     let this = web.bind.this_slot(mut rt, a, web.CLS_RADIO_NODE_LIST, web.CLS_RADIO_NODE_LIST)?
     let v = web.bind.arg(rt, a, 0)
-    let x: str = web.bind.to_text(mut rt, v)?
+    let x: dom.DomString = web.bind.to_dom_string(mut rt, v)?
     web.RadioNodeList_set_value(mut rt, this, x)
     rt.ret = js.UNDEFINED
 }

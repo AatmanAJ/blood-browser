@@ -482,7 +482,7 @@ priv fn html_clone_values(mut h: Host, from: base.NodeId, to: base.NodeId, deep:
             }
         }
         if !deep { break }
-        a = h.doc.next_in(a, from)
-        b = h.doc.next_in(b, to)
+        a = next_copied(h.doc, a, from)
+        b = next_copied(h.doc, b, to)
     }
 }

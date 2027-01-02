@@ -181,14 +181,10 @@ priv fn nodes_of(list: [base.NodeId]) -> Vec<base.NodeId> {
     out
 }
 
-priv fn record_attr(mut rt: js.Runtime, target: base.NodeId, name: base.Atom, ns: dom.Namespace, old: Option<str>) {
+priv fn record_attr(mut rt: js.Runtime, target: base.NodeId, name: base.Atom, ns: dom.Namespace, old: Option<dom.DomString>) {
     let who = interested(rt.host, target, REC_ATTR, name, ns.ns is .None)
     for w in who {
-        let was: Vec<u8> = if w.old && old is .Some(o) {
-            if find_attr_ns(rt.host.doc, target, ns, name) is .Some(i) && rt.host.doc.at(target).attrs[i].raw != 0 {
-                rt.host.doc.attr_data(rt.host.doc.at(target).attrs[i]).bytes()
-            } else { std.bytes.of_str(o) }
-        } else { [] }
+        let was: Vec<u8> = if w.old && old is .Some(o) { o.bytes() } else { [] }
         let uri = base.own(rt.host.doc.ns_uri(ns.ns, ns.uri))
         enqueue_record(mut rt, w.observer, MutationRecord { kind: REC_ATTR, target, name, ns: move uri, old: move was, has_old: w.old && old.is_some() })
     }

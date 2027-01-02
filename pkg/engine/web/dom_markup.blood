@@ -29,16 +29,11 @@ pub const NODE_BYTES: u64 = 192
 
 /// Fails when there is no memory for a copy of the tree at `n`.
 pub fn copy_room(mut rt: js.Runtime, n: base.NodeId) needs { jsjit.RunGenerated } fails { js.Throw } {
-    let count: u64 = 1
+    let count: u64 = 0
     let at = n
-    loop {
-        if rt.host.doc.nodes[at.ix].first.is_some() { at = rt.host.doc.nodes[at.ix].first }
-        else {
-            while at != n && rt.host.doc.nodes[at.ix].next.is_none() { at = rt.host.doc.nodes[at.ix].parent }
-            if at == n { break }
-            at = rt.host.doc.nodes[at.ix].next
-        }
+    while at.is_some() {
         count += 1
+        at = next_copied(rt.host.doc, at, n)
     }
     rt.room(count * NODE_BYTES)?
 }

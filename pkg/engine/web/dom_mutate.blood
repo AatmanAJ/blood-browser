@@ -462,17 +462,7 @@ priv fn attrs_watched(rt: js.Runtime) -> bool { (rt.host.observe || rt.host.dom.
 
 /// Set or change an attribute and tell everyone who wants to know.
 pub fn put_attr(mut rt: js.Runtime, n: base.NodeId, name: base.Atom, ns: dom.Namespace, prefix: base.Atom, value: str) {
-    if name == base.atom.TYPE && ns.ns is .None { input_before_type_write(mut rt, n) }
-    if name == base.atom.OPEN && ns.ns is .None && !rt.host.doc.has_attr(n, name) { queue_details(mut rt, n, false) }
-    if !attrs_watched(rt) && rt.host.doc.shadows == 0 {
-        rt.host.doc.set_attr_in(n, name, ns, prefix, value)
-        if ns.ns is .None { event_attribute_changed(mut rt, n, name); rt.host.attr_changed(n, name); queue_images(mut rt) }
-        return
-    }
-    let old: Option<str> = if find_attr_ns(rt.host.doc, n, ns, name) is .Some(i) { .Some(rt.host.doc.nodes[n.ix].attrs[i].value.clone()) } else { .None }
-    if rt.host.dom.watched.len() > 0 { record_attr(mut rt, n, name, ns, old) }
-    rt.host.doc.set_attr_in(n, name, ns, prefix, value)
-    attr_steps(mut rt, n, name, ns, old, .Some(base.own(value)))
+    put_attr_owned(mut rt, n, name, ns, prefix, dom.DomString { text: base.own(value) })
 }
 
 /// Like `put_attr`, taking ownership of `value` without an extra copy on the fast path.
@@ -484,9 +474,9 @@ pub fn put_attr_owned(mut rt: js.Runtime, n: base.NodeId, name: base.Atom, ns: d
         if ns.ns is .None { event_attribute_changed(mut rt, n, name); rt.host.attr_changed(n, name); queue_images(mut rt) }
         return
     }
-    let old: Option<str> = if find_attr_ns(rt.host.doc, n, ns, name) is .Some(i) { .Some(rt.host.doc.nodes[n.ix].attrs[i].value.clone()) } else { .None }
+    let old: Option<dom.DomString> = if find_attr_ns(rt.host.doc, n, ns, name) is .Some(i) { .Some(rt.host.doc.attr_data(rt.host.doc.at(n).attrs[i])) } else { .None }
     if rt.host.dom.watched.len() > 0 { record_attr(mut rt, n, name, ns, old) }
-    let kept = value.text.clone()
+    let kept = value.clone()
     rt.host.doc.set_attr_in_owned(n, name, ns, prefix, move value.text, value.raw)
     attr_steps(mut rt, n, name, ns, old, .Some(move kept))
 }
@@ -499,17 +489,17 @@ pub fn drop_attr(mut rt: js.Runtime, n: base.NodeId, name: base.Atom, ns: dom.Na
     let .Some(i) = find_attr_ns(rt.host.doc, n, ns, name) else { return }
     if name == base.atom.TYPE && ns.ns is .None { input_before_type_write(mut rt, n) }
     if name == base.atom.OPEN && ns.ns is .None { queue_details(mut rt, n, true) }
-    let old: Option<str> = .Some(rt.host.doc.nodes[n.ix].attrs[i].value.clone())
+    let old: Option<dom.DomString> = .Some(rt.host.doc.attr_data(rt.host.doc.at(n).attrs[i]))
     if rt.host.dom.watched.len() > 0 { record_attr(mut rt, n, name, ns, old) }
     if rt.host.dom.attr_nodes.contains(n.ix) { detach_attr_node(mut rt, n, name, ns) }
     rt.host.doc.remove_attr_in(n, name, ns)
     attr_steps(mut rt, n, name, ns, old, .None)
 }
 
-priv fn attr_steps(mut rt: js.Runtime, n: base.NodeId, name: base.Atom, ns: dom.Namespace, old: Option<str>, now: Option<str>) {
+priv fn attr_steps(mut rt: js.Runtime, n: base.NodeId, name: base.Atom, ns: dom.Namespace, old: Option<dom.DomString>, now: Option<dom.DomString>) {
     if rt.host.observe {
         let key = base.own(rt.host.doc.atoms.text(name))
-        if now is .Some(value) { observe_write(mut rt.host, n, "attribute", base.NO_NODE, key, value) }
+        if now is .Some(value) { observe_write(mut rt.host, n, "attribute", base.NO_NODE, key, value.text) }
         else { observe_write(mut rt.host, n, "removeAttribute", base.NO_NODE, key, "") }
     }
     if rt.host.dom.custom.active() { custom_attr(mut rt, n, name, ns, old, now) }

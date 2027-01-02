@@ -172,6 +172,23 @@ priv fn serial_first(doc: dom.Document, n: dom.Node) -> base.NodeId {
     if n.content.is_some() { doc.at(n.content).first } else { n.first }
 }
 
+/// Visit the nodes represented by innerHTML, including template contents
+/// in place of ordinary children. A template fragment links back via host.
+pub fn next_serialized(doc: dom.Document, n: base.NodeId, top: base.NodeId) -> base.NodeId {
+    let node = doc.at(n)
+    if !(node.kind is .Element && serial_void(node)) {
+        let first = serial_first(doc, node)
+        if first.is_some() { return first }
+    }
+    let at = n
+    while at.is_some() && at != top {
+        if doc.at(at).next.is_some() { return doc.at(at).next }
+        at = doc.at(at).parent
+        if at.is_some() && at != top && doc.at(at).kind is .Fragment { at = doc.at(at).host }
+    }
+    base.NO_NODE
+}
+
 @derive(Copy)
 priv struct Visit { node: base.NodeId, close: bool = false, siblings: bool = false, detached: bool = false, default_ns: dom.Ns = .None }
 

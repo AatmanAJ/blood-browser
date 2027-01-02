@@ -600,3 +600,30 @@ test "saved DOM strings distinguish isolated units, literal replacements and the
     let (text, marks) = unpack_rich(pack_rich("\x00a\x00", [0xD800, 0xDC00, 0xFFFD]))
     assert text == "\x00a\x00" && marks == [0xD800, 0xDC00, 0xFFFD]
 }
+
+test "custom elements receive exact observed values on upgrade, change and removal" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<x-sample></x-sample>", """
+        const e=doc.body.firstChild, [hi,lo]='😀'.split(''), seen=[];
+        e.setAttribute('x',hi);
+        customElements.define('x-sample',class extends HTMLElement {
+            static get observedAttributes(){ return ['x'] }
+            attributeChangedCallback(name,old,value){ seen.push([old,value].map(escape).join('/')) }
+        });
+        e.setAttribute('x','�'); e.setAttribute('x',lo); e.removeAttribute('x');
+        seen.join('|')
+        """, "null/%uD83D|%uD83D/%uFFFD|%uFFFD/%uDE00|%uDE00/null")?
+    }
+}
+
+test "RadioNodeList distinguishes isolated units from literal replacements" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<form><input type=radio name=r><input type=radio name=r></form>", """
+        const f=doc.body.firstChild, [a,b]=f.children, list=f.elements.namedItem('r'), hi='😀'[0];
+        a.value=hi; b.value='�'; list.value='�';
+        const second=!a.checked && b.checked && list.value==='�';
+        list.value=hi;
+        second && a.checked && !b.checked && list.value===hi
+        """, "true")?
+    }
+}

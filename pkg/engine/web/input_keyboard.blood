@@ -407,7 +407,7 @@ priv fn edit_value(rt: js.Runtime, n: base.NodeId) -> str {
 }
 
 priv fn edit_dom_value(rt: js.Runtime, n: base.NodeId) -> dom.DomString {
-    if input_type(rt.host.doc, n) == "number" { return dom.DomString { text: edit_value(rt, n) } }
+    if rt.host.doc.is_element(n, base.atom.INPUT) && input_type(rt.host.doc, n) == "number" { return dom.DomString { text: edit_value(rt, n) } }
     control_value(rt, n, rt.host.doc.is_element(n, base.atom.TEXTAREA))
 }
 

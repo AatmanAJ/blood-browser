@@ -104,3 +104,37 @@ test "frame imports keep distinct default and live control units" {
     """)? == "true"
     }
 }
+
+test "frame imports carry dirty controls through nested template contents" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<iframe></iframe><template><template><input></template><textarea></textarea></template>")?
+    defer p.close()
+    assert p.evaluate("""
+        const d=document.querySelector('iframe').contentDocument, t=document.querySelector('template');
+        const [hi,lo]='😀'.split(''), i=t.content.firstChild.content.firstChild;
+        i.defaultValue=hi; i.value=lo; t.content.lastChild.value=hi;
+        function intact(copy) {
+            const c=copy.content.firstChild.content.firstChild;
+            return c.defaultValue===hi && c.value===lo && copy.content.lastChild.value===hi
+        }
+        intact(d.importNode(t,true)) && intact(t.cloneNode(true)) && intact(document.importNode(t,true))
+    """)? == "true"
+    }
+}
+
+test "frame imports detach Attr copies with their current namespaced values" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<iframe></iframe><p></p>")?
+    defer p.close()
+    assert p.evaluate("""
+        const d=document.querySelector('iframe').contentDocument, e=document.querySelector('p');
+        const [hi,lo]='😀'.split('');
+        e.setAttributeNS('urn:test','p:x',hi);
+        const a=e.getAttributeNodeNS('urn:test','x');
+        e.setAttributeNS('urn:test','p:x',lo);
+        const copy=d.importNode(a,false);
+        a.ownerElement===e && copy.ownerElement===null && copy.name==='p:x' &&
+            copy.namespaceURI==='urn:test' && copy.value===lo && copy.nodeValue===lo
+    """)? == "true"
+    }
+}
