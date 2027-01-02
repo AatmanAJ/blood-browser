@@ -29,10 +29,17 @@ pub fn call_reflect(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> bool n
             read_attr(mut rt, n, key, d)
         } else {
             let v = rt.arg(a, 0)
-            let value = stringify(mut rt, v, d)?
-            let saved = if d.ce { ce_enter(mut rt) } else { 0 }
-            web.hook_change_attribute(mut rt, n, key, value)
-            if d.ce { ce_leave(mut rt, saved) }
+            if (d.kind is 0 | 10 | 15) && !(d.kind == 10 && v.is_nullish()) {
+                let value = to_dom_string(mut rt, v, d.kind == 15)?
+                let saved = if d.ce { ce_enter(mut rt) } else { 0 }
+                web.put_dom_attr(mut rt, n, key, value)
+                if d.ce { ce_leave(mut rt, saved) }
+            } else {
+                let value = stringify(mut rt, v, d)?
+                let saved = if d.ce { ce_enter(mut rt) } else { 0 }
+                web.hook_change_attribute(mut rt, n, key, value)
+                if d.ce { ce_leave(mut rt, saved) }
+            }
             js.UNDEFINED
         }
     } catch { js.Throw { v } => { return rt.threw(v) } }
@@ -45,12 +52,16 @@ priv fn read_attr(mut rt: js.Runtime, n: base.NodeId, key: base.Atom, d: web.Ref
         let h = web.hook_token_list(mut rt, n, key)
         return web.slot_wrap(mut rt, web.IFACES[web.CLS_DOM_TOKEN_LIST].store, h)
     }
+    if d.kind is 0 | 10 | 15 {
+        if d.kind == 10 && !rt.host.doc.has_attr(n, key) { return js.NULL }
+        let value = rt.host.doc.dom_attr(n, key)
+        return dom_string(mut rt, value)
+    }
     let value = rt.host.doc.attr(n, key)
     if d.kind == 1 { return boolean(value.is_some()) }
     let present = value.is_some()
     let s = match value { .Some(t) => base.own(t), .None => "" }
     match d.kind {
-        0 | 15 => rt.str(s)
         4 => {
             if !present { return js.EMPTY_STRING }
             let url = web.hook_resolve_url(mut rt, n, s)
@@ -64,7 +75,6 @@ priv fn read_attr(mut rt: js.Runtime, n: base.NodeId, key: base.Atom, d: web.Ref
             let x = std.num.parse_f64(s.trim()) ?? std.f64.NAN
             if !x.is_finite() || (d.kind == 14 && x <= 0.0) { number(std.num.parse_f64(d.text) ?? 0.0) } else { number(x) }
         }
-        10 => if present { rt.str(s) } else { js.NULL }
         _ => int(reflected_integer(d, s))
     }
 }

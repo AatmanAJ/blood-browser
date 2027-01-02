@@ -74,7 +74,7 @@ pub fn call_dom(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> bool needs
             33 => {
                 let this = web.bind.this_slot(mut rt, a, web.CLS_RANGE, web.CLS_RANGE)?
                 let r = web.Range_to_string(rt, this)
-                rt.ret = web.bind.text(mut rt, r)
+                rt.ret = web.bind.dom_string(mut rt, r)
             }
             34 => dom_34(mut rt, a)?
             35 => dom_35(mut rt, a)?
@@ -119,7 +119,7 @@ pub fn call_dom(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> bool needs
             55 => {
                 let this = web.bind.this_slot(mut rt, a, web.CLS_DOM_TOKEN_LIST, web.CLS_DOM_TOKEN_LIST)?
                 let r = web.DOMTokenList_value(rt, this)
-                rt.ret = web.bind.text(mut rt, r)
+                rt.ret = web.bind.dom_string(mut rt, r)
             }
             56 => dom_56(mut rt, a)?
             // Node.nodeType
@@ -246,7 +246,7 @@ pub fn call_dom(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> bool needs
             108 => {
                 let this = web.bind.this_node(mut rt, a, web.CLS_ATTR, web.CLS_ATTR)?
                 let r = web.Attr_value(rt.host.doc, this)
-                rt.ret = web.bind.text(mut rt, r)
+                rt.ret = web.bind.dom_string(mut rt, r)
             }
             109 => dom_109(mut rt, a)?
             // Attr.ownerElement
@@ -1172,7 +1172,7 @@ priv fn dom_48(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fail
     let v0 = web.bind.arg(rt, a, 0)
     let x0: u32 = web.bind.to_u32(mut rt, v0)?
     let r = web.DOMTokenList_item(rt, this, x0)
-    rt.ret = (match r { .Some(x) => web.bind.text(mut rt, x), .None => js.NULL })
+    rt.ret = (match r { .Some(x) => web.bind.dom_string(mut rt, x), .None => js.NULL })
 }
 
 /// DOMTokenList.contains
@@ -1181,7 +1181,7 @@ priv fn dom_49(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fail
     let this = web.bind.this_slot(mut rt, a, web.CLS_DOM_TOKEN_LIST, web.CLS_DOM_TOKEN_LIST)?
     web.bind.need(mut rt, a, 1, "DOMTokenList.contains")?
     let v0 = web.bind.arg(rt, a, 0)
-    let x0: str = web.bind.to_text(mut rt, v0)?
+    let x0: dom.DomString = web.bind.to_dom_string(mut rt, v0)?
     rt.ret = web.bind.boolean(web.DOMTokenList_contains(rt, this, x0))
 }
 
@@ -1189,10 +1189,10 @@ priv fn dom_49(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fail
 @inline(never)
 priv fn dom_50(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fails { js.Throw } {
     let this = web.bind.this_slot(mut rt, a, web.CLS_DOM_TOKEN_LIST, web.CLS_DOM_TOKEN_LIST)?
-    let x0: Vec<str> = []
+    let x0: Vec<dom.DomString> = []
     for i in 0u32..a.argc {
         let v = web.bind.arg(rt, a, i)
-        x0.push(web.bind.to_text(mut rt, v)?)
+        x0.push(web.bind.to_dom_string(mut rt, v)?)
     }
     let ce = web.bind.ce_enter(mut rt)
     let r = try web.DOMTokenList_add(mut rt, this, x0)
@@ -1205,10 +1205,10 @@ priv fn dom_50(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fail
 @inline(never)
 priv fn dom_51(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fails { js.Throw } {
     let this = web.bind.this_slot(mut rt, a, web.CLS_DOM_TOKEN_LIST, web.CLS_DOM_TOKEN_LIST)?
-    let x0: Vec<str> = []
+    let x0: Vec<dom.DomString> = []
     for i in 0u32..a.argc {
         let v = web.bind.arg(rt, a, i)
-        x0.push(web.bind.to_text(mut rt, v)?)
+        x0.push(web.bind.to_dom_string(mut rt, v)?)
     }
     let ce = web.bind.ce_enter(mut rt)
     let r = try web.DOMTokenList_remove(mut rt, this, x0)
@@ -1223,7 +1223,7 @@ priv fn dom_52(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fail
     let this = web.bind.this_slot(mut rt, a, web.CLS_DOM_TOKEN_LIST, web.CLS_DOM_TOKEN_LIST)?
     web.bind.need(mut rt, a, 1, "DOMTokenList.toggle")?
     let v0 = web.bind.arg(rt, a, 0)
-    let x0: str = web.bind.to_text(mut rt, v0)?
+    let x0: dom.DomString = web.bind.to_dom_string(mut rt, v0)?
     let v1 = web.bind.arg(rt, a, 1)
     let x1: Option<bool> = if v1 == js.UNDEFINED { .None } else { .Some(web.bind.to_bool(rt, v1)) }
     let ce = web.bind.ce_enter(mut rt)
@@ -1239,9 +1239,9 @@ priv fn dom_53(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fail
     let this = web.bind.this_slot(mut rt, a, web.CLS_DOM_TOKEN_LIST, web.CLS_DOM_TOKEN_LIST)?
     web.bind.need(mut rt, a, 2, "DOMTokenList.replace")?
     let v0 = web.bind.arg(rt, a, 0)
-    let x0: str = web.bind.to_text(mut rt, v0)?
+    let x0: dom.DomString = web.bind.to_dom_string(mut rt, v0)?
     let v1 = web.bind.arg(rt, a, 1)
-    let x1: str = web.bind.to_text(mut rt, v1)?
+    let x1: dom.DomString = web.bind.to_dom_string(mut rt, v1)?
     let ce = web.bind.ce_enter(mut rt)
     let r = try web.DOMTokenList_replace(mut rt, this, x0, x1)
     web.bind.ce_leave(mut rt, ce)
@@ -1265,7 +1265,7 @@ priv fn dom_56(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fail
     rt.ret = js.UNDEFINED
     let this = web.bind.this_slot(mut rt, a, web.CLS_DOM_TOKEN_LIST, web.CLS_DOM_TOKEN_LIST)?
     let v = web.bind.arg(rt, a, 0)
-    let x: str = web.bind.to_text(mut rt, v)?
+    let x: dom.DomString = web.bind.to_dom_string(mut rt, v)?
     let ce = web.bind.ce_enter(mut rt)
     web.DOMTokenList_set_value(mut rt, this, x)
     web.bind.ce_leave(mut rt, ce)
@@ -1486,7 +1486,7 @@ priv fn dom_109(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fai
     rt.ret = js.UNDEFINED
     let this = web.bind.this_node(mut rt, a, web.CLS_ATTR, web.CLS_ATTR)?
     let v = web.bind.arg(rt, a, 0)
-    let x: str = web.bind.to_text(mut rt, v)?
+    let x: dom.DomString = web.bind.to_dom_string(mut rt, v)?
     let ce = web.bind.ce_enter(mut rt)
     web.Attr_set_value(mut rt, this, x)
     web.bind.ce_leave(mut rt, ce)
@@ -1781,7 +1781,7 @@ priv fn dom_171(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fai
     let this = web.bind.this_node(mut rt, a, web.CLS_DOCUMENT, web.CLS_DOCUMENT_END)?
     web.bind.need(mut rt, a, 1, "Document.getElementsByClassName")?
     let v0 = web.bind.arg(rt, a, 0)
-    let x0: str = web.bind.to_text(mut rt, v0)?
+    let x0: dom.DomString = web.bind.to_dom_string(mut rt, v0)?
     let r = web.Document_get_elements_by_class_name(mut rt, this, x0)
     rt.ret = web.wrap_html_collection(mut rt, r)
 }
@@ -1967,7 +1967,7 @@ priv fn dom_187(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fai
     let this = web.bind.this_node(mut rt, a, web.CLS_DOCUMENT, web.CLS_DOCUMENT_END)?
     web.bind.need(mut rt, a, 1, "Document.getElementById")?
     let v0 = web.bind.arg(rt, a, 0)
-    let x0: str = web.bind.to_text(mut rt, v0)?
+    let x0: dom.DomString = web.bind.to_dom_string(mut rt, v0)?
     let r = web.NonElementParentNode_get_element_by_id(rt.host.doc, this, x0)
     rt.ret = web.wrap_node(mut rt, r)
 }
@@ -2126,7 +2126,7 @@ priv fn dom_208(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fai
     let this = web.bind.this_node(mut rt, a, web.CLS_DOCUMENT_FRAGMENT, web.CLS_DOCUMENT_FRAGMENT_END)?
     web.bind.need(mut rt, a, 1, "DocumentFragment.getElementById")?
     let v0 = web.bind.arg(rt, a, 0)
-    let x0: str = web.bind.to_text(mut rt, v0)?
+    let x0: dom.DomString = web.bind.to_dom_string(mut rt, v0)?
     let r = web.NonElementParentNode_get_element_by_id(rt.host.doc, this, x0)
     rt.ret = web.wrap_node(mut rt, r)
 }
@@ -2311,7 +2311,7 @@ priv fn dom_269(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fai
     let v0 = web.bind.arg(rt, a, 0)
     let x0: str = web.bind.to_text(mut rt, v0)?
     let r = web.Element_get_attribute(rt.host.doc, this, x0)
-    rt.ret = (match r { .Some(x) => web.bind.text(mut rt, x), .None => js.NULL })
+    rt.ret = (match r { .Some(x) => web.bind.dom_string(mut rt, x), .None => js.NULL })
 }
 
 /// Element.getAttributeNS
@@ -2324,7 +2324,7 @@ priv fn dom_270(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fai
     let v1 = web.bind.arg(rt, a, 1)
     let x1: str = web.bind.to_text(mut rt, v1)?
     let r = web.Element_get_attribute_ns(rt.host.doc, this, x0, x1)
-    rt.ret = (match r { .Some(x) => web.bind.text(mut rt, x), .None => js.NULL })
+    rt.ret = (match r { .Some(x) => web.bind.dom_string(mut rt, x), .None => js.NULL })
 }
 
 /// Element.setAttribute
@@ -2565,7 +2565,7 @@ priv fn dom_293(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fai
     let this = web.bind.this_node(mut rt, a, web.CLS_ELEMENT, web.CLS_ELEMENT_END)?
     web.bind.need(mut rt, a, 1, "Element.getElementsByClassName")?
     let v0 = web.bind.arg(rt, a, 0)
-    let x0: str = web.bind.to_text(mut rt, v0)?
+    let x0: dom.DomString = web.bind.to_dom_string(mut rt, v0)?
     let r = web.Element_get_elements_by_class_name(mut rt, this, x0)
     rt.ret = web.wrap_html_collection(mut rt, r)
 }

@@ -100,7 +100,7 @@ pub fn Node_next_sibling(d: dom.Document, this: base.NodeId) -> base.NodeId { d.
 
 pub fn Node_node_value(d: dom.Document, this: base.NodeId) -> Option<dom.DomString> {
     match d.nodes[this.ix].kind {
-        .Attribute => .Some(dom.DomString { text: attr_node_value(d, this) })
+        .Attribute => .Some(Attr_value(d, this))
         .Text | .CData | .Comment | .ProcessingInstruction => .Some(d.data(this))
         _ => .None
     }
@@ -109,7 +109,7 @@ pub fn Node_node_value(d: dom.Document, this: base.NodeId) -> Option<dom.DomStri
 pub fn Node_set_node_value(mut rt: js.Runtime, this: base.NodeId, v: Option<dom.DomString>) needs { jsjit.RunGenerated } {
     let s = v ?? dom.DomString {}
     match rt.host.doc.nodes[this.ix].kind {
-        .Attribute => set_attr_node_value(mut rt, this, s.text)
+        .Attribute => set_attr_node_value(mut rt, this, s)
         .Text | .CData | .Comment | .ProcessingInstruction => set_dom_data(mut rt, this, s)
         _ => {}
     }
@@ -204,9 +204,10 @@ priv fn clone_using(mut rt: js.Runtime, n: base.NodeId, subtree: bool, owner: ba
     match rt.host.doc.nodes[n.ix].kind {
         .Document => return clone_document(mut rt, n, subtree)
         .Attribute => {
-            let v = attr_node_value(rt.host.doc, n)
+            let v = Attr_value(rt.host.doc, n)
             let c = rt.host.doc.clone_one(n, owner)
-            rt.host.doc.nodes[c.ix].text = move v
+            rt.host.doc.keep_raw(c, v)
+            rt.host.doc.nodes[c.ix].text = move v.text
             return c
         }
         _ => {}
@@ -265,13 +266,13 @@ priv fn same_node(d: dom.Document, a: base.NodeId, b: base.NodeId) -> bool {
     let x: view dom.Node = d.nodes[a.ix]
     let y: view dom.Node = d.nodes[b.ix]
     if x.kind != y.kind || x.name != y.name { return false }
-    if x.kind is .Attribute { return x.ns == y.ns && x.uri == y.uri && attr_node_value(d, a) == attr_node_value(d, b) }
+    if x.kind is .Attribute { return x.ns == y.ns && x.uri == y.uri && Attr_value(d, a) == Attr_value(d, b) }
     if x.kind is .Element {
         if x.ns != y.ns || x.uri != y.uri || x.prefix != y.prefix || x.attrs.len() != y.attrs.len() { return false }
         for i in 0..x.attrs.len() {
             let found = false
             for j in 0..y.attrs.len() {
-                if x.attrs[i].name == y.attrs[j].name && x.attrs[i].ns == y.attrs[j].ns && x.attrs[i].uri == y.attrs[j].uri && x.attrs[i].value == y.attrs[j].value { found = true }
+                if x.attrs[i].name == y.attrs[j].name && x.attrs[i].ns == y.attrs[j].ns && x.attrs[i].uri == y.attrs[j].uri && x.attrs[i].value == y.attrs[j].value && (x.attrs[i].raw == y.attrs[j].raw || d.attr_data(x.attrs[i]) == d.attr_data(y.attrs[j])) { found = true }
             }
             if !found { return false }
         }

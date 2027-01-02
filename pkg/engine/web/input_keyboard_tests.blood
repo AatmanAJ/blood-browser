@@ -620,3 +620,27 @@ test "input: Enter keeps bold inside a run but not at its end before plain text"
     }
     }
 }
+
+test "typing, undo and redo preserve isolated code units and literal replacements" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<input maxlength=2><textarea></textarea><div contenteditable></div>")?
+    defer p.close()
+    assert p.evaluate("""
+        const [i,a,d]=document.body.children, [hi,lo]='😀'.split('');
+        const edit=(cmd,text)=>document.execCommand(cmd,false,text);
+        i.focus(); i.value=hi; i.setSelectionRange(1,1);
+        edit('insertText','ab');
+        const ok=i.value===hi+'a' && edit('undo') && i.value===hi && edit('redo') && i.value===hi+'a';
+        a.focus(); a.value='😀'; a.setSelectionRange(1,1); edit('insertText','x');
+        const split=a.value===hi+'x'+lo && edit('undo') && a.value==='😀' && edit('redo') && a.value===hi+'x'+lo;
+        a.value=hi; a.select(); edit('insertText','�');
+        ok && split && a.value==='�' && edit('undo') && a.value===hi && edit('redo') && a.value==='�'
+    """)? == "true"
+    assert p.evaluate("""
+        d.focus(); d.textContent='�'+lo; getSelection().collapse(d.firstChild,2);
+        edit('insertText','x');
+        d.textContent==='�'+lo+'x' && edit('undo') && d.textContent==='�'+lo &&
+            edit('redo') && d.textContent==='�'+lo+'x'
+    """)? == "true"
+    }
+}

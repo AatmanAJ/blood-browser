@@ -25,6 +25,8 @@ pub enum Ns { None, Html, Svg, MathMl, XLink, Xml, XmlNs, Other }
 pub enum Quirks { No, Limited, Yes }
 
 pub struct Attr {
+    /// One-based document slot for isolated UTF-16 units, independent of the live control.
+    pub raw: u32 = 0
     /// Local name, already lower-cased for HTML elements by whoever adds it.
     pub name: base.Atom
     pub value: str
@@ -464,11 +466,11 @@ pub fn Document.set_attr_ns(mut d: Document, n: base.NodeId, name: base.Atom, ns
 
 /// The same for any namespace.
 pub fn Document.set_attr_in(mut d: Document, n: base.NodeId, name: base.Atom, space: Namespace, prefix: base.Atom, value: str) {
-    d.set_attr_in_owned(n, name, space, prefix, base.own(value))
+    d.set_attr_in_owned(n, name, space, prefix, base.own(value), [])
 }
 
 /// Like `set_attr_in`, taking ownership of `value` without an extra copy.
-pub fn Document.set_attr_in_owned(mut d: Document, n: base.NodeId, name: base.Atom, space: Namespace, prefix: base.Atom, move value: str) {
+pub fn Document.set_attr_in_owned(mut d: Document, n: base.NodeId, name: base.Atom, space: Namespace, prefix: base.Atom, move value: str, raw: [u16]) {
     let ns = space.ns
     if name == base.atom.FORM && ns is .None && !d.parser_forms.is_empty() { let _ = d.parser_forms.remove(n.ix) }
     let old: Option<str> = .None
@@ -479,10 +481,13 @@ pub fn Document.set_attr_in_owned(mut d: Document, n: base.NodeId, name: base.At
     }
     if ns is .None && (name != base.atom.SELECTED || at.is_none()) { index_attr(mut d, n, name, value) }
     if at is .Some(i) {
+        let slot = store_units(mut d, d.nodes[n.ix].attrs[i].raw, raw)
+        d.nodes[n.ix].attrs[i].raw = slot
         let was = std.mem.replace(mut d.nodes[n.ix].attrs[i].value, move value)
         if d.log_mutations { old = .Some(move was) }
     } else {
-        d.nodes[n.ix].attrs.push(Attr { name, value: move value, ns, prefix, uri: space.uri })
+        let slot = store_units(mut d, 0, raw)
+        d.nodes[n.ix].attrs.push(Attr { name, value: move value, ns, prefix, uri: space.uri, raw: slot })
     }
     d.version += 1
     if name == base.atom.STYLE && ns is .None {
@@ -510,6 +515,8 @@ pub fn Document.set_attr_plain_owned(mut d: Document, n: base.NodeId, name: base
     let plain = ns is .None
     if plain && (name != base.atom.SELECTED || at.is_none()) { index_attr(mut d, n, name, value) }
     if at is .Some(i) {
+        let slot = d.nodes[n.ix].attrs[i].raw
+        if slot != 0 { d.raw_text[slot - 1] = [] }
         let was = std.mem.replace(mut d.nodes[n.ix].attrs[i].value, move value)
         if d.log_mutations { old = .Some(move was) }
     } else {
@@ -533,6 +540,8 @@ pub fn Document.remove_attr_in(mut d: Document, n: base.NodeId, name: base.Atom,
     let ns = space.ns
     for i in 0..d.nodes[n.ix].attrs.len() {
         if d.nodes[n.ix].attrs[i].name == name && d.nodes[n.ix].attrs[i].ns == ns && d.nodes[n.ix].attrs[i].uri == space.uri {
+            let slot = d.nodes[n.ix].attrs[i].raw
+            if slot != 0 { d.raw_text[slot - 1] = [] }
             let old = std.mem.take(mut d.nodes[n.ix].attrs[i].value)
             let _ = try d.nodes[n.ix].attrs.remove(i)
             if ns is .None { index_attr(mut d, n, name, "", false) }

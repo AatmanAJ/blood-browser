@@ -15,7 +15,7 @@ pub fn Page.inspector(mut p:Page,id:str) needs { jsjit.RunGenerated } {
 }
 
 priv fn inspector_text(mut rt:js.Runtime,id:str,text:str) needs { jsjit.RunGenerated } {
-    let node = NonElementParentNode_get_element_by_id(rt.host.doc,rt.host.doc.root,id)
+    let node = NonElementParentNode_get_element_by_id(rt.host.doc,rt.host.doc.root,dom.DomString { text: base.own(id) })
     if node != base.NO_NODE { Node_set_text_content(mut rt,node,.Some(dom.DomString { text: base.own(text) })) }
 }
 

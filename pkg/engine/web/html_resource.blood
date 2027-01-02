@@ -74,25 +74,17 @@ pub fn HTMLScriptElement_set_src(mut rt: js.Runtime, this: base.NodeId, value: s
     html_attr(mut rt, this, "src", .Some(base.own(value)))
 }
 
-pub fn HTMLScriptElement_text(d: dom.Document, this: base.NodeId) -> str {
-    let out = ""
-    let c = d.at(this).first
-    while c.is_some() {
-        if d.at(c).kind is .Text | .CData { out.push(d.at(c).text) }
-        c = d.at(c).next
-    }
-    out
-}
-pub fn HTMLScriptElement_set_text(mut rt: js.Runtime, this: base.NodeId, value: str) needs { jsjit.RunGenerated } {
+pub fn HTMLScriptElement_text(d: dom.Document, this: base.NodeId) -> dom.DomString { d.dom_content(this, false) }
+pub fn HTMLScriptElement_set_text(mut rt: js.Runtime, this: base.NodeId, value: dom.DomString) needs { jsjit.RunGenerated } {
     // Use the ordinary child mutation path: an inline classic script can
     // run synchronously here, before the setter returns.
-    if !rt.host.view.csp.is_empty() { rt.host.html_api.trusted_scripts.insert(this.ix, base.own(value)) }
-    set_text_content(mut rt, this, value)
+    if !rt.host.view.csp.is_empty() { rt.host.html_api.trusted_scripts.insert(this.ix, value.text.clone()) }
+    set_dom_content(mut rt, this, value)
 }
-pub fn HTMLScriptElement_inner_text(d: dom.Document, this: base.NodeId) -> str { d.text_content(this) }
-pub fn HTMLScriptElement_set_inner_text(mut rt: js.Runtime, this: base.NodeId, value: str) needs { jsjit.RunGenerated } { HTMLScriptElement_set_text(mut rt, this, value) }
-pub fn HTMLScriptElement_text_content(d: dom.Document, this: base.NodeId) -> Option<str> { .Some(d.text_content(this)) }
-pub fn HTMLScriptElement_set_text_content(mut rt: js.Runtime, this: base.NodeId, value: Option<str>) needs { jsjit.RunGenerated } { HTMLScriptElement_set_text(mut rt, this, value ?? "") }
+pub fn HTMLScriptElement_inner_text(d: dom.Document, this: base.NodeId) -> dom.DomString { d.dom_content(this, true) }
+pub fn HTMLScriptElement_set_inner_text(mut rt: js.Runtime, this: base.NodeId, value: dom.DomString) needs { jsjit.RunGenerated } { HTMLScriptElement_set_text(mut rt, this, value) }
+pub fn HTMLScriptElement_text_content(d: dom.Document, this: base.NodeId) -> Option<dom.DomString> { .Some(d.dom_content(this, true)) }
+pub fn HTMLScriptElement_set_text_content(mut rt: js.Runtime, this: base.NodeId, value: Option<dom.DomString>) needs { jsjit.RunGenerated } { HTMLScriptElement_set_text(mut rt, this, value ?? dom.DomString {}) }
 pub fn HTMLScriptElement_async(d: dom.Document, this: base.NodeId) -> bool {
     d.at(this).flags & dom.F_FORCE_ASYNC != 0 || has_html(d, this, "async")
 }

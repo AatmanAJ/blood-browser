@@ -7982,8 +7982,8 @@ pub fn indexed_get(mut rt: js.Runtime, cls: u16, ix: u32, i: u32) -> js.Value ne
             if r.is_none() { js.EMPTY } else { web.wrap_style_sheet(mut rt, r) }
         }
         CLS_DOM_TOKEN_LIST => {
-            let r: Option<str> = web.DOMTokenList_item(rt, web.Handle { ix }, i)
-            (match r { .Some(x) => web.bind.text(mut rt, x), .None => js.EMPTY })
+            let r: Option<dom.DomString> = web.DOMTokenList_item(rt, web.Handle { ix }, i)
+            (match r { .Some(x) => web.bind.dom_string(mut rt, x), .None => js.EMPTY })
         }
         CLS_HTML_COLLECTION | CLS_HTML_FORM_CONTROLS_COLLECTION | CLS_HTML_OPTIONS_COLLECTION => {
             let r = web.HTMLCollection_item(mut rt, web.Handle { ix }, i)
@@ -8080,8 +8080,8 @@ pub fn named_get(mut rt: js.Runtime, cls: u16, ix: u32, name: str) -> js.Value n
             if r.is_none() { js.EMPTY } else { web.wrap_node(mut rt, r) }
         }
         CLS_DOM_STRING_MAP => {
-            let r: Option<str> = web.DOMStringMap_named_get(rt, web.Handle { ix }, name)
-            (match r { .Some(x) => web.bind.text(mut rt, x), .None => js.EMPTY })
+            let r: Option<dom.DomString> = web.DOMStringMap_named_get(rt, web.Handle { ix }, name)
+            (match r { .Some(x) => web.bind.dom_string(mut rt, x), .None => js.EMPTY })
         }
         CLS_HTML_FORM_ELEMENT => {
             let r: js.Value = web.HTMLFormElement_named_get(mut rt, base.NodeId { ix }, name)
@@ -8196,7 +8196,7 @@ pub fn named_set(mut rt: js.Runtime, cls: u16, ix: u32, name: str, v: js.Value) 
             rt.ret = js.UNDEFINED
         }
         CLS_DOM_STRING_MAP => {
-            let x: str = web.bind.to_text(mut rt, v)?
+            let x: dom.DomString = web.bind.to_dom_string(mut rt, v)?
             let ce = web.bind.ce_enter(mut rt)
             let r = try web.DOMStringMap_named_set(mut rt, web.Handle { ix }, name, x)
             web.bind.ce_leave(mut rt, ce)

@@ -16,8 +16,8 @@ pub fn WindowOrWorkerGlobalScope_trusted_types(mut rt: js.Runtime) -> js.Value n
 
 pub fn TrustedHTML_to_string(rt: js.Runtime, this: Handle) -> str { rt.host.slots.trusted_html.at[this.ix].text.clone() }
 pub fn TrustedHTML_to_json(rt: js.Runtime, this: Handle) -> str { TrustedHTML_to_string(rt, this) }
-pub fn TrustedScript_to_string(rt: js.Runtime, this: Handle) -> str { rt.host.slots.trusted_script.at[this.ix].text.clone() }
-pub fn TrustedScript_to_json(rt: js.Runtime, this: Handle) -> str { TrustedScript_to_string(rt, this) }
+pub fn TrustedScript_to_string(rt: js.Runtime, this: Handle) -> dom.DomString { unpack_dom(rt.host.slots.trusted_script.at[this.ix].text) }
+pub fn TrustedScript_to_json(rt: js.Runtime, this: Handle) -> dom.DomString { TrustedScript_to_string(rt, this) }
 pub fn TrustedScriptURL_to_string(rt: js.Runtime, this: Handle) -> str { rt.host.slots.trusted_script_url.at[this.ix].text.clone() }
 pub fn TrustedScriptURL_to_json(rt: js.Runtime, this: Handle) -> str { TrustedScriptURL_to_string(rt, this) }
 
@@ -75,9 +75,13 @@ pub fn TrustedTypePolicy_create_html(mut rt: js.Runtime, this: Handle, input: st
     let text = policy_text(mut rt, this, f, "createHTML", input, more)?
     add_trusted_html(mut rt, TrustedHTML { text })
 }
-pub fn TrustedTypePolicy_create_script(mut rt: js.Runtime, this: Handle, input: str, more: Vec<js.Value>) -> Handle needs { jsjit.RunGenerated } fails { js.Throw } {
+pub fn TrustedTypePolicy_create_script(mut rt: js.Runtime, this: Handle, input: dom.DomString, more: Vec<js.Value>) -> Handle needs { jsjit.RunGenerated } fails { js.Throw } {
     let f = rt.host.slots.trusted_type_policy.at[this.ix].script
-    let text = policy_text(mut rt, this, f, "createScript", input, more)?
+    if !f.is_object() { fail rt.type_error("Policy ${TrustedTypePolicy_name(rt, this)}'s TrustedTypePolicyOptions did not specify a 'createScript' member.") }
+    let args: Vec<js.Value> = [web.bind.dom_string(mut rt, input)]
+    for v in more { args.push(v) }
+    let v = rt.call(f, js.UNDEFINED, args)?
+    let text = if v.is_nullish() { "" } else { pack_dom(web.bind.to_dom_string(mut rt, v)?) }
     add_trusted_script(mut rt, TrustedScript { text })
 }
 pub fn TrustedTypePolicy_create_script_url(mut rt: js.Runtime, this: Handle, input: str, more: Vec<js.Value>) -> Handle needs { jsjit.RunGenerated } fails { js.Throw } {

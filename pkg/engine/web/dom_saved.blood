@@ -1,0 +1,25 @@
+namespace web
+
+/// Keep saved strings flat in the page's ownership graph. Valid scalar data
+/// needs no encoding except to disambiguate the reserved prefix.
+priv fn pack_dom(value: dom.DomString) -> str {
+    if value.raw.is_empty() && !value.text.starts_with("\x00") { return value.text.clone() }
+    "\x00${std.enc.base64_str(value.bytes(), .Standard)}"
+}
+
+priv fn unpack_dom(text: str) -> dom.DomString {
+    if !text.starts_with("\x00") { return dom.DomString { text: base.own(text) } }
+    dom.DomString.decode(std.enc.base64_decode_vec(text[1..], .Standard) ?? [])
+}
+
+priv fn pack_rich(text: str, marks: [u16]) -> str {
+    "\x00${std.enc.base64_str(std.utf16.utf16_to_wtf8(marks), .Standard)}\x00$text"
+}
+
+priv fn unpack_rich(text: str) -> (str, Vec<u16>) {
+    if text.starts_with("\x00") && (try text[1..].find("\x00")).ok() is .Some(end) {
+        let bytes = std.enc.base64_decode_vec(text[1..end+1], .Standard) ?? []
+        return (base.own(text[end+2..]), std.utf16.wtf8_to_utf16(bytes) ?? [])
+    }
+    (base.own(text), [])
+}

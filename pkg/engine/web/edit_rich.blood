@@ -175,7 +175,8 @@ priv fn show_spaces(mut rt: js.Runtime, n: base.NodeId, from: u32, to: u32) need
         while a < len && units_slice(old, a, a + 1) == units_slice(out, a, a + 1) { a += 1 }
         let z = len
         while z > a && units_slice(old, z - 1, z) == units_slice(out, z - 1, z) { z -= 1 }
-        replace_data(mut rt, n, a, z - a, units_slice(out, a, z))?
+        let original = data_slice(rt.host.doc, n, a, z)
+        replace_dom_data(mut rt, n, a, z - a, clean_dom_value(original, units_slice(out, a, z)))?
     }
 }
 

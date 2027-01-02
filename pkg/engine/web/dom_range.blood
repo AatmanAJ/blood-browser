@@ -149,30 +149,30 @@ pub fn Range_intersects_node(rt: js.Runtime, this: Handle, n: base.NodeId) -> bo
 pub fn Range_clone_range(mut rt: js.Runtime, this: Handle) -> Handle { let r = range_at(rt, this); new_range(mut rt, r.start, r.end) }
 pub fn Range_detach(this: Handle) {}
 
-pub fn range_text(d: dom.Document, r: AbstractRange) -> str {
+pub fn range_text(d: dom.Document, r: AbstractRange) -> dom.DomString {
     let s = r.start
     let e = r.end
     let is_text = d.nodes[s.node.ix].kind is .Text | .CData
-    if s.node == e.node && is_text { return units_slice(d.nodes[s.node.ix].text, s.at, e.at) }
-    let out = if is_text { units_slice(d.nodes[s.node.ix].text, s.at, std.u32.MAX) } else { "" }
+    if s.node == e.node && is_text { return data_slice(d, s.node, s.at, e.at) }
+    let out = if is_text { data_slice(d, s.node, s.at, units(d.at(s.node).text)) } else { dom.DomString {} }
     let top = d.root_of(s.node)
     let at = after_bound(d, s, top)
     let stop = after_bound(d, e, top)
     while at.is_some() && at != stop && at != e.node {
-        if d.nodes[at.ix].kind is .Text | .CData { out.push(d.nodes[at.ix].text) }
+        if d.nodes[at.ix].kind is .Text | .CData { d.push_data(mut out, at) }
         at = d.next_in(at, top)
     }
     if at.is_some() && at == e.node && at != stop {
         // The end is inside this node: go on through its children before the end.
-        if d.nodes[at.ix].kind is .Text | .CData { out.push(units_slice(d.nodes[at.ix].text, 0, e.at)) } else {
+        if d.nodes[at.ix].kind is .Text | .CData { out.append(data_slice(d, at, 0, e.at)) } else {
             at = d.next_in(at, top)
             while at.is_some() && at != stop {
-                if d.nodes[at.ix].kind is .Text | .CData { out.push(d.nodes[at.ix].text) }
+                if d.nodes[at.ix].kind is .Text | .CData { d.push_data(mut out, at) }
                 at = d.next_in(at, top)
             }
         }
     }
-    out
+    out.finish()
 }
 
 /// The first node in tree order that starts after a bound.
@@ -180,7 +180,7 @@ priv fn after_bound(d: dom.Document, b: Bound, top: base.NodeId) -> base.NodeId 
     let c = if d.nodes[b.node.ix].kind is .Element | .Fragment | .Document { d.child_at(b.node, b.at) } else { base.NO_NODE }
     if c.is_some() { c } else { d.next_skipping(b.node, top) }
 }
-pub fn Range_to_string(rt: js.Runtime, this: Handle) -> str { range_text(rt.host.doc, range_at(rt, this)) }
+pub fn Range_to_string(rt: js.Runtime, this: Handle) -> dom.DomString { range_text(rt.host.doc, range_at(rt, this)) }
 
 // Contents
 

@@ -153,25 +153,25 @@ pub fn Selection_contains_node(rt: js.Runtime, this: Handle, n: base.NodeId, par
     let r = range_at(rt, h)
     compare_bounds(rt.host.doc, r.start, Bound { node: p, at: i }) <= 0 && compare_bounds(rt.host.doc, r.end, Bound { node: p, at: i + 1 }) >= 0
 }
-pub fn Selection_to_string(mut rt: js.Runtime, this: Handle) -> str {
+pub fn Selection_to_string(mut rt: js.Runtime, this: Handle) -> dom.DomString {
     // In a text control that has the focus, it's what is selected there.
     let n = input_focused(rt.host)
     if n.is_some() && html_tag(rt.host.doc, n) is "input" | "textarea" {
         if rt.host.html_api.fields.get_view(html_key(rt.host, n)) is .Some(i) {
             let f: view FieldState = rt.host.html_api.data[i.to_owned()]
             if f.start != f.end {
-                let text = units_slice(edit_value(rt, n), f.start, f.end)
+                let text = edit_dom_value(rt, n).slice(f.start, f.end)
                 if input_type(rt.host.doc, n) != "password" { return text }
                 let dots = ""
-                for _c in text.chars() { dots.push("•") }
-                return dots
+                for _c in text.text.chars() { dots.push("•") }
+                return dom.DomString { text: move dots }
             }
         }
     }
     let h = selected(rt)
-    if h.is_none() { return "" }
+    if h.is_none() { return dom.DomString {} }
     let r = range_at(rt, h)
-    if r.start == r.end { return "" }
+    if r.start == r.end { return dom.DomString {} }
     rt.host.ensure_style()
     selection_text(rt.host, r)
 }
@@ -233,7 +233,7 @@ priv fn terminal_selection_break(h: Host, br: base.NodeId, block: base.NodeId, e
     true
 }
 
-priv fn selection_text(h: Host, r: AbstractRange) -> str {
+priv fn selection_text(h: Host, r: AbstractRange) -> dom.DomString {
     let d: view dom.Document = h.doc
     let top = d.root_of(r.start.node)
     let at = if d.at(r.start.node).kind is .Text | .CData { r.start.node } else { after_bound(d, r.start, top) }
@@ -241,7 +241,7 @@ priv fn selection_text(h: Host, r: AbstractRange) -> str {
     let block = base.NO_NODE
     let explicit: u32 = 0
     let edge = false
-    let text = ""
+    let text = dom.DomString {}
     while at.is_some() && at != stop {
         let n = at
         at = d.next_in(n, top)
@@ -259,20 +259,20 @@ priv fn selection_text(h: Host, r: AbstractRange) -> str {
         let br = d.is_element(n,base.atom.BR)
         if !br && !(node.kind is .Text | .CData) { continue }
         let start = if n == r.start.node { r.start.at } else { 0 }
-        let end = if n == r.end.node { r.end.at } else { std.u32.MAX }
-        let part = if br { "\n" } else { units_slice(node.text, start, end) }
-        if part.is_empty() { continue }
+        let end = if n == r.end.node { r.end.at } else { units(node.text) }
+        let part = if br { dom.DomString { text: "\n" } } else { data_slice(d, n, start, end) }
+        if part.text.is_empty() { continue }
         let here = selection_block(h, n)
         if br && terminal_selection_break(h, n, here, r.end.node) { break }
         if block.is_some() && (edge || here != block) {
-            if !br && part.trim_view().is_empty() && !(st.white_space is .Pre | .PreWrap | .BreakSpaces) { continue }
+            if !br && part.text.trim_view().is_empty() && !(st.white_space is .Pre | .PreWrap | .BreakSpaces) { continue }
             let gap = selection_gap(h,block,n)
-            while explicit < gap { text.push("\n"); explicit += 1 }
+            while explicit < gap { text.append(dom.DomString { text: "\n" }); explicit += 1 }
         }
         if br { explicit += 1 } else { explicit = 0 }
         edge = false
-        text.push(part)
+        text.append(part)
         block = here
     }
-    text
+    text.finish()
 }

@@ -22,7 +22,7 @@ pub fn HTMLFormElement_reset(mut rt: js.Runtime, this: base.NodeId) needs { jsji
             rt.host.html_api.data[k].bad_input = false
             rt.host.html_api.data[k].typed = ""
             rt.host.html_api.data[k].value = ""
-            if rt.host.doc.has_raw(n) && !input_default_mode(input_type(rt.host.doc, n)) { rt.host.doc.keep_raw(n, dom.DomString {}) }
+            if rt.host.doc.has_raw(n) { rt.host.doc.keep_raw(n, dom.DomString {}) }
             rt.host.html_api.data[k].start = 0
             rt.host.html_api.data[k].end = 0
             rt.host.html_api.data[k].direction = "none"

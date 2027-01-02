@@ -51,6 +51,7 @@ pub fn node_projection(mut rt: js.Runtime, o: js.Value, op: u32) -> js.Value nee
         // Element.id and Element.className reflect an attribute.
         if !(rt.host.doc.nodes[id.ix].kind is .Element) { return js.EMPTY }
         let .Some(text) = rt.host.doc.attr(id, if op == 12 { base.atom.ID } else { base.atom.CLASS }) else { return js.EMPTY_STRING }
+        if text.contains("�") { return js.EMPTY }
         return rt.str_wtf8(text)
     }
     let target = match op {
@@ -174,6 +175,7 @@ pub fn node_method(mut rt: js.Runtime, o: js.Value, op: u32, args_base: u32, arg
                 if rt.host.doc.nodes[id.ix].attrs[i].prefix == base.NO_ATOM {
                     let a = rt.host.doc.nodes[id.ix].attrs[i].name
                     if bytes_eq(std.bytes.of_str(rt.host.doc.atoms.text(a)), name_b) {
+                        if rt.host.doc.nodes[id.ix].attrs[i].raw != 0 { return js.EMPTY }
                         return rt.str_wtf8(rt.host.doc.nodes[id.ix].attrs[i].value)
                     }
                 }
@@ -184,6 +186,7 @@ pub fn node_method(mut rt: js.Runtime, o: js.Value, op: u32, args_base: u32, arg
         if rt.host.doc.atoms.find(s_name) is .Some(a) {
             for i in 0..attrs_len {
                 if rt.host.doc.nodes[id.ix].attrs[i].name == a && rt.host.doc.nodes[id.ix].attrs[i].prefix == base.NO_ATOM {
+                    if rt.host.doc.nodes[id.ix].attrs[i].raw != 0 { return js.EMPTY }
                     return rt.str_wtf8(rt.host.doc.nodes[id.ix].attrs[i].value)
                 }
             }
@@ -213,6 +216,7 @@ pub fn node_method(mut rt: js.Runtime, o: js.Value, op: u32, args_base: u32, arg
                 let a = rt.host.doc.nodes[id.ix].attrs[i].name
                 if bytes_eq(std.bytes.of_str(rt.host.doc.atoms.text(a)), name_b) {
                     if !(rt.host.doc.nodes[id.ix].attrs[i].ns is .None) { return js.EMPTY }
+                    if rt.host.doc.nodes[id.ix].attrs[i].raw != 0 { return js.EMPTY }
                     let val_s = std.text.from_utf8_slice(vbuf[..vlen.to_u64()]) catch { _ => return js.EMPTY }
                     rt.host.doc.nodes[id.ix].attrs[i].value = move val_s
                     rt.host.doc.version += 1

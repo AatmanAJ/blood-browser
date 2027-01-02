@@ -2,6 +2,7 @@ namespace dom
 
 /// The scalar projection is always valid UTF-8, including for layout, HTML and wire formats.
 /// Only strings containing unpaired surrogates also keep the exact UTF-16 code units.
+@derive(Eq)
 pub struct DomString {
     pub text: str = ""
     pub raw: Vec<u16> = []
@@ -56,12 +57,8 @@ pub fn Document.data(d: Document, n: base.NodeId) -> DomString {
 }
 
 pub fn Document.keep_raw(mut d: Document, n: base.NodeId, data: DomString) {
-    let slot = d.at(n).raw
-    if slot != 0 { d.raw_text[slot - 1] = std.utf16.utf16_to_wtf8(data.raw) }
-    else if !data.raw.is_empty() {
-        d.raw_text.push(std.utf16.utf16_to_wtf8(data.raw))
-        d.nodes[n.ix].raw = d.raw_text.len().to_u32()
-    }
+    let slot = store_units(mut d, d.at(n).raw, data.raw)
+    d.nodes[n.ix].raw = slot
 }
 
 /// Concatenate in one pass. Switch to code units only at the first non-scalar node.
@@ -95,4 +92,44 @@ pub fn Document.dom_content(d: Document, top: base.NodeId, deep: bool) -> DomStr
 
 pub fn Document.data_bytes(d: Document, n: base.NodeId) -> Vec<u8> {
     if d.has_raw(n) { d.raw_text[d.at(n).raw - 1].clone() } else { std.bytes.of_str(d.at(n).text) }
+}
+
+pub fn DomString.bytes(s: DomString) -> Vec<u8> {
+    if s.raw.is_empty() { std.bytes.of_str(s.text) } else { std.utf16.utf16_to_wtf8(s.raw) }
+}
+
+pub fn DomString.decode(bytes: [u8]) -> DomString {
+    DomString.from_units(std.utf16.wtf8_to_utf16(bytes) ?? [])
+}
+
+pub fn DomString.append(mut s: DomString, part: DomString) {
+    if s.raw.is_empty() && part.raw.is_empty() { s.text.push(part.text); return }
+    if s.raw.is_empty() { s.raw = std.utf16.utf8_to_utf16(s.text) }
+    if part.raw.is_empty() { std.utf16.utf8_to_utf16_into(part.text, mut s.raw) }
+    else { for c in part.raw { s.raw.push(c) } }
+}
+
+pub fn DomString.slice(s: DomString, start: u32, end: u32) -> DomString {
+    let u = s.units()
+    let b = std.num.min(end.to_u64(), u.len())
+    DomString.from_units(u[std.num.min(start.to_u64(), b)..b])
+}
+
+/// Attribute storage is independent of an input's live value. Slots are local
+/// to the document and must be copied before changing a clone.
+pub fn Document.attr_data(d: Document, a: Attr) -> DomString {
+    if a.raw == 0 || d.raw_text[a.raw - 1].is_empty() { return DomString { text: a.value.clone() } }
+    DomString.decode(d.raw_text[a.raw - 1])
+}
+
+pub fn Document.dom_attr(d: Document, n: base.NodeId, name: base.Atom) -> DomString {
+    for a in d.at(n).attrs { if a.name == name && a.ns is .None { return d.attr_data(a) } }
+    DomString {}
+}
+
+priv fn store_units(mut d: Document, slot: u32, u: [u16]) -> u32 {
+    if slot != 0 { d.raw_text[slot - 1] = std.utf16.utf16_to_wtf8(u); return slot }
+    if u.is_empty() { return 0 }
+    d.raw_text.push(std.utf16.utf16_to_wtf8(u))
+    d.raw_text.len().to_u32()
 }

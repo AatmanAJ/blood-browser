@@ -159,6 +159,13 @@ class Gen:
         if want == 'js.Value' and c != 'js.Value':
             return v
         # Opt in only for DOMString signatures that retain individual UTF-16 units.
+        if n == 'DOMString' and 'Trusted' in t.ext and want in ('dom.DomString', 'Option<dom.DomString>'):
+            kind, sink = t.ext['Trusted'].strip('"').split(':')
+            arg = '(if %s.is_null() { js.EMPTY_STRING } else { %s })' % (v, v) if 'LegacyNullToEmptyString' in t.ext else v
+            expr = 'web.trusted_dom(mut rt, %s, .%s, %s)?' % (arg, kind, q(sink))
+            if t.nullable:
+                return '(if %s.is_nullish() { .None } else { .Some(%s) })' % (v, expr)
+            return expr
         if n == 'DOMString' and 'Trusted' not in t.ext:
             if want == 'Option<dom.DomString>' and t.nullable:
                 return '(if %s.is_nullish() { .None } else { .Some(%sto_dom_string(mut rt, %s)?) })' % (v, B, v)

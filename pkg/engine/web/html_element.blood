@@ -88,21 +88,22 @@ pub fn DOMStringMap_named_keys(rt: js.Runtime, this: Handle) -> Vec<str> {
     keys
 }
 
-pub fn DOMStringMap_named_get(rt: js.Runtime, this: Handle, name: str) -> Option<str> {
+pub fn DOMStringMap_named_get(rt: js.Runtime, this: Handle, name: str) -> Option<dom.DomString> {
     let n = rt.host.slots.dom_string_map.at[this.ix].owner
     let .Some(key) = data_attr(name) else { return .None }
     let .Some(a) = rt.host.doc.atoms.find(key) else { return .None }
-    if rt.host.doc.attr(n, a) is .Some(s) { return .Some(base.own(s)) }
+    if rt.host.doc.has_attr(n, a) { return .Some(rt.host.doc.dom_attr(n, a)) }
     .None
 }
 
-pub fn DOMStringMap_named_set(mut rt: js.Runtime, this: Handle, name: str, value: str) needs { jsjit.RunGenerated } fails { js.Throw } {
+pub fn DOMStringMap_named_set(mut rt: js.Runtime, this: Handle, name: str, value: dom.DomString) needs { jsjit.RunGenerated } fails { js.Throw } {
     let n = rt.host.slots.dom_string_map.at[this.ix].owner
     let .Some(key) = data_attr(name) else { fail html_error(mut rt, "SyntaxError") }
     for c in name.chars() {
         if c <= 32 || c is '/' | '>' | '=' | '<' | '"' | '\'' { fail html_error(mut rt, "InvalidCharacterError") }
     }
-    html_attr(mut rt, n, key, .Some(base.own(value)))
+    let a = rt.host.doc.atoms.intern(key)
+    put_dom_attr(mut rt, n, a, value)
 }
 
 pub fn DOMStringMap_named_delete(mut rt: js.Runtime, this: Handle, name: str) {

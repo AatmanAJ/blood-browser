@@ -2091,21 +2091,21 @@ priv fn call_html_block_5(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> 
             1327 => {
                 let this = web.bind.this_node(mut rt, a, web.CLS_HTML_SCRIPT_ELEMENT, web.CLS_HTML_SCRIPT_ELEMENT)?
                 let r = web.HTMLScriptElement_inner_text(rt.host.doc, this)
-                rt.ret = web.bind.text(mut rt, r)
+                rt.ret = web.bind.dom_string(mut rt, r)
             }
             1328 => html_1328(mut rt, a)?
             // HTMLScriptElement.textContent
             1329 => {
                 let this = web.bind.this_node(mut rt, a, web.CLS_HTML_SCRIPT_ELEMENT, web.CLS_HTML_SCRIPT_ELEMENT)?
                 let r = web.HTMLScriptElement_text_content(rt.host.doc, this)
-                rt.ret = (match r { .Some(x) => web.bind.text(mut rt, x), .None => js.NULL })
+                rt.ret = (match r { .Some(x) => web.bind.dom_string(mut rt, x), .None => js.NULL })
             }
             1330 => html_1330(mut rt, a)?
             // HTMLScriptElement.text
             1331 => {
                 let this = web.bind.this_node(mut rt, a, web.CLS_HTML_SCRIPT_ELEMENT, web.CLS_HTML_SCRIPT_ELEMENT)?
                 let r = web.HTMLScriptElement_text(rt.host.doc, this)
-                rt.ret = web.bind.text(mut rt, r)
+                rt.ret = web.bind.dom_string(mut rt, r)
             }
             1332 => html_1332(mut rt, a)?
             1333 => html_1333(mut rt, a)?
@@ -3490,7 +3490,7 @@ priv fn call_html_block_8(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> 
             2054 => {
                 let this = web.bind.this_slot(mut rt, a, web.CLS_SELECTION, web.CLS_SELECTION)?
                 let r = web.Selection_to_string(mut rt, this)
-                rt.ret = web.bind.text(mut rt, r)
+                rt.ret = web.bind.dom_string(mut rt, r)
             }
             // TextTrackCueList.length
             2055 => {
@@ -7007,7 +7007,7 @@ priv fn html_1328(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } f
     rt.ret = js.UNDEFINED
     let this = web.bind.this_node(mut rt, a, web.CLS_HTML_SCRIPT_ELEMENT, web.CLS_HTML_SCRIPT_ELEMENT)?
     let v = web.bind.arg(rt, a, 0)
-    let x: str = web.trusted_or_empty(mut rt, v, .Script, "HTMLScriptElement innerText")?
+    let x: dom.DomString = web.trusted_dom(mut rt, (if v.is_null() { js.EMPTY_STRING } else { v }), .Script, "HTMLScriptElement innerText")?
     let ce = web.bind.ce_enter(mut rt)
     web.HTMLScriptElement_set_inner_text(mut rt, this, x)
     web.bind.ce_leave(mut rt, ce)
@@ -7020,7 +7020,7 @@ priv fn html_1330(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } f
     rt.ret = js.UNDEFINED
     let this = web.bind.this_node(mut rt, a, web.CLS_HTML_SCRIPT_ELEMENT, web.CLS_HTML_SCRIPT_ELEMENT)?
     let v = web.bind.arg(rt, a, 0)
-    let x: Option<str> = (if v.is_nullish() { .None } else { .Some(web.trusted(mut rt, v, .Script, "HTMLScriptElement textContent")?) })
+    let x: Option<dom.DomString> = (if v.is_nullish() { .None } else { .Some(web.trusted_dom(mut rt, v, .Script, "HTMLScriptElement textContent")?) })
     let ce = web.bind.ce_enter(mut rt)
     web.HTMLScriptElement_set_text_content(mut rt, this, x)
     web.bind.ce_leave(mut rt, ce)
@@ -7033,7 +7033,7 @@ priv fn html_1332(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } f
     rt.ret = js.UNDEFINED
     let this = web.bind.this_node(mut rt, a, web.CLS_HTML_SCRIPT_ELEMENT, web.CLS_HTML_SCRIPT_ELEMENT)?
     let v = web.bind.arg(rt, a, 0)
-    let x: str = web.trusted(mut rt, v, .Script, "HTMLScriptElement text")?
+    let x: dom.DomString = web.trusted_dom(mut rt, v, .Script, "HTMLScriptElement text")?
     let ce = web.bind.ce_enter(mut rt)
     web.HTMLScriptElement_set_text(mut rt, this, x)
     web.bind.ce_leave(mut rt, ce)

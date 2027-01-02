@@ -90,3 +90,17 @@ test "tree operations reject nodes in a different document without detaching the
         """)? == "true"
     }
 }
+
+test "frame imports keep distinct default and live control units" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<iframe></iframe>")?
+    defer p.close()
+    assert p.evaluate("""
+        const d=document.querySelector('iframe').contentDocument, i=document.createElement('input');
+        const [hi,lo]='😀'.split('');
+        i.defaultValue=hi; i.value=lo;
+        const c=d.importNode(i,true);
+        c.defaultValue===hi && c.value===lo && c.getAttribute('value')===hi
+    """)? == "true"
+    }
+}

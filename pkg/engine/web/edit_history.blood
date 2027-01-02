@@ -31,14 +31,70 @@ priv fn other_type(d: dom.Document, step: EditStep) -> bool {
     step.before.of_type != now || step.after.of_type != now
 }
 
+/// Keep one code unit per replacement character in serialized character
+/// data, including literal replacements. Adjacent text nodes can merge on
+/// reparse, so use document order instead of node indices.
+priv fn snap_marks(data: dom.DomString, mut marks: Vec<u16>) {
+    let u = data.units()
+    let i: u64 = 0
+    while i < u.len() {
+        let c = u[i]
+        i += 1
+        if std.utf16.is_high_surrogate(c) && i < u.len() && std.utf16.is_low_surrogate(u[i]) { i += 1; continue }
+        if c == 0xFFFD || std.utf16.is_high_surrogate(c) || std.utf16.is_low_surrogate(c) { marks.push(c) }
+    }
+}
+
+priv fn rich_marks(d: dom.Document, top: base.NodeId) -> Vec<u16> {
+    let marks: Vec<u16> = []
+    let at = d.next_in(top, top)
+    while at.is_some() {
+        let node = d.at(at)
+        for a in node.attrs { if a.value.contains("�") { snap_marks(d.attr_data(a), mut marks) } }
+        if has_data(node.kind) && node.text.contains("�") { snap_marks(d.data(at), mut marks) }
+        at = d.next_in(at, top)
+    }
+    marks
+}
+
+priv fn restore_marks(text: str, marks: [u16], mut i: u64) -> dom.DomString {
+    let u = std.utf16.utf8_to_utf16(text)
+    for c in mut u {
+        if c == 0xFFFD && i < marks.len() { c = marks[i]; i += 1 }
+    }
+    dom.DomString.from_units(u)
+}
+
+priv fn restore_rich(mut rt: js.Runtime, top: base.NodeId, marks: [u16]) needs { jsjit.RunGenerated } {
+    let i: u64 = 0
+    let at = rt.host.doc.next_in(top, top)
+    while at.is_some() && i < marks.len() {
+        for j in 0..rt.host.doc.at(at).attrs.len() {
+            if !rt.host.doc.at(at).attrs[j].value.contains("�") { continue }
+            let value = restore_marks(rt.host.doc.at(at).attrs[j].value, marks, mut i)
+            if !value.raw.is_empty() { write_attr_at_owned(mut rt, at, j, move value) }
+        }
+        if has_data(rt.host.doc.at(at).kind) && rt.host.doc.at(at).text.contains("�") {
+            let value = restore_marks(rt.host.doc.at(at).text, marks, mut i)
+            if !value.raw.is_empty() || value.text != rt.host.doc.at(at).text { set_dom_data(mut rt, at, value) }
+        }
+        at = rt.host.doc.next_in(at, top)
+    }
+}
+
 priv fn snap(mut rt: js.Runtime, n: base.NodeId) -> Snap {
     if is_field(rt.host.doc, n) {
         let i = field_ix(mut rt.host, n)
-        return Snap { text: edit_value(rt, n), from: rt.host.html_api.data[i].start, to: rt.host.html_api.data[i].end, of_type: edit_type(rt.host.doc, n) }
+        let value = edit_dom_value(rt, n)
+        return Snap { text: pack_dom(value), from: rt.host.html_api.data[i].start, to: rt.host.html_api.data[i].end, of_type: edit_type(rt.host.doc, n) }
     }
     let c = caret_spots(mut rt.host, n)
     let (a, f) = edit_ends(mut rt, n)
-    Snap { text: Element_inner_html(rt, n), from: caret_index(rt.host.doc, c, a).to_u32(), to: caret_index(rt.host.doc, c, f).to_u32() }
+    let text = Element_inner_html(rt, n)
+    if text.contains("�") || text.starts_with("\x00") {
+        text = pack_rich(text, rich_marks(rt.host.doc, n))
+    }
+    Snap { text: move text, from: caret_index(rt.host.doc, c, a).to_u32(), to: caret_index(rt.host.doc, c, f).to_u32() }
 }
 
 /// Remember an edit. Typing on, or deleting on, from where the last one ended is one step with it.
@@ -79,12 +135,13 @@ priv fn travel_edit(mut rt: js.Runtime, back: bool) -> bool needs { jsjit.RunGen
     if other_type(rt.host.doc, step) { rt.host.events.edits = h; return false }
     let to = if back { step.before.clone() } else { step.after.clone() }
     if is_field(rt.host.doc, n) {
-        if html_tag(rt.host.doc, n) == "textarea" { set_textarea_value(mut rt, n, to.text) }
-        else { set_typed(mut rt, n, to.text) catch { js.Throw { .. } => {} } }
+        set_edit_value(mut rt, n, unpack_dom(to.text)) catch { js.Throw { .. } => {} }
         edit_set(mut rt.host, n, to.from, to.to)
         rt.host.events.input.edited = n
     } else {
-        set_inner_html(mut rt, n, to.text, false) catch { js.Throw { .. } => {} }
+        let (html, marks) = unpack_rich(to.text)
+        set_inner_html(mut rt, n, html, false) catch { js.Throw { .. } => {} }
+        if !marks.is_empty() { restore_rich(mut rt, n, marks) }
         let c = caret_spots(mut rt.host, n)
         select_between(mut rt, caret_place(c, std.num.min(to.from.to_u64(), c.list.len())), caret_place(c, std.num.min(to.to.to_u64(), c.list.len())))
     }

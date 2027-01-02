@@ -174,20 +174,36 @@ priv fn clean_dom_value(value: dom.DomString, move text: str) -> dom.DomString {
     dom.DomString.from_units(u)
 }
 
+priv fn control_data(h: Host, n: base.NodeId, area: bool) -> dom.DomString {
+    let t = if area { "" } else { input_type(h.doc, n) }
+    if t == "file" {
+        let field = h.html_api.fields.get(html_key(h, n)) ?? NO_SLOT
+        let path = if field != NO_SLOT && h.html_api.data[field].has_files { FAKE_PATH } else { "" }
+        return dom.DomString { text: base.own(path) }
+    }
+    if !input_default_mode(t) && h.html_api.fields.get_view(html_key(h, n)) is .Some(ix) {
+        let f = h.html_api.data[ix.to_owned()]
+        if f.dirty {
+            let value = dom.DomString { text: f.value.clone(), raw: h.doc.raw_units(n) }
+            if area { return value }
+            return clean_dom_value(value, input_clean(h.doc, n, t, value.text))
+        }
+    }
+    if area {
+        let value = h.doc.dom_content(n, false)
+        return clean_dom_value(value, html_lf(value.text))
+    }
+    if (t == "radio" || t == "checkbox") && !h.doc.has_attr(n, base.atom.VALUE) { return dom.DomString { text: "on" } }
+    let value = h.doc.dom_attr(n, base.atom.VALUE)
+    clean_dom_value(value, input_clean(h.doc, n, t, value.text))
+}
+
 priv fn control_value(rt: js.Runtime, n: base.NodeId, area: bool) -> dom.DomString {
-    if !area {
-        let text = input_value_text(rt, n)
-        if !rt.host.doc.has_raw(n) { return dom.DomString { text: move text } }
-        // An attribute-backed value can be sanitized differently after a type change.
-        let original = dom.DomString.from_units(rt.host.doc.raw_units(n))
-        return clean_dom_value(original, move text)
+    let value = control_data(rt.host, n, area)
+    if !area && value.text == FAKE_PATH && input_type(rt.host.doc, n) == "file" {
+        value.text.push(File_name(rt, FileList_item(rt, input_files(rt, n), 0)))
     }
-    if rt.host.html_api.fields.get_view(html_key(rt.host, n)) is .Some(ix) {
-        let f = rt.host.html_api.data[ix.to_owned()]
-        if f.dirty { return dom.DomString { text: f.value.clone(), raw: rt.host.doc.raw_units(n) } }
-    }
-    let value = rt.host.doc.dom_content(n, false)
-    clean_dom_value(value, html_lf(value.text))
+    value
 }
 
 pub fn HTMLInputElement_value(rt: js.Runtime, this: base.NodeId) -> dom.DomString { control_value(rt, this, false) }
@@ -201,14 +217,7 @@ pub fn input_value_text(rt: js.Runtime, this: base.NodeId) -> str {
 priv const FAKE_PATH: str = "C:\\fakepath\\"
 /// Of files it has only the path that all of them are given: their names are with the script engine.
 priv fn input_value(h: Host, n: base.NodeId) -> str {
-    let t = input_type(h.doc, n)
-    if (t == "radio" || t == "checkbox") && !has_html(h.doc, n, "value") { return "on" }
-    let field = h.html_api.fields.get(html_key(h, n)) ?? NO_SLOT
-    if t == "file" {
-        return if field != NO_SLOT && h.html_api.data[field].has_files { FAKE_PATH } else { "" }
-    }
-    if field != NO_SLOT && !input_default_mode(t) && h.html_api.data[field].dirty { return input_clean(h.doc, n, t, h.html_api.data[field].value) }
-    input_clean(h.doc, n, t, base.own(ha(h.doc, n, "value")))
+    control_data(h, n, false).text
 }
 
 priv fn html_units(s: str) -> u32 {
@@ -240,8 +249,7 @@ pub fn set_input_value(mut rt: js.Runtime, this: base.NodeId, value: str) needs 
 pub fn HTMLInputElement_set_value(mut rt: js.Runtime, this: base.NodeId, value: dom.DomString) needs { jsjit.RunGenerated } fails { js.Throw } {
     let t = input_type(rt.host.doc, this)
     if input_default_mode(t) {
-        html_attr(mut rt, this, "value", .Some(value.text.clone()))
-        rt.host.doc.keep_raw(this, value)
+        put_dom_attr(mut rt, this, base.atom.VALUE, value)
         return
     }
     if t == "file" && value.text != "" { fail dom_error(mut rt, "InvalidStateError", "This input element accepts a filename, which may only be programmatically set to the empty string.") }
@@ -283,10 +291,8 @@ priv fn input_type_written(mut rt: js.Runtime, n: base.NodeId) {
     let old = dom.DomString { text: rt.host.html_api.data[i].value.clone(), raw: rt.host.doc.raw_units(n) }
     if input_default_mode(t) || t == "file" {
         rt.host.html_api.data[i].dirty = false
-        if t != "file" && old.text != "" {
-            html_attr(mut rt, n, "value", .Some(old.text.clone()))
-            rt.host.doc.keep_raw(n, old)
-        } else { rt.host.doc.keep_raw(n, dom.DomString {}) }
+        rt.host.doc.keep_raw(n, dom.DomString {})
+        if t != "file" && old.text != "" { put_dom_attr(mut rt, n, base.atom.VALUE, old) }
         return
     }
     let v = clean_dom_value(old, input_clean(rt.host.doc, n, t, old.text))
@@ -299,13 +305,7 @@ pub fn HTMLTextAreaElement_default_value(d: dom.Document, this: base.NodeId) -> 
 pub fn HTMLTextAreaElement_set_default_value(mut rt: js.Runtime, this: base.NodeId, value: dom.DomString) needs { jsjit.RunGenerated } { set_dom_content(mut rt, this, value) }
 priv fn html_lf(s: str) -> str { s.replace("\r\n", "\n").replace("\r", "\n") }
 pub fn textarea_value_text(rt: js.Runtime, this: base.NodeId) -> str { textarea_value(rt.host, this) }
-priv fn textarea_value(h: Host, n: base.NodeId) -> str {
-    if h.html_api.fields.get_view(html_key(h, n)) is .Some(i) {
-        let f = h.html_api.data[i.to_owned()]
-        if f.dirty { return f.value.clone() }
-    }
-    html_lf(child_text(h.doc, n))
-}
+priv fn textarea_value(h: Host, n: base.NodeId) -> str { control_data(h, n, true).text }
 pub fn set_textarea_value(mut rt: js.Runtime, this: base.NodeId, value: str) {
     set_control_value(mut rt, this, dom.DomString { text: html_lf(value) }, true)
 }

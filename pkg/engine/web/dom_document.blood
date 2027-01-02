@@ -25,8 +25,16 @@ pub fn Document_doctype(d: dom.Document, this: base.NodeId) -> base.NodeId {
 }
 pub fn Document_document_element(d: dom.Document, this: base.NodeId) -> base.NodeId { element_from(d, d.nodes[this.ix].first, false) }
 
-pub fn NonElementParentNode_get_element_by_id(d: dom.Document, this: base.NodeId, id: str) -> base.NodeId {
-    if d.atoms.find(id) is .Some(a) { d.by_id(d.root_of(this), a) } else { base.NO_NODE }
+pub fn NonElementParentNode_get_element_by_id(d: dom.Document, this: base.NodeId, id: dom.DomString) -> base.NodeId {
+    let .Some(a) = d.atoms.find(id.text) else { return base.NO_NODE }
+    let root = d.root_of(this)
+    if !id.text.contains("�") { return d.by_id(root, a) }
+    let at = d.next_in(root, root)
+    while at.is_some() {
+        if d.at(at).id == a && d.dom_attr(at, base.atom.ID) == id { return at }
+        at = d.next_in(at, root)
+    }
+    base.NO_NODE
 }
 
 /// "Create an element" as `createElement` does, for a name that is right already.

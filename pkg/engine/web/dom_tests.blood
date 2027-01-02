@@ -530,3 +530,73 @@ test "serialization and USVString convert isolated units without mutating DOMStr
         """, "��😀&amp;|/%EF%BF%BD%EF%BF%BD%F0%9F%98%80&|%uDE00%uD83D%uD83D%uDE00%26|%uDE00%uD83D%uD83D%uDE00%26")?
     }
 }
+
+test "DOMString attributes keep distinct defaults, reflected values and tokens" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<form><input><input type=hidden></form>", """
+        const f=doc.body.firstChild, [i,h]=f.children, [hi,lo]='😀'.split('');
+        i.defaultValue=hi; i.value=lo; i.defaultValue=hi+'�';
+        h.value=lo;
+        const c=i.cloneNode(), seen=[i.value,i.defaultValue,h.value,h.getAttribute('value'),c.value,c.defaultValue];
+        c.defaultValue='�'; f.reset(); seen.push(i.value,h.value,c.defaultValue);
+        h.type='text'; h.value=hi; f.reset(); seen.push(h.value);
+        seen.map(escape).join()
+        """, "%uDE00,%uD83D%uFFFD,%uDE00,%uDE00,%uDE00,%uD83D%uFFFD,%uD83D%uFFFD,%uDE00,%uFFFD,%uDE00")?
+    verify_page("<div></div>", """
+        const e=doc.body.firstChild,[hi,lo]='😀'.split('');
+        e.id=hi; e.dataset.x=lo; e.setAttributeNS('urn:test','x:a',hi);
+        const obs=new MutationObserver(()=>{});
+        obs.observe(e,{attributeOldValue:true});
+        const a=e.getAttributeNode('data-x'),seen=[e.id,doc.getElementById(hi)===e,doc.getElementById('�')===null,
+            e.dataset.x,e.getAttribute('data-x'),a.nodeValue,e.getAttributeNS('urn:test','a')];
+        a.nodeValue=hi; seen.push(a.value,obs.takeRecords()[0].oldValue);
+        e.removeAttributeNode(a); seen.push(a.textContent,a.cloneNode().value);
+        a.value=lo; e.setAttributeNode(a); seen.push(e.dataset.x);
+        const c=e.cloneNode(); e.dataset.x='�'; seen.push(c.dataset.x,e.dataset.x,c.isEqualNode(e));
+        seen.map(escape).join()
+        """, "%uD83D,true,true,%uDE00,%uDE00,%uDE00,%uD83D,%uD83D,%uDE00,%uD83D,%uD83D,%uDE00,%uDE00,%uFFFD,false")?
+    verify_page("<p></p>", """
+        const e=doc.body.firstChild,[hi,lo]='😀'.split(''),l=e.classList;
+        e.className=hi;
+        const repl=doc.getElementsByClassName('�'), pair=doc.body.getElementsByClassName(hi+' '+lo);
+        const seen=[l.contains('�'),l.contains(hi),l.contains(lo),l[0],repl.length,pair.length];
+        l.add('�',lo,hi); seen.push(l.length,l.item(2),repl.length,pair.length);
+        l.remove(hi); l.replace('�',hi); l.toggle(lo); seen.push(l.value,e.className);
+        seen.map(escape).join()
+        """, "false,true,false,%uD83D,0,0,3,%uDE00,1,1,%uD83D,%uD83D")?
+    }
+}
+
+test "DOMString ranges and selections can include half a scalar" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<p></p><input>", """
+        const [p,i]=doc.body.children, [hi,lo]='😀'.split(''), t=new Text('😀');
+        p.append(t,lo,'x',hi);
+        const r=doc.createRange(),s=doc.getSelection();
+        r.setStart(t,0); r.setEnd(t,1); s.addRange(r);
+        const seen=[String(r),String(s),r.cloneContents().textContent];
+        r.setStart(t,1); r.setEnd(p.lastChild,1); seen.push(String(r),String(s));
+        i.value='😀'; i.focus(); i.setSelectionRange(1,2); seen.push(String(s));
+        seen.map(escape).join()
+        """, "%uD83D,%uD83D,%uD83D,%uDE00%uDE00x%uD83D,%uDE00%uDE00x%uD83D,%uDE00")?
+    }
+}
+
+test "textarea defaults join text nodes before scalar conversion" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<form><textarea name=t></textarea></form>", """
+        const f=doc.body.firstChild, t=f.firstChild, [hi,lo]='😀'.split('');
+        t.append(hi,lo,'�',hi);
+        [t.value,new FormData(f).get('t'),t.defaultValue].map(escape).join()
+        """, "%uD83D%uDE00%uFFFD%uD83D,%uD83D%uDE00%uFFFD%uFFFD,%uD83D%uDE00%uFFFD%uD83D")?
+    }
+}
+
+test "saved DOM strings distinguish isolated units, literal replacements and the prefix" {
+    for u in [[0u16, 0xD800, 0xFFFD], [0u16, 0, 0], [0xDFFFu16, 0xD800, 0xD800], [0xFFFDu16, 0, 65]] {
+        let value = dom.DomString.from_units(u)
+        assert unpack_dom(pack_dom(value)) == value
+    }
+    let (text, marks) = unpack_rich(pack_rich("\x00a\x00", [0xD800, 0xDC00, 0xFFFD]))
+    assert text == "\x00a\x00" && marks == [0xD800, 0xDC00, 0xFFFD]
+}
