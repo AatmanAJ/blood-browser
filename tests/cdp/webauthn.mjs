@@ -55,6 +55,10 @@ await withPage('data:text/html,initial', async ({ page, send, sessionId, event, 
   assert.equal(await evaluate('typeof PublicKeyCredential', isolated), 'undefined');
   await assert.rejects(auth('addVirtualAuthenticator', { options }), { code: -32000 });
   await auth('enable', { enableUI: false });
+  const invalidBackup = { ...invalid, message: /backupState requires backupEligibility/ };
+  await assert.rejects(auth('addVirtualAuthenticator', {
+    options: { ...options, defaultBackupEligibility: false, defaultBackupState: true },
+  }), invalidBackup);
   const device = await auth('addVirtualAuthenticator', { options });
   const command = (method, params = {}) => auth(method, { ...device, ...params });
   const events = method => log.filter(e => e.method === 'WebAuthn.' + method);
@@ -212,7 +216,24 @@ await withPage('data:text/html,initial', async ({ page, send, sessionId, event, 
     await assert.rejects(command('addCredential', { credential: { ...updated, cmtgKeys: [] } }),
       { ...invalid, message: /cmtgKeys/ });
     const imported = { ...updated, signCount: -1 };
+    const addedBefore = events('credentialAdded').length;
+    await assert.rejects(command('addCredential', {
+      credential: { ...imported, backupEligibility: false, backupState: true },
+    }), invalidBackup);
+    assert.equal((await credentials()).length, 0);
+    assert.equal(events('credentialAdded').length, addedBefore);
     await command('addCredential', { credential: imported });
+    sameCredential((await command('getCredential', ref)).credential, imported);
+    // A partial update inherits the other flag. Rejection must be atomic.
+    const setFlags = flags => command('setCredentialProperties', { ...ref, ...flags });
+    await assert.rejects(setFlags({ backupEligibility: false, signCount: 99 }), invalidBackup);
+    sameCredential((await command('getCredential', ref)).credential, imported);
+    await setFlags({ backupEligibility: false, backupState: false });
+    await assert.rejects(setFlags({ backupState: true }), invalidBackup);
+    sameCredential((await command('getCredential', ref)).credential,
+      { ...imported, backupEligibility: false, backupState: false });
+    await setFlags({ backupEligibility: true });
+    await setFlags({ backupState: true });
     sameCredential((await command('getCredential', ref)).credential, imported);
     await assert.rejects(command('addCredential', { credential: updated }), invalid);
     await assert.rejects(command('setCredentialProperties', { ...ref, activeCmtgKeyIndex: 0 }),

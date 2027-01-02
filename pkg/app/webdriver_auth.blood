@@ -30,6 +30,8 @@ priv fn device_bool(v: std.json.Value, k: str, fallback: bool) -> bool fails { D
 priv fn registration_properties(mut r: web.TestRegistration, v: std.json.Value, cdp: bool = false) fails { DriverError } {
     let backup = device_bool(v,"backupState",r.backup)?
     let eligible = device_bool(v,"backupEligibility",r.eligible)?
+    // Validate the effective pair before changing even the counter.
+    if cdp { check_webauthn_backup(eligible,backup)? }
     if v.get_view("signCount").is_some() {
         let n = j_at(v,"signCount")
         // CDP uses -1 for the absent counter, WebDriver uses null.

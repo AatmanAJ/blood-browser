@@ -17,6 +17,10 @@ priv fn release_webauthn(mut tools: web.Tools, window: u32) {
     tools.auth_events.retain { e => e.window != window }
 }
 
+priv fn check_webauthn_backup(eligible: bool, backup: bool) fails { DriverError } {
+    if backup && !eligible { fail invalid_arg("backupState requires backupEligibility") }
+}
+
 priv fn webauthn_options(v: std.json.Value, window: u32, id: str, session: u32) -> web.TestAuthenticator fails { DriverError } {
     let protocol = wd_string(v,"protocol")?
     if !(protocol is "ctap2" | "u2f") { fail invalid_arg("Unknown authenticator protocol") }
@@ -36,6 +40,7 @@ priv fn webauthn_options(v: std.json.Value, window: u32, id: str, session: u32) 
         consent: device_bool(v,"automaticPresenceSimulation",true)?, verified: device_bool(v,"isUserVerified",false)?
         eligible: device_bool(v,"defaultBackupEligibility",false)?, backup: device_bool(v,"defaultBackupState",false)?
     }
+    check_webauthn_backup(device.eligible,device.backup)?
     if protocol == "u2f" {
         if !(device.transport is "usb" | "nfc" | "ble") { fail invalid_arg("U2F only supports usb, nfc and ble") }
         if device.resident || device.verification { fail invalid_arg("U2F cannot use resident keys or user verification") }
