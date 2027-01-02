@@ -30,6 +30,25 @@ test "each auto-attach parent releases only its own page hold" {
     }
 }
 
+test "an explicit session's worker hold does not block startup of its page" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } {
+        let f = session_test_front()?
+        defer { std.sys.Poll.close(mut f.poller) ?? () }
+        let browser = new_session(mut f, "", .Browser, 0, 0, 0)
+        let on = std.json.Value.parse(r#"{"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true}"#)?
+        let off = std.json.Value.parse(r#"{"autoAttach":false,"waitForDebuggerOnStart":false,"flatten":true}"#)?
+        let _ = front_command(mut f, browser, "Target.setAutoAttach", on)?
+        let page = attach(mut f, browser, 0, .Page, false)
+        let _ = front_command(mut f, page, "Target.setAutoAttach", on)?
+        worker_came(mut f, 0, std.json.Value.parse(r#"{"id":"worker","paused":true}"#)?)
+        assert f.targets[0].fresh && f.workers[0].fresh
+        let _ = front_command(mut f, browser, "Target.setAutoAttach", off)?
+        assert !f.targets[0].fresh && f.workers[0].fresh && f.sessions[page].live
+        let _ = front_command(mut f, page, "Target.setAutoAttach", off)?
+        assert !f.workers[0].fresh
+    }
+}
+
 test "disabling tab auto-attach ends its page and releases nested worker holds" {
     provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Sys } {
         let f = session_test_front()?
@@ -59,7 +78,7 @@ test "a tab waiting for a detached page stops waiting on disable" {
             let f = session_test_front()?
             defer { std.sys.Poll.close(mut f.poller) ?? () }
             let browser = new_session(mut f, "", .Browser, 0, 0, 0)
-            let tabs = std.json.Value.parse(r#"{"autoAttach":true,"flatten":true,"filter":[{"type":"tab"}]}"#)?
+            let tabs = std.json.Value.parse(r#"{"autoAttach":true,"waitForDebuggerOnStart":false,"flatten":true,"filter":[{"type":"tab"}]}"#)?
             let _ = front_command(mut f, browser, "Target.setAutoAttach", tabs)?
             let tab = f.sessions.len().to_u32() - 1
             let on = std.json.Value.parse(r#"{"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true}"#)?

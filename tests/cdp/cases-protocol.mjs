@@ -138,17 +138,85 @@ t('disabling auto-attach leaves another client holding the page', async ({ cdp, 
     await autoAttach(cdp, true);
     await autoAttach(other, true);
     other.events.length = 0;
-    const p = await cdp.page(base + '/?two-holds');
+    const url = base + '/?two-holds';
+    const p = await cdp.page(url);
     const { sessionId, waitingForDebugger } = (await other.wait('Target.attachedToTarget')).params;
     eq(waitingForDebugger, true);
     await p.send('Page.enable');
     await autoAttach(cdp, false);
-    await sleep(100);
-    eq(await title(p), '');
+    // The page processes a resume before this round trip and reports navigation
+    // start before it waits for the network.
+    await p.send('Page.getFrameTree');
+    const started = () => cdp.events.some(e => e.sessionId === p.sessionId &&
+      e.method === 'Page.frameStartedNavigating' && e.params.url === url);
+    eq(started(), false);
     await other.send('Runtime.runIfWaitingForDebugger', {}, sessionId);
     await p.wait('Page.loadEventFired');
+    eq(started(), true);
     eq(await title(p), 'Home');
   } finally { other.ws.terminate(); }
+});
+
+t('invalid auto-attach flags leave a paused session intact', async ({ cdp, base, eq }) => {
+  await autoAttach(cdp, true);
+  cdp.events.length = 0;
+  const { targetId } = await cdp.send('Target.createTarget', { url: base + '/?invalid-flags' });
+  const { sessionId, waitingForDebugger } = (await cdp.wait('Target.attachedToTarget')).params;
+  eq(waitingForDebugger, true);
+  for (const params of [
+    {},
+    { waitForDebuggerOnStart: false },
+    { autoAttach: 'false', waitForDebuggerOnStart: false },
+    { autoAttach: false },
+    { autoAttach: false, waitForDebuggerOnStart: 0 },
+  ]) {
+    const error = await cdp.send('Target.setAutoAttach', { flatten: true, ...params }).catch(e => e);
+    eq(error.code, -32602);
+  }
+  eq((await cdp.send('Target.getTargetInfo', {}, sessionId)).targetInfo.targetId, targetId);
+  eq(cdp.events.some(e => e.method === 'Target.detachedFromTarget'), false);
+  await autoAttach(cdp, false);
+  eq(cdp.events.some(e => e.method === 'Target.detachedFromTarget' && e.params.sessionId === sessionId), true);
+});
+
+async function startReplyWorker(p) {
+  await p.send('Runtime.evaluate', { expression: `
+    window.worker = new Worker(URL.createObjectURL(new Blob(['postMessage(42)'], {type:'text/javascript'})));
+    window.reply = new Promise(resolve => worker.onmessage = e => resolve(e.data)); void 0` });
+}
+
+t('a worker held by an explicit session does not block the page when browser auto-attach ends', async ({ cdp, base, eq }) => {
+  await autoAttach(cdp, true);
+  cdp.events.length = 0;
+  const p = await cdp.page(base + '/?worker-hold');
+  eq((await cdp.wait('Target.attachedToTarget')).params.waitingForDebugger, true);
+  await p.send('Page.enable');
+  await autoAttach(p, true);
+  await startReplyWorker(p);
+  const worker = (await p.wait('Target.attachedToTarget')).params;
+  eq([worker.targetInfo.type, worker.waitingForDebugger], ['worker', true]);
+  await autoAttach(cdp, false);
+  await p.wait('Page.loadEventFired');
+  eq(await title(p), 'Home');
+});
+
+t('disabling browser auto-attach reports only the page when its worker is also detached', async ({ cdp, eq }) => {
+  const p = await cdp.page();
+  cdp.events.length = 0;
+  await autoAttach(cdp, true, [{ type: 'page' }]);
+  const page = (await cdp.waitAny(e => e.method === 'Target.attachedToTarget' &&
+    e.params.targetInfo.targetId === p.targetId)).params.sessionId;
+  await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, page);
+  await startReplyWorker(p);
+  const worker = (await cdp.wait('Target.attachedToTarget', page)).params;
+  eq([worker.targetInfo.type, worker.waitingForDebugger], ['worker', true]);
+  await autoAttach(cdp, false);
+  eq((await p.send('Runtime.evaluate', { expression: 'reply', awaitPromise: true })).result.value, 42);
+  const ids = [page, worker.sessionId];
+  const detached = cdp.events.filter(e => e.method === 'Target.detachedFromTarget' && ids.includes(e.params.sessionId));
+  eq(detached.map(e => [e.sessionId, e.params.sessionId]), [[undefined, page]]);
+  for (const id of ids) eq((await cdp.send('Runtime.enable', {}, id).catch(e => e)).code, -32001);
+  await p.send('Runtime.evaluate', { expression: 'worker.terminate()' });
 });
 
 t('auto-attach filters affect new attachments and keep existing sessions', async ({ cdp, eq }) => {
@@ -174,9 +242,7 @@ t('auto-attach filters affect new attachments and keep existing sessions', async
 t('disabling page auto-attach releases a paused worker', async ({ cdp, eq }) => {
   const p = await cdp.page();
   await autoAttach(p, true);
-  await p.send('Runtime.evaluate', { expression: `
-    window.worker = new Worker(URL.createObjectURL(new Blob(['postMessage(42)'], {type:'text/javascript'})));
-    window.reply = new Promise(resolve => worker.onmessage = e => resolve(e.data)); void 0` });
+  await startReplyWorker(p);
   const { sessionId, waitingForDebugger, targetInfo } = (await p.wait('Target.attachedToTarget')).params;
   eq([targetInfo.type, waitingForDebugger], ['worker', true]);
   const explicit = await p.send('Target.attachToTarget', { targetId: targetInfo.targetId, flatten: true });

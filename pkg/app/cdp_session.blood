@@ -86,6 +86,7 @@ priv fn attach(mut f: Front, parent: u32, t: u32, kind: SessKind, auto_attached:
 /// End a session and those that hang from it. `say_so` tells its parent.
 priv fn end_session(mut f: Front, s: u32, say_so: bool) needs { std.sys.Host, std.sys.ProcSys, Sys } {
     if !f.sessions[s].live { return }
+    // As in Chrome, only the surviving parent receives a detach event.
     f.sessions[s].live = false
     for c in 1..f.sessions.len() {
         if f.sessions[c].live && f.sessions[c].parent == s { end_session(mut f, c.to_u32(), say_so) }
@@ -114,7 +115,8 @@ priv fn end_session(mut f: Front, s: u32, say_so: bool) needs { std.sys.Host, st
 /// Let a new target run once nobody holds it.
 priv fn maybe_run(mut f: Front, t: u32) needs { std.sys.Poll, Sys } {
     if !f.targets[t].live || !f.targets[t].fresh { return }
-    for s in f.sessions { if s.live && s.holding && s.target == t { return } }
+    // Workers share their page's target index but have independent startup holds.
+    for s in f.sessions { if s.live && s.holding && s.worker == NONE_IX && s.target == t { return } }
     // A tab that was let go before anyone attached to its page: the page may still be held.
     for s in f.sessions { if s.live && s.auto && s.wait && s.kind is .Tab && s.target == t && !attached(f, t, .Page) { return } }
     f.targets[t].fresh = false
