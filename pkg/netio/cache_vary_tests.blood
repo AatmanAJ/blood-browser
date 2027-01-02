@@ -954,3 +954,74 @@ test "POST prevents an older streaming GET from repopulating disk" {
         }
     }
 }
+
+priv fn check_delayed_replacement(dir: str, invalidate: bool, redirect: bool = false)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process }
+    fails { std.Malformed, std.sys.IoError } {
+    let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
+    defer events.release()
+    let io = variant_test_io(events, dir)?
+    defer io.close()
+    seed_variant(mut io, 0)?
+    let j = start_validation(mut io)?
+    // The conditional request is on the wire, but no headers have arrived.
+    if invalidate {
+        let post = io.job_place(Job { req: Request { url: VARY_URL }, url: std.url.parse(VARY_URL)?, method: "POST", phase: .Sent })
+        assert io.job_head(post, 200, "OK", [], "http/1.1")
+        io.job_end(post)
+        assert events.try_recv() is .Ok(.Head { .. })
+        assert events.try_recv() is .Ok(.Done { .. })
+        assert io.jobs[j.to_u64()].validation_save is .Discard
+        if !dir.is_empty() { assert cache_load(dir, VARY_URL, 65536).is_none() }
+    }
+
+    let fields: Vec<Header> = [Header { name: "cache-control", value: "max-age=3600" }]
+    if redirect {
+        io.jobs[j.to_u64()].req.inspect = true
+        fields.push(Header { name: "location", value: "/next" })
+        assert !io.job_head(j, 301, "Moved", fields, "http/1.1")
+        assert events.try_recv() is .Ok(.Head { head, .. }) && head.status == 301 && head.hop.len() == 1
+    } else {
+        assert io.job_head(j, 200, "OK", fields, "http/1.1")
+        io.job_body(j, std.bytes.of_str("replacement"))
+        io.job_end(j)
+        assert events.try_recv() is .Ok(.Head { head, .. }) && head.status == 200
+        assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("replacement")
+    }
+
+    let next = variant_job(mut io, .Default)?
+    if invalidate {
+        if !dir.is_empty() { assert cache_load(dir, VARY_URL, 65536).is_none() }
+        assert !io.cache_try(next) && io.jobs[next.to_u64()].keep.is_empty()
+        check_empty_cache(io.cache)
+    } else {
+        assert cache_load(dir, VARY_URL, 65536) is .Some(k) && k.bytes == std.bytes.of_str("replacement")
+        assert io.cache_try(next)
+        assert events.try_recv() is .Ok(.Head { .. })
+        assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("replacement")
+    }
+}
+
+test "POST before conditional 200 headers prevents a stale memory hit" {
+    provide { std.sys.Host } { check_delayed_replacement("", true)? }
+}
+
+test "POST before conditional 200 headers prevents a stale disk write" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        check_delayed_replacement(dir.path(), true)?
+    }
+}
+
+test "conditional 200 without invalidation still replaces both cache tiers" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        check_delayed_replacement(dir.path(), false)?
+    }
+}
+
+test "POST before conditional redirect headers prevents caching the old hop" {
+    provide { std.sys.Host } { check_delayed_replacement("", true, true)? }
+}
