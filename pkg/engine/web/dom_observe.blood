@@ -245,11 +245,23 @@ priv fn notify_observers(mut rt: js.Runtime) needs { jsjit.RunGenerated } {
     // reported in this realm. The parser can append more between scripts.
     if !signals.is_empty() && !rt.host.view.scripts.dom_ready && (rt.host.view.scripts.slots || !rt.host.view.parser.is_empty()) {
         rt.host.view.scripts.slots = true
-        // Replace all notified assignments as a batch, including slots that
-        // lost their last child. Unreported slots keep their previous entries.
         if !rt.host.dom.slot_counts.is_empty() {
             let changed: Set<u32> = Set.new()
             for slot in signals { let _ = changed.insert(slot.ix) }
+            // Include displaced owners in this delivery, before another
+            // microtask can change the assignments. Follow the entire chain.
+            let i: u64 = 0
+            while i < signals.len() {
+                let slot = signals[i]
+                i += 1
+                for child in slot_nodes(rt.host, slot) {
+                    let .Some(prev) = rt.host.dom.slot_counts.lookup(child.ix) else { continue }
+                    if prev == slot.ix || prev >= rt.host.doc.nodes.len() { continue }
+                    let old = base.NodeId { ix: prev }
+                    if is_slot(rt.host.doc, old) && changed.insert(prev) { signals.push(old) }
+                }
+            }
+            // Replace the whole batch, including slots that lost their last child.
             let stale: Vec<u32> = []
             for child in rt.host.dom.slot_counts.keys_view() {
                 if rt.host.dom.slot_counts.lookup(child) is .Some(ix) && changed.contains(ix) { stale.push(child) }
@@ -257,15 +269,7 @@ priv fn notify_observers(mut rt: js.Runtime) needs { jsjit.RunGenerated } {
             for child in stale { let _ = rt.host.dom.slot_counts.remove(child) }
         }
         for slot in signals {
-            for child in slot_nodes(rt.host, slot) {
-                // An earlier slot inserted by the parser may be reported by
-                // script before parsing ends. Notify the owner it displaced.
-                if rt.host.dom.slot_counts.lookup(child.ix) is .Some(prev) && prev != slot.ix && prev < rt.host.doc.nodes.len() {
-                    let old = base.NodeId { ix: prev }
-                    if is_slot(rt.host.doc, old) { signal_slot(mut rt, old) }
-                }
-                rt.host.dom.slot_counts.insert(child.ix, slot.ix)
-            }
+            for child in slot_nodes(rt.host, slot) { rt.host.dom.slot_counts.insert(child.ix, slot.ix) }
         }
     }
     for o in list {

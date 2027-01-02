@@ -237,6 +237,9 @@ test "markup: an earlier parsed slot notifies the script-created slot it empties
     // A script can trigger delivery for the winning slot before parsing finishes.
     let append = "<script>host.append(host.firstChild.cloneNode())</script>"
     assert heard("$start$first$append$end", "later1 first2 later0 ready window")? == "\"later1 first2 later0 ready window\""
+    // Both slots hear the transfer before the queued rename reverses it.
+    let rename = "<script>host.append(host.firstChild.cloneNode());queueMicrotask(()=>{L.push('job');host.shadowRoot.querySelector('slot').name='y'})</script>"
+    assert heard("$start$first$rename$end", "later1 first2 later0 job first0 later2 ready window")? == "\"later1 first2 later0 job first0 later2 ready window\""
     // Once a script has already emptied the slot, parsing must not report the loss twice.
     let remove = "<script>host.firstChild.remove()</script>"
     assert heard("$start$remove$first$end", "later1 later0 ready window")? == "\"later1 later0 ready window\""
