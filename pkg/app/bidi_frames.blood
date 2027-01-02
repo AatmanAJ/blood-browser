@@ -1,6 +1,6 @@
 namespace app
 
-priv struct DriverNavigation { context: str, url: str, loader: str }
+priv struct DriverNavigation { outgoing: bool = false, context: str, url: str, loader: str }
 priv struct DriverFrame {
     id: str
     parent: str
@@ -104,8 +104,9 @@ priv fn driver_worker_created(mut c: Cdp, frame: u32, world: u32, shared: bool) 
 
 /// The context goes, and with it what it was on its way to.
 priv fn end_navigation(mut f: Front, d: u64, t: u64, id: str) needs { std.sys.Clock, std.sys.Poll, Sys } {
-    let at = f.drivers[d].navigating.find_index({ n => n.context == id }) ?? return
-    let pending = f.drivers[d].navigating.remove(at) catch { NotFound {} => return }
-    let now = std.sys.Clock.wall().ns / 1000000
-    bidi_emit(mut f,t,"browsingContext.navigationFailed","{\"context\":${q(id)},\"navigation\":${q(pending.loader)},\"timestamp\":$now,\"url\":${q(pending.url)}}")
+    while f.drivers[d].navigating.find_index({ n => n.context == id }) is .Some(at) {
+        let pending = f.drivers[d].navigating.remove(at) catch { NotFound {} => return }
+        let now = std.sys.Clock.wall().ns / 1000000
+        bidi_emit(mut f,t,"browsingContext.navigationFailed","{\"context\":${q(id)},\"navigation\":${q(pending.loader)},\"timestamp\":$now,\"url\":${q(pending.url)}}")
+    }
 }

@@ -8,6 +8,15 @@ priv fn driver_event(mut f: Front, t: u64, method: str, v: std.json.Value) needs
     let nav = f.targets[t].navigation.clone()
     let url = f.targets[t].url.clone()
     match method {
+        // A pending frame request can race the installed document's first
+        // commit. Only replacing that document actually cancels its loader.
+        "Driver.outgoingNavigation" => {
+            let id = j_str(v,"frameId")
+            let loader = j_str(v,"loaderId")
+            for n in mut f.drivers[d].navigating {
+                if n.context == id && n.loader == loader { n.outgoing = true }
+            }
+        }
         "Page.frameAttached" | "Page.frameDetached" => frame_event(mut f,d,t,method,v)
         "Page.lifecycleEvent" => {
             let frame = j_str(v,"frameId")
@@ -54,7 +63,7 @@ priv fn driver_event(mut f: Front, t: u64, method: str, v: std.json.Value) needs
                     let top = target == j_str(v,"frameId")
                     f.targets[t].inner = ""
                     target = j_str(v,"frameId")
-                    if f.drivers[d].navigating.find_index({ item => item.context == target }) is .Some(index) {
+                    if f.drivers[d].navigating.find_index({ item => item.context == target && !item.outgoing }) is .Some(index) {
                         let old = f.drivers[d].navigating.remove(index) ?? return
                         let info = "{\"context\":\"$target\",\"navigation\":${q(old.loader)},\"timestamp\":$now,\"url\":${q(old.url)}}"
                         bidi_emit(mut f,t,"browsingContext.navigationAborted",info)
@@ -136,7 +145,7 @@ priv fn driver_event(mut f: Front, t: u64, method: str, v: std.json.Value) needs
         }
         "Page.frameStoppedLoading" | "Driver.navigationFailed" | "Driver.navigationAborted" => {
             let id = j_str(v,"frameId")
-            let index = f.drivers[d].navigating.find_index({ n => n.context == id && (method == "Page.frameStoppedLoading" || n.loader == j_str(v,"loaderId")) }) ?? return
+            let index = f.drivers[d].navigating.find_index({ n => n.context == id && (if method == "Page.frameStoppedLoading" { !n.outgoing } else { n.loader == j_str(v,"loaderId") }) }) ?? return
             let pending = f.drivers[d].navigating.remove(index) ?? return
             if method == "Driver.navigationFailed" {
                 if f.drivers[d].refused.len() >= 256 { let _ = try f.drivers[d].refused.remove(0) }

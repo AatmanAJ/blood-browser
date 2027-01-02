@@ -322,6 +322,7 @@ priv fn sync_frames(mut c: Cdp, mut p: web.Page) {
                     }
                     c.drop_worlds(mut p, f)
                     let loader = c.fresh_id()
+                    c.outgoing_navigation(f, "Driver.navigationAborted")
                     c.frames[i].loader = move loader
                     c.frames[i].doc = child
                     c.frames[i].url = move url

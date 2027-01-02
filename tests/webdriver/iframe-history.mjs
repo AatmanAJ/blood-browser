@@ -79,6 +79,23 @@ function checkAborted(frame, url) {
   assert.deepEqual(navigationEvents(frame, 'navigationFailed'), []);
 }
 
+// Scenario-local events are cleared between commands, sometimes while a
+// previous iframe load is still live. Keep its identity across those resets.
+const outcomes = new Map();
+function recordOutcome({method, params: {context, navigation}}) {
+  if (!navigation) return;
+  const key = JSON.stringify([context, navigation]);
+  if (!outcomes.has(key)) outcomes.set(key, []);
+  outcomes.get(key).push(method.slice('browsingContext.'.length));
+}
+function checkOutcomes() {
+  for (const [key, sequence] of outcomes) {
+    if (!sequence.includes('navigationAborted')) continue;
+    assert.deepEqual(sequence, ['navigationStarted', 'navigationAborted'],
+      key + ': ' + sequence.join(' → '));
+  }
+}
+
 const loads = new Map();
 const aborted = new Map();
 const domReady = new Map();
@@ -89,7 +106,7 @@ function send(method, params) {
     const timer = setTimeout(() => reject(Error(method + ' timed out')), 4000);
     socket.onmessage = ({data}) => {
       const reply = JSON.parse(data);
-      if (reply.method) events.push(reply);
+      if (reply.method) { events.push(reply); recordOutcome(reply); }
       if (reply.method === 'browsingContext.load') loads.set(reply.params.context, reply.params.url);
       if (reply.method === 'browsingContext.navigationAborted') aborted.set(reply.params.context, reply.params.url);
       if (reply.method === 'browsingContext.domContentLoaded') domReady.set(reply.params.context, reply.params.url);
@@ -689,10 +706,11 @@ try {
     catch (e) { console.error('FAIL', name, e.stack); process.exitCode = 1; }
     finally { releaseAll(); }
   }
+  checkOutcomes();
   socket.close();
   child.kill();
   await start('--enable-back-forward-cache');
-  try { await cachedHistory(); console.log('PASS BiDi cached back and forward'); }
+  try { await cachedHistory(); checkOutcomes(); console.log('PASS BiDi cached back and forward'); }
   catch (e) { console.error('FAIL BiDi cached back and forward', e.stack); process.exitCode = 1; }
 } finally {
   socket?.close();

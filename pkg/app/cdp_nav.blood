@@ -41,6 +41,7 @@ priv fn navigate(mut c: Cdp, mut p: web.Page, frame: u32, url: str, referrer: st
             let reason = c.requested.clone()
             c.emit_in(frame, .Page, "Page.frameRequestedNavigation", "{\"frameId\":\"$fid\",\"reason\":\"$reason\",\"url\":${q(target)},\"disposition\":\"currentTab\"}")
         }
+        c.outgoing_navigation(frame, "Driver.outgoingNavigation")
         c.started(frame, target, loader)
         if !p.frame_may_go(c.frames[frame].doc, target) {
             c.refused_frame(frame, target, loader)
@@ -381,6 +382,12 @@ pub fn Cdp.committed(mut c: Cdp, mut p: web.Page, frame: u32) {
     }
     c.lifecycle(frame, "commit")
     c.make_worlds(frame)
+}
+
+/// Identify the installed child loader separately from the pending request.
+pub fn Cdp.outgoing_navigation(mut c: Cdp, frame: u32, method: str) {
+    if c.driver.session == 0 || c.frames[frame].seen.commit { return }
+    c.emit_to(c.driver.session, method, "{\"frameId\":\"${c.frames[frame].id}\",\"loaderId\":\"${c.frames[frame].loader}\"}")
 }
 
 /// A navigation to another document begins.
@@ -821,6 +828,7 @@ priv fn finish_frame_request(mut c: Cdp, mut p: web.Page, id: net.ReqId, respons
                 i -= 1
                 if c.frames[i].live && c.frames[i].parent == frame { drop_frame(mut c, mut p, i.to_u32()) }
             }
+            c.outgoing_navigation(frame, "Driver.navigationAborted")
             c.frames[frame].loader = loader
             c.frames[frame].traversal = .None
             c.frames[frame].seen = Steps {}

@@ -57,7 +57,7 @@ priv fn driver_download_start(mut f: Front, ctx: u64, v: std.json.Value) needs {
     let url = j_str(v,"url")
     let navigation = if frame == f.targets[t].id && f.targets[t].navigation != "" {
         f.targets[t].navigation.clone()
-    } else if f.drivers[d].navigating.find_index({ n => n.context == frame }) is .Some(i) {
+    } else if f.drivers[d].navigating.find_index({ n => n.context == frame && !n.outgoing }) is .Some(i) {
         f.drivers[d].navigating[i].loader.clone()
     } else { guid.clone() }
     let now = std.sys.Clock.wall().ns / 1000000
