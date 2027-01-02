@@ -1025,3 +1025,85 @@ test "conditional 200 without invalidation still replaces both cache tiers" {
 test "POST before conditional redirect headers prevents caching the old hop" {
     provide { std.sys.Host } { check_delayed_replacement("", true, true)? }
 }
+
+priv fn check_new_alias_after_post(dir: str, status: u16, aliases: bool)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process }
+    fails { std.Malformed, std.sys.IoError } {
+    let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
+    defer events.release()
+    let io = variant_test_io(events, dir)?
+    defer io.close()
+    seed_variant(mut io, 0, false, false)?
+    let j = start_validation(mut io)?
+    let target = "https://example.test/language?a=2"
+    let post = io.job_place(Job { req: Request { url: target.clone() }, url: std.url.parse(target)?, method: "POST", phase: .Sent })
+    assert io.job_head(post, 200, "OK", [], "http/1.1")
+    io.job_end(post)
+    assert events.try_recv() is .Ok(.Head { .. })
+    assert events.try_recv() is .Ok(.Done { .. })
+
+    // Only the delayed headers can tell whether a=1 now covers a=2.
+    let fields: Vec<Header> = [
+        Header { name: "cache-control", value: "max-age=3600" },
+        Header { name: "no-vary-search", value: if aliases { "params" } else { "params=(\"tracking\")" } }
+    ]
+    if status == 301 {
+        io.jobs[j.to_u64()].req.inspect = true
+        fields.push(Header { name: "location", value: "/next" })
+        assert !io.job_head(j, 301, "Moved", fields, "http/1.1")
+        assert events.try_recv() is .Ok(.Head { head, .. }) && head.status == 301 && head.hop.len() == 1
+    } else {
+        if status == 304 {
+            assert !io.job_head(j, 304, "Not Modified", fields, "http/1.1")
+        } else {
+            assert io.job_head(j, 200, "OK", fields, "http/1.1")
+            io.job_body(j, std.bytes.of_str("full"))
+            io.job_end(j)
+        }
+        let expected = if status == 304 { "en" } else { "full" }
+        assert events.try_recv() is .Ok(.Head { head, .. }) && head.status == 200
+        assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str(expected)
+    }
+
+    if !dir.is_empty() {
+        let disk = cache_load(dir, VARY_URL, 65536)
+        if aliases { assert disk.is_none() }
+        else { assert disk is .Some(k) && !search_match(k.meta.url, target, k.meta.headers) }
+    }
+    let miss = variant_job(mut io, .Default, target)?
+    assert !io.cache_try(miss) && io.jobs[miss.to_u64()].keep.is_empty()
+    if !aliases {
+        let hit = variant_job(mut io, .Default, "https://example.test/language?a=1&tracking=x")?
+        assert io.cache_try(hit)
+    }
+}
+
+test "POST prevents a delayed 304 from introducing a stale query alias" {
+    provide { std.sys.Host } { check_new_alias_after_post("", 304, true)? }
+}
+
+test "POST prevents a delayed 304 from persisting a newly matching query rule" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        check_new_alias_after_post(dir.path(), 304, true)?
+    }
+}
+
+test "POST prevents a conditional 200 from introducing a stale query alias" {
+    provide { std.sys.Host } { check_new_alias_after_post("", 200, true)? }
+}
+
+test "POST prevents a conditional redirect from introducing a stale query alias" {
+    provide { std.sys.Host } { check_new_alias_after_post("", 301, true)? }
+}
+
+test "POST leaves new query rules that distinguish its target reusable" {
+    provide { std.sys.Host } {
+        for status in [304u16, 200] {
+            let dir = std.test.TempDir.new()?
+            defer dir.close_quiet()
+            check_new_alias_after_post(dir.path(), status, false)?
+        }
+    }
+}
