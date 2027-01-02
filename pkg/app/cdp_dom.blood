@@ -13,7 +13,7 @@ priv fn node_at(p: web.Page, number: u64) -> NodeAt fails { CdpError } {
 }
 
 /// The node a command names by `objectId`, `backendNodeId` or `nodeId`.
-priv fn node_param(c: Cdp, mut p: web.Page, v: std.json.Value) -> NodeAt needs { jsjit.RunGenerated } fails { CdpError } {
+priv fn node_param(c: Cdp, mut p: web.Page, v: std.json.Value, publish: bool = true) -> NodeAt needs { jsjit.RunGenerated } fails { CdpError } {
     let at = NodeAt { doc: 0, node: base.NO_NODE }
     if j_has(v, "objectId") {
         let r = find_object(c, j_str(v, "objectId"))?
@@ -30,7 +30,7 @@ priv fn node_param(c: Cdp, mut p: web.Page, v: std.json.Value) -> NodeAt needs {
     else { fail cdp_fail("Either nodeId, backendNodeId or objectId must be specified") }
     p.host.enter(at.doc)
     let bad = !p.host.doc.occupied(at.node)
-    if !bad { p.host.doc.publish(at.node) }
+    if !bad && publish { p.host.doc.publish(at.node) }
     p.host.enter(p.top)
     if bad { fail cdp_fail("Could not find node with given id") }
     at

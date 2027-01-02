@@ -233,16 +233,61 @@ test "frame exports remain live while active and retired frames allow slot reuse
           return frame.contentWindow.kept===x;
         })()
         """)? == "true"
-    assert p.host.documents() > 1
+    assert p.host.documents() == 2
     for round in 0..5 {
         if round == 1 {
             assert p.evaluate("frame.contentWindow.kept.saved===42 && frame.contentWindow.kept.id==='exported'")? == "true"
             let _ = p.evaluate("frame.remove()")?
         }
+        if round == 2 {
+            assert frame_view(p.host, 1).retired && !frame_view(p.host, 1).gone
+            hollow(mut p, 1)
+            assert frame_view(p.host, 1).gone
+        }
         let _ = p.evaluate("for(let i=0;i<500;i++)document.createElement('section')")?
         p.collect_garbage(0)
         assert p.host.doc.allocated() < 40
         assert p.host.doc.nodes.len() < 600
+    }
+    }
+}
+
+test "pending images and queued events retain their owners only until delivery" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<body></body>")?
+    defer p.close()
+    let _ = p.evaluate("true")?
+    let url = "https://events.test/image.svg"
+    for round in 0..5 {
+        let tree = p.host.doc.create_element("section")
+        let img = p.host.doc.create_element("img")
+        p.host.doc.append(tree, img)
+        // The first use has no event registration to keep it alive.
+        p.host.o.scripts = round != 0
+        show_image(mut p.host, img, url, 1.0)
+        p.host.o.scripts = true
+        let .Some(use) = p.host.view.images.lookup(img.ix) else { assert false }
+        assert use.ix == 0
+        if round == 0 {
+            assert p.host.images[use.ix].state is .Loading
+            assert p.host.view.scripts.images.is_empty()
+            p.collect_garbage(0)
+            assert p.host.doc.occupied(tree) && p.host.doc.occupied(img)
+            let svg = std.bytes.of_str("<svg width='32' height='16'></svg>")
+            image_arrived(mut p.host, use.ix, .Some(move svg), "image/svg+xml")
+        } else {
+            // Cache hits still owe a load event to this particular element.
+            assert p.host.view.scripts.resources.len() == 1
+            p.collect_garbage(0)
+            assert p.host.doc.occupied(tree) && p.host.doc.occupied(img)
+            let _ = script_tasks(mut p)
+            assert p.host.view.scripts.resources.is_empty()
+        }
+        p.collect_garbage(0)
+        p.collect_garbage(0)
+        assert !p.host.doc.occupied(tree) && !p.host.doc.occupied(img)
+        assert p.host.view.images.lookup(img.ix).is_none()
+        assert p.host.images[use.ix].state is .Done
     }
     }
 }

@@ -316,7 +316,11 @@ priv fn pin_input(mut a: Alive, h: Host) {
 priv fn pin_loader(mut a: Alive, h: Host) {
     let d: view dom.Document = h.doc
     let v: view View = h.view
-    for k in v.images.keys_view() { a.pin(d, base.NodeId { ix: k }) }
+    // Completed uses belong to their element. Queued events and decodes
+    // hold their own references until they run.
+    v.images.for_each { k, use => {
+        if h.images[use.ix].state is .Loading { a.pin(d, base.NodeId { ix: k }) }
+    } }
     for k in v.sprites.keys_view() { a.pin(d, base.NodeId { ix: k }) }
     for k in v.frames.keys_view() { a.pin(d, base.NodeId { ix: k }) }
     for k in v.frame_pictures.keys_view() { a.pin(d, base.NodeId { ix: k }) }
@@ -394,6 +398,10 @@ pub fn sweep_trees(mut rt: js.Runtime, mut a: Alive) {
         keep.push(a.lives(rt.host.doc, base.NodeId { ix: i.to_u32() }))
     }
     sweep_fields(mut rt, keep)
+    // Drop the element's use before reusing its slot. The picture is shared.
+    for k in rt.host.view.images.keys() {
+        if !keep[k] { let _ = rt.host.view.images.remove(k) }
+    }
     // Attached Attr objects climb to their owner, just like shadow roots.
     // Detached attributes have their own wrapper and are independent.
     for k in rt.host.dom.attr_nodes.keys() {
