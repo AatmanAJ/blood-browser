@@ -11,9 +11,9 @@ const inline = (origin, html) => origin + '/inline?' + new URLSearchParams({
 const requests = [];
 const gates = new Map();
 function hold(url) {
-  const gate = {received: false, response: Promise.withResolvers()};
+  const gate = {received: false, response: Promise.withResolvers(), body: Promise.withResolvers()};
   gates.set(url, gate);
-  return {get started() { return until(() => gate.received, 'request for ' + url); }, release: gate.response.resolve};
+  return {get started() { return until(() => gate.received, 'request for ' + url); }, release: gate.response.resolve, abort: gate.body.resolve};
 }
 async function until(check, message) {
   const end = Date.now() + 3000;
@@ -30,6 +30,14 @@ const server = createServer(async (req, res) => {
   if (gate) {
     gate.received = true;
     const status = await gate.response.promise;
+    if (status === 'partial' || status === 'headers only') {
+      res.writeHead(200, {'content-type': 'text/html', 'content-length': 10000});
+      if (status === 'partial') res.write('<!doctype html><p>partial response');
+      else res.flushHeaders();
+      await gate.body.promise;
+      res.destroy();
+      return;
+    }
     if (status === 'disconnect') { res.destroy(); return; }
   }
   res.setHeader('content-type', 'text/html');
@@ -52,6 +60,23 @@ async function classic(path, body = {}, method = 'POST') {
   return value;
 }
 
+const events = [];
+function navigationEvents(frame, method) {
+  return events.filter(e => e.method === 'browsingContext.' + method &&
+    e.params.context === frame).map(e => e.params);
+}
+function checkAborted(frame, url) {
+  const starts = navigationEvents(frame, 'navigationStarted');
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].url, url);
+  assert.ok(starts[0].navigation);
+  const aborts = navigationEvents(frame, 'navigationAborted');
+  assert.equal(aborts.length, 1);
+  assert.equal(aborts[0].url, url);
+  assert.equal(aborts[0].navigation, starts[0].navigation);
+  assert.deepEqual(navigationEvents(frame, 'navigationFailed'), []);
+}
+
 const loads = new Map();
 const aborted = new Map();
 const domReady = new Map();
@@ -62,6 +87,7 @@ function send(method, params) {
     const timer = setTimeout(() => reject(Error(method + ' timed out')), 4000);
     socket.onmessage = ({data}) => {
       const reply = JSON.parse(data);
+      if (reply.method) events.push(reply);
       if (reply.method === 'browsingContext.load') loads.set(reply.params.context, reply.params.url);
       if (reply.method === 'browsingContext.navigationAborted') aborted.set(reply.params.context, reply.params.url);
       if (reply.method === 'browsingContext.domContentLoaded') domReady.set(reply.params.context, reply.params.url);
@@ -204,6 +230,7 @@ async function connect(pageLoadStrategy) {
   socket = new WebSocket(info.capabilities.webSocketUrl);
   await once(socket, 'open');
   await send('session.subscribe', {events: ['browsingContext.load', 'browsingContext.navigationAborted',
+    'browsingContext.navigationCommitted', 'browsingContext.navigationFailed',
     'browsingContext.navigationStarted', 'browsingContext.domContentLoaded']});
 }
 
@@ -211,7 +238,8 @@ async function exercise(name) {
   const context = (await send('browsingContext.getTree', {})).contexts[0].context;
   const first = inline(name === 'CSP' ? far : near, name + ' A' +
     (name === 'eager' ? `<script>document.write('<img src="/slow-eager?' + Math.random() + '">')</script>` : ''));
-  const next = inline(near, name + ' B');
+  const slow = name === 'reverse loading' && hold(near + '/slow-outgoing');
+  const next = inline(near, name + ' B' + (slow ? '<img src="/slow-outgoing">' : ''));
   const top = name === 'reverse top';
   const navigate = (context, url) => send('browsingContext.navigate', {context, url, wait: 'complete'});
   const travel = delta => send('browsingContext.traverseHistory', {context, delta});
@@ -220,9 +248,82 @@ async function exercise(name) {
     const answer = await send('script.evaluate', {target: {context}, expression, awaitPromise: false});
     assert.equal(answer.type, 'success');
   };
+  if (name === 'deferred refresh') {
+    const outer = inline(near, '<iframe src="/leaf"></iframe>');
+    const leaf = inline(near, '<meta http-equiv="refresh" content="0;url=/unexpected"><img src="/slow-leaf">');
+    await navigate(context, inline(near, '<iframe src="' + first + '"></iframe>'));
+    const parent = (await tree()).children[0].context;
+    await navigate(parent, outer);
+    const child = (await tree()).children[0].children[0].context;
+    const resource = hold(near + '/slow-leaf');
+    await send('browsingContext.navigate', {context: child, url: leaf, wait: 'interactive'});
+    await resource.started;
+    const replacement = hold(first);
+    events.length = 0;
+    await travel(-2);
+    await replacement.started;
+    resource.release();
+    await until(() => navigationEvents(child, 'load').some(e => e.url === leaf), 'outgoing leaf load');
+    assert.equal((await tree()).children[0].children[0].url, leaf);
+    assert.deepEqual(navigationEvents(child, 'navigationStarted'), []);
+    replacement.release();
+    await until(() => loads.get(parent) === first, 'restored ancestor');
+    assert.ok(!requests.includes(near + '/unexpected'));
+    return;
+  }
+  if (name.startsWith('siblings')) {
+    const other = inline(near, name + ' other');
+    const last = inline(near, name + ' last');
+    await navigate(context, inline(near, `<iframe src="${first}"></iframe><iframe src="${other}"></iframe>`));
+    const [a, b] = (await tree()).children.map(f => f.context);
+    await navigate(a, next);
+    await navigate(b, last);
+    const success = hold(first), failure = hold(other);
+    loads.delete(a);
+    events.length = 0;
+    await travel(-2);
+    await Promise.all([success.started, failure.started]);
+    const commit = async () => {
+      success.release();
+      await until(() => loads.get(a) === first, 'first sibling to commit');
+    };
+    const disconnect = async () => {
+      failure.release('disconnect');
+      await until(() => navigationEvents(b, 'navigationFailed').length, 'second sibling to fail');
+    };
+    if (name === 'siblings commit first') { await commit(); await disconnect(); }
+    else { await disconnect(); await commit(); }
+    gates.delete(other);
+    const urls = async () => (await tree()).children.map(f => f.url);
+    assert.deepEqual(await urls(), [first, last]);
+    await classic('forward');
+    assert.deepEqual(await urls(), [next, last]);
+    await assert.rejects(travel(1), /no such history entry/);
+    await travel(-2);
+    await until(() => loads.get(a) === first && loads.get(b) === other, 'both siblings on retry');
+    assert.deepEqual(await urls(), [first, other]);
+    return;
+  }
+
+  if (name === 'srcdoc superseded') {
+    const text = `<script>document.write('<img src="/slow-inline?' + Math.random() + '">')</script>`;
+    await navigate(context, inline(near, '<iframe id=a srcdoc="' + text.replaceAll('"', '&quot;') + '"></iframe>'));
+    const frame = (await tree()).children[0].context;
+    await navigate(frame, next);
+    const gate = hold(near + '/slow-inline');
+    await Promise.all([
+      assert.rejects(classic('back'), /unknown error/),
+      gate.started.then(() => evaluate(context, "a.srcdoc = '<p>new document</p>'"))
+    ]);
+    gate.release();
+    return;
+  }
   await navigate(context, top ? first : inline(near, '<iframe src="' + first + '"></iframe>'));
   const frame = top ? context : (await tree()).children[0].context;
-  await navigate(frame, next);
+  if (slow) {
+    await send('browsingContext.navigate', {context: frame, url: next, wait: 'interactive'});
+    await slow.started;
+  } else await navigate(frame, next);
   const current = async () => (top ? await tree() : (await tree()).children[0]).url;
 
   if (name === 'dismiss' || name === 'CSP') {
@@ -252,19 +353,34 @@ async function exercise(name) {
   loads.delete(frame);
   domReady.delete(frame);
   if (name.startsWith('reverse')) {
-    aborted.delete(frame);
-    await travel(-1);
-    await gate.started;
-    await travel(1);
+    events.length = 0;
+    if (name === 'reverse script') {
+      await Promise.all([
+        assert.rejects(classic('back'), /unknown error/),
+        gate.started.then(async () => {
+          await evaluate(context, 'history.forward()');
+          await until(() => navigationEvents(frame, 'navigationAborted').length, 'script reversal');
+        })
+      ]);
+    } else {
+      await travel(-1);
+      await gate.started;
+      if (slow) {
+        slow.release();
+        await until(() => loads.get(frame) === next, 'outgoing document to load');
+      }
+      await travel(1);
+    }
     gate.release();
-    await until(() => aborted.get(frame) === first, 'superseded traversal to abort');
     assert.equal(await current(), next);
+    checkAborted(frame, first);
     await classic('back');
     assert.equal(await current(), first);
     await classic('forward');
     assert.equal(await current(), next);
     return;
   }
+  events.length = 0;
   const back = classic('back');
   if (name === 'eager' || name === 'none') {
     await gate.started;
@@ -281,6 +397,12 @@ async function exercise(name) {
   if (name === 'detached') await evaluate(context, 'document.querySelector("iframe").remove()');
   if (name === 'superseded') await travel(1);
   if (name === 'failed') gate.release('disconnect');
+  if (name === 'partial' || name === 'headers only') {
+    gate.release(name);
+    await until(() => navigationEvents(frame, 'navigationCommitted').some(e => e.url === first),
+      'response headers to commit');
+    gate.abort();
+  }
   await failure;
   if (name === 'failed') {
     gates.delete(first);
@@ -292,7 +414,7 @@ async function exercise(name) {
 }
 
 function releaseAll() {
-  for (const gate of gates.values()) gate.response.resolve();
+  for (const gate of gates.values()) { gate.response.resolve(); gate.body.resolve(); }
   gates.clear();
 }
 
@@ -317,7 +439,9 @@ try {
       }
     }
   }
-  for (const name of ['reverse child', 'reverse top', 'failed', 'detached', 'superseded', 'CSP', 'dismiss', 'eager', 'none']) {
+  for (const name of ['reverse child', 'reverse top', 'reverse loading', 'reverse script',
+    'deferred refresh', 'siblings commit first', 'siblings fail first', 'srcdoc superseded',
+    'headers only', 'partial', 'failed', 'detached', 'superseded', 'CSP', 'dismiss', 'eager', 'none']) {
     if (name === 'eager' || name === 'none') {
       socket.close();
       await classic('', {}, 'DELETE');

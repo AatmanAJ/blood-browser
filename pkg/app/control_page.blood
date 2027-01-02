@@ -54,7 +54,13 @@ priv fn check_navigations(mut c: Cdp, mut p: web.Page) needs { jsjit.RunGenerate
         // The previous document can still be complete while an iframe
         // request is in flight. Its lifecycle cannot satisfy this wait.
         let expected = c.driver.pending[n].loader.clone()
-        if expected != "" && expected == c.frames[f].failed_loader {
+        // A body failure after response headers installs an error document
+        // under the committed loader. Its load event is not a successful wait.
+        let body_failed = false
+        if f != 0 && c.driver.pending[n].traversal && expected != "" && expected == c.frames[f].loader {
+            p.host.view_at(c.frames[f].doc) { v => body_failed = v.error.is_some() }
+        }
+        if body_failed || expected != "" && expected == c.frames[f].failed_loader {
             let w = c.driver.pending.swap_remove(n) ?? continue
             control_fail(mut c, w.s, w.id, nav_error("Frame navigation failed"))
             continue
@@ -210,10 +216,10 @@ priv fn control_call(mut c: Cdp, mut p: web.Page, s: u32, request: std.json.Valu
     let context = if op.starts_with("browsingContext.") { j_str(v,"context") } else { "" }
     let result = try control_command(mut c, mut p, op, v, deadline, mut context)
     let traversal = op is "POST back" | "POST forward"
-    // Capture the request before settle can deliver its failure or replace
-    // the document. An inline restoration has no request to track.
+    // Capture the request or freshly restored inline document before
+    // settle can deliver a failure or supersede its loader.
     let history_loader = ""
-    if traversal && c.frame_of(context) is .Some(f) && c.frames[f].traversal.is_some() {
+    if traversal && c.frame_of(context) is .Some(f) && (f != 0 || c.frames[f].traversal.is_some()) {
         history_loader = pending_document(c, f)
     }
     p.host.enter(p.top)

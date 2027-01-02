@@ -22,8 +22,8 @@ priv struct FrameRec {
     pending_tool: u64 = 0
     pending_start: u64 = 0
     pending_loader: str = ""
-    /// Journal positions owned by a history request until commit.
-    traversal: Option<(u64, u64)> = .None
+    /// The joint traversal that owns this request until commit.
+    traversal: Option<u64> = .None
     failed_loader: str = ""
     /// `document.open` calls clients know of.
     opens: u32 = 0

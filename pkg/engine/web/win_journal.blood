@@ -222,6 +222,7 @@ pub struct Journal {
     /// How many of the steps lie behind: 0 is where everything began.
     pub at: u64 = 0
     previous: u64 = 0
+    revision: u64 = 0
 }
 
 /// As many entries as Chrome keeps, the first ones included.
@@ -250,6 +251,7 @@ pub fn Journal.set_entry(mut j: Journal, move e: Showing) {
 }
 
 pub fn Journal.push_entry(mut j: Journal, move e: Showing) {
+    j.revision += 1
     j.steps.truncate(j.at)
     j.steps.push(move e)
     if j.steps.len() > MAX_STEPS {
@@ -429,7 +431,7 @@ pub fn Host.clear_history(mut h: Host, window: u32) {
     let j = h.journals.remove(window) ?? return
     let now: Vec<Showing> = []
     for e in j.first { if j.entry(e.context, j.at) is .Some(x) { now.push(x.to_owned()) } }
-    h.journals.insert(window, Journal { first: move now })
+    h.journals.insert(window, Journal { first: move now, revision: j.revision + 1 })
 }
 
 /// Go `delta` steps, as `history.go` does: once no script runs.
@@ -453,7 +455,7 @@ pub struct Destination {
 
 pub struct Journey {
     window: u32
-    pub from: u64
+    pub revision: u64
     pub to: u64
     pub targets: Vec<Destination> = []
     pub discarded: Vec<u32> = []
@@ -507,7 +509,7 @@ pub fn Page.prepare_journey(mut p: Page, window: u32, delta: i64, by: u32 = NO_S
     if changed.any({ c => !may_send(p.host, by, c, window) }) { return .None }
     // A replacement takes its entire old subtree with it. Determine all
     // replacements first, independent of the order of the joint steps.
-    let plan = Journey { window, from: j.at, to }
+    let plan = Journey { window, revision: j.revision + 1, to }
     let candidates: Vec<Destination> = []
     let replacing: Vec<u32> = []
     for c in changed {
@@ -518,9 +520,12 @@ pub fn Page.prepare_journey(mut p: Page, window: u32, delta: i64, by: u32 = NO_S
         candidates.push(Destination { doc, replace: e.doc != doc, entry: e.to_owned() })
     }
     for target in move candidates {
-        if replacing.any({ other => other != target.doc && is_under(p.host, target.doc, other) }) {
-            plan.discarded.push(target.doc)
-        } else { plan.targets.push(move target) }
+        if replacing.any({ other => other != target.doc && is_under(p.host, target.doc, other) }) { continue }
+        // Even descendants without their own step can have a deferred refresh.
+        if target.replace {
+            for doc in family(p.host, target.doc) { if doc != target.doc { plan.discarded.push(doc) } }
+        }
+        plan.targets.push(move target)
     }
     if !ask_pages(mut p, j, plan.targets, to) { return .None }
     .Some(move plan)
@@ -528,20 +533,46 @@ pub fn Page.prepare_journey(mut p: Page, window: u32, delta: i64, by: u32 = NO_S
 
 pub fn Page.apply_journey(mut p: Page, plan: Journey) needs { jsjit.RunGenerated } {
     if p.host.journals.index_of_opt(plan.window) is .Some(k) {
-        p.host.journals.with_value_mut(k, { mut x => { x.previous = x.at; x.at = plan.to } })
+        p.host.journals.with_value_mut(k, { mut x => { x.previous = x.at; x.at = plan.to; x.revision = plan.revision } })
     }
-    for doc in plan.discarded { p.host.view_at(doc) { v => v.refresh = .None } }
-    for target in plan.targets { arrive_at(mut p, target.doc, target.entry) }
+    for doc in plan.discarded {
+        p.host.view_at(doc) { v => {
+            v.journey = plan.revision
+            v.refresh = .None
+            v.declared = .None
+            v.arrival = .Auto
+        } }
+    }
+    for target in plan.targets {
+        p.host.view_at(target.doc) { v => {
+            v.journey = plan.revision
+            if !target.replace && v.arrival is .Traverse { v.arrival = .Auto; v.refresh = .None }
+        } }
+        arrive_at(mut p, target.doc, target.entry)
+    }
 }
 
-/// A navigation failed before replacing its document. A later traversal
-/// or history write must not be undone by its late failure.
-pub fn Host.cancel_journey(mut h: Host, window: u32, from: u64, to: u64) {
-    if h.journals.index_of_opt(window) is .Some(k) {
-        h.journals.with_value_mut(k, { mut j => {
-            if j.at == to && j.previous == from && from <= j.steps.len() { j.at = from }
-        } })
+/// A failed replacement leaves its subtree on the original side of the
+/// cursor. Keep the steps of every sibling on the destination side, whether
+/// its response arrived first or is still pending. Only independent frames'
+/// steps can change order, never two steps of the same frame.
+pub fn Host.cancel_journey(mut h: Host, window: u32, doc: u32, revision: u64) {
+    if doc >= h.documents() { return }
+    let j = h.journals.remove(window) ?? return
+    if j.revision == revision {
+        let failed: Vec<u32> = []
+        for d in family(h, doc) { failed.push(context_of(h, d)) }
+        let back = j.at < j.previous
+        let split = std.num.min(j.at, j.previous)
+        for i in split..std.num.max(j.at, j.previous) {
+            if failed.contains(j.steps[i].context) != back { continue }
+            let k = i
+            while k > split { j.steps.swap(k - 1, k); k -= 1 }
+            split += 1
+        }
+        j.at = split
     }
+    h.journals.insert(window, move j)
 }
 
 /// Before anything moves, the documents that go somewhere hear `navigate`, and the page itself may stay. Their

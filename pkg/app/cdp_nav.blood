@@ -43,6 +43,8 @@ priv fn navigate(mut c: Cdp, mut p: web.Page, frame: u32, url: str, referrer: st
         c.frames[frame].loading = false
         c.start_loading(frame)
         let req = net.Request { url: target, dest: .Frame, mode: .Navigate, stream: true, referrer: if referrer == "" { c.frames[c.frames[frame].parent].url.clone() } else { base.own(referrer) } }
+        // A truncated page can render, but cannot satisfy a history traversal.
+        req.require_complete = approved_traversal
         req.referer_policy = if cmd != 0 && referrer != "" { "unsafe-url" } else { base.own(policy) }
         if c.form is .Some(f) {
             req.method = f.method.clone()
@@ -472,6 +474,9 @@ priv fn sync_phases(mut c: Cdp, mut p: web.Page) needs { jsjit.RunGenerated } {
         c.frames[i].seen.load = true
         if f == 0 || c.frames[i].remote { c.emit_in(f, .Page, "Page.loadEventFired", "{\"timestamp\":${num(mono())}}") }
         c.lifecycle(f, "load")
+        // The outgoing document can finish while a replacement is in
+        // flight. Only the replacement may end that loading interval.
+        if c.frames[i].pending_request != 0 || f == 0 && c.nav.is_some() { continue }
         c.frames[i].loading = false
         c.emit_in(f, .Page, "Page.frameStoppedLoading", "{\"frameId\":\"${c.frames[i].id}\"}")
     }
@@ -573,9 +578,23 @@ priv fn page_wishes(mut c: Cdp, mut p: web.Page) needs { jsjit.RunGenerated } {
 /// Only the request that still owns the cursor may undo a failed step.
 priv fn abandon_traversal(mut c: Cdp, mut p: web.Page, f: u32) {
     let .Some(step) = std.mem.take(mut c.frames[f].traversal) else { return }
-    p.host.cancel_journey(c.window, step.0, step.1)
+    p.host.cancel_journey(c.window, c.frames[f].doc, step)
     if c.frames[f].doc < p.host.documents() {
         p.host.view_at(c.frames[f].doc) { v => if v.arrival is .Traverse { v.arrival = .Auto } }
+    }
+}
+
+/// A script can traverse history while a controller request is in flight.
+/// Reconcile before processing any more responses for the old traversal.
+priv fn sync_traversals(mut c: Cdp, mut p: web.Page) needs { jsjit.RunGenerated } {
+    for i in 0..c.frames.len() {
+        if !c.frames[i].live || c.frames[i].traversal.is_none() { continue }
+        let doc = c.frames[i].doc
+        if doc >= p.host.documents() { continue }
+        p.host.enter(doc)
+        let revision = p.host.view.journey
+        p.host.enter(p.top)
+        if c.frames[i].traversal != .Some(revision) { supersede_traversal(mut c, mut p, i.to_u32()) }
     }
 }
 
@@ -588,7 +607,6 @@ priv fn supersede_traversal(mut c: Cdp, mut p: web.Page, f: u32) needs { jsjit.R
         let loader = pending_document(c, f)
         c.emit_to(c.driver.session, "Driver.navigationAborted", "{\"frameId\":\"${c.frames[f].id}\",\"loaderId\":\"$loader\"}")
     }
-    p.host.view_at(c.frames[f].doc) { v => v.arrival = .Auto }
     if f == 0 {
         if c.nav is .Some(nav) {
             let raw = nav.req
@@ -645,6 +663,7 @@ priv fn history_to(mut c: Cdp, mut p: web.Page, n: u64) -> str needs { jsjit.Run
     }
     p.apply_journey(plan)
     let context = ""
+    let inline = false
     for target in plan.targets {
         if !target.replace { continue }
         let doc = target.doc
@@ -652,7 +671,7 @@ priv fn history_to(mut c: Cdp, mut p: web.Page, n: u64) -> str needs { jsjit.Run
         if f != 0 { context = c.frames[f].id.clone() }
         c.frames[f].go = .None
         // A restored srcdoc already has its content.
-        let .Some(r) = p.take_refresh(doc) else { continue }
+        let .Some(r) = p.take_refresh(doc) else { inline = true; continue }
         let result = try navigate(mut c, mut p, f, r.1, r.2.url, 0, 0, true, r.2.policy, true)
         let error = match result {
             .Err(e) => e.message.clone()
@@ -660,14 +679,16 @@ priv fn history_to(mut c: Cdp, mut p: web.Page, n: u64) -> str needs { jsjit.Run
             .Ok(.None) => ""
         }
         if error != "" {
-            p.host.cancel_journey(c.window, plan.from, plan.to)
+            p.host.cancel_journey(c.window, doc, plan.revision)
             p.host.view_at(doc) { v => v.arrival = .Auto }
             fail cdp_fail(error)
         }
         if c.frames[f].pending_request != 0 || f == 0 && c.nav.is_some() {
-            c.frames[f].traversal = .Some((plan.from, plan.to))
+            c.frames[f].traversal = .Some(plan.revision)
         }
     }
+    // Publish the inline document's loader before the caller starts waiting.
+    if inline { sync_frames(mut c, mut p) }
     context
 }
 
@@ -770,6 +791,7 @@ priv fn finish_frame_request(mut c: Cdp, mut p: web.Page, id: net.ReqId, respons
                 if c.frames[i].live && c.frames[i].parent == frame { drop_frame(mut c, mut p, i.to_u32()) }
             }
             c.frames[frame].loader = loader
+            c.frames[frame].traversal = .None
             c.frames[frame].seen = Steps {}
             c.frames[frame].opens = 0
             // commit_frame dispatches this head itself. Keep queued data and

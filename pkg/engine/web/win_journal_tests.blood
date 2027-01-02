@@ -176,8 +176,47 @@ test "history discards a nested refresh before replacing its ancestor" {
         assert plan.targets.len() == 1 && plan.discarded.len() == 1
         assert plan.targets[0].entry.url == "about:srcdoc" && p.host.page_history(0).1 == 2
         let child = plan.discarded[0]
-        p.host.view_at(child) { v => v.refresh = .Some((0.0, "https://events.test/old", NavigationSource {})) }
+        p.host.view_at(child) { v => {
+            v.refresh = .Some((0.0, "https://events.test/old", NavigationSource {}))
+            v.declared = .Some((0.0, "https://events.test/deferred", NavigationSource {}))
+        } }
         p.apply_journey(plan)
+        assert frame_view(p.host, child).declared.is_none()
         assert p.take_refresh(child).is_none() && p.host.page_history(0).1 == 0
+    }
+}
+
+test "history rolls back just the failed sibling in either direction" {
+    provide { jsjit.RunGenerated.Off } {
+        let p = input_page("<iframe id=a srcdoc='one'></iframe><iframe id=b srcdoc='two'></iframe>")?
+        defer p.close()
+        p.wait(.Load, 2000)?
+        let _ = p.evaluate("a.removeAttribute('srcdoc'); b.removeAttribute('srcdoc'); 1")?
+        let .Some(plan) = p.prepare_journey(0, -2) else { assert false; return }
+        let a = plan.targets[0].doc
+        let b = plan.targets[1].doc
+        // Simulate asynchronous replacements, before either response arrives.
+        let j = take_journal(mut p.host, 0)
+        j.previous = 2
+        j.at = 0
+        j.revision = plan.revision
+        put_journal(mut p.host, 0, move j)
+        p.host.cancel_journey(0, b, plan.revision)
+        let .Some(retry) = p.prepare_journey(0, -1) else { assert false; return }
+        assert retry.targets.len() == 1 && retry.targets[0].doc == b
+        let .Some(reverse) = p.prepare_journey(0, 1) else { assert false; return }
+        assert reverse.targets.len() == 1 && reverse.targets[0].doc == a
+        p.host.cancel_journey(0, a, plan.revision)
+        assert p.host.page_history(0).1 == 2
+
+        let forward = take_journal(mut p.host, 0)
+        forward.previous = 0
+        forward.revision += 1
+        put_journal(mut p.host, 0, move forward)
+        p.host.cancel_journey(0, a, plan.revision)
+        assert p.host.page_history(0).1 == 2
+        p.host.cancel_journey(0, b, plan.revision + 1)
+        let .Some(again) = p.prepare_journey(0, 1) else { assert false; return }
+        assert again.targets.len() == 1 && again.targets[0].doc == b
     }
 }
