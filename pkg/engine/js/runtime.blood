@@ -111,6 +111,8 @@ pub struct Def {
     pub kind: DefKind = .Method
     /// Collections may run while it does: see the rules above.
     pub safe: bool = false
+    /// It also has text in selfhost.blood, and its cell room to become a closure over that.
+    pub text: bool = false
     /// Property attributes, if not those of a built-in method.
     pub flags: u32 = 5
 }
@@ -128,7 +130,9 @@ pub struct Frame {
     pub pc: u32
     pub base: u32
     pub func: u32
-    /// Register of the caller, absolute, that gets the result.
+    /// Absolute result register, or NIL for a call entered by apply or
+    /// enter_directly: its caller owns the depth charge and takes the
+    /// result from run_frames, not from a register.
     pub dst: u32
     pub argc: u32
     pub flags: u32
@@ -783,7 +787,7 @@ pub fn Runtime.install(mut rt: Runtime, o: Value, m: u32, defs: [Def]) {
         }
         let flags = if d.safe { NATIVE_SAFE } else { 0 }
         if d.kind is .Method {
-            let f = native_cell(mut rt, m, d.id, d.len, flags, name, [])
+            let f = if d.text { native_cell(mut rt, m, d.id, d.len, flags, name, [UNDEFINED; 4]) } else { native_cell(mut rt, m, d.id, d.len, flags, name, []) }
             rt.define_flags(o, key, f, d.flags)
             continue
         }
