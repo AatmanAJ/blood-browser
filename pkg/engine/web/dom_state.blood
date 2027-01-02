@@ -37,7 +37,7 @@ pub struct DomState {
     pub custom: CustomState = CustomState {}
     pub selection: SelectionState = SelectionState {}
     priv selection_object: Option<js.Root> = .None
-    /// Nodes assigned to each slot when last looked.
+    /// Ordered assignment signatures at the last slot notification.
     priv slot_counts: base.IdIndex = base.IdIndex {}
     /// Slots with nodes assigned by script, and the slot of each such node.
     priv manual: Map<u32, Vec<base.NodeId>> = Map.new()

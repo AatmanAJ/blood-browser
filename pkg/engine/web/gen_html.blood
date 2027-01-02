@@ -1142,7 +1142,7 @@ priv fn call_html_block_2(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> 
             516 => {
                 let this = web.bind.this_node(mut rt, a, web.CLS_HTML_ANCHOR_ELEMENT, web.CLS_HTML_ANCHOR_ELEMENT)?
                 let r = web.HTMLAnchorElement_text(rt.host.doc, this)
-                rt.ret = web.bind.text(mut rt, r)
+                rt.ret = web.bind.dom_string(mut rt, r)
             }
             517 => html_517(mut rt, a)?
             // HTMLAnchorElement.origin
@@ -1974,7 +1974,7 @@ priv fn call_html_block_4(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> 
             1250 => {
                 let this = web.bind.this_node(mut rt, a, web.CLS_HTML_OPTION_ELEMENT, web.CLS_HTML_OPTION_ELEMENT)?
                 let r = web.HTMLOptionElement_label(rt.host.doc, this)
-                rt.ret = web.bind.text(mut rt, r)
+                rt.ret = web.bind.dom_string(mut rt, r)
             }
             // HTMLOptionElement.selected
             1254 => {
@@ -1986,13 +1986,13 @@ priv fn call_html_block_4(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> 
             1256 => {
                 let this = web.bind.this_node(mut rt, a, web.CLS_HTML_OPTION_ELEMENT, web.CLS_HTML_OPTION_ELEMENT)?
                 let r = web.HTMLOptionElement_value(rt.host.doc, this)
-                rt.ret = web.bind.text(mut rt, r)
+                rt.ret = web.bind.dom_string(mut rt, r)
             }
             // HTMLOptionElement.text
             1258 => {
                 let this = web.bind.this_node(mut rt, a, web.CLS_HTML_OPTION_ELEMENT, web.CLS_HTML_OPTION_ELEMENT)?
                 let r = web.HTMLOptionElement_text(rt.host.doc, this)
-                rt.ret = web.bind.text(mut rt, r)
+                rt.ret = web.bind.dom_string(mut rt, r)
             }
             1259 => html_1259(mut rt, a)?
             // HTMLOptionElement.index
@@ -2017,14 +2017,14 @@ priv fn call_html_block_4(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> 
             1270 => {
                 let this = web.bind.this_node(mut rt, a, web.CLS_HTML_OUTPUT_ELEMENT, web.CLS_HTML_OUTPUT_ELEMENT)?
                 let r = web.HTMLOutputElement_default_value(rt, this)
-                rt.ret = web.bind.text(mut rt, r)
+                rt.ret = web.bind.dom_string(mut rt, r)
             }
             1271 => html_1271(mut rt, a)?
             // HTMLOutputElement.value
             1272 => {
                 let this = web.bind.this_node(mut rt, a, web.CLS_HTML_OUTPUT_ELEMENT, web.CLS_HTML_OUTPUT_ELEMENT)?
                 let r = web.HTMLOutputElement_value(rt.host.doc, this)
-                rt.ret = web.bind.text(mut rt, r)
+                rt.ret = web.bind.dom_string(mut rt, r)
             }
             1273 => html_1273(mut rt, a)?
             // HTMLOutputElement.willValidate
@@ -2149,7 +2149,7 @@ priv fn call_html_block_5(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> 
             1368 => {
                 let this = web.bind.this_node(mut rt, a, web.CLS_HTML_SELECT_ELEMENT, web.CLS_HTML_SELECT_ELEMENT)?
                 let r = web.HTMLSelectElement_value(rt.host.doc, this)
-                rt.ret = web.bind.text(mut rt, r)
+                rt.ret = web.bind.dom_string(mut rt, r)
             }
             1369 => html_1369(mut rt, a)?
             // HTMLSelectElement.willValidate
@@ -2374,7 +2374,7 @@ priv fn call_html_block_6(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> 
             1592 => {
                 let this = web.bind.this_node(mut rt, a, web.CLS_HTML_TITLE_ELEMENT, web.CLS_HTML_TITLE_ELEMENT)?
                 let r = web.HTMLTitleElement_text(rt.host.doc, this)
-                rt.ret = web.bind.text(mut rt, r)
+                rt.ret = web.bind.dom_string(mut rt, r)
             }
             1593 => html_1593(mut rt, a)?
             // HTMLTrackElement.readyState
@@ -3931,7 +3931,7 @@ priv fn html_19(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fai
     rt.ret = js.UNDEFINED
     let this = web.bind.this_node(mut rt, a, web.CLS_DOCUMENT, web.CLS_DOCUMENT_END)?
     let v = web.bind.arg(rt, a, 0)
-    let x: str = web.bind.to_text(mut rt, v)?
+    let x: dom.DomString = web.bind.to_dom_string(mut rt, v)?
     let ce = web.bind.ce_enter(mut rt)
     web.Document_set_dir(mut rt, this, x)
     web.bind.ce_leave(mut rt, ce)
@@ -5866,7 +5866,7 @@ priv fn html_517(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fa
     rt.ret = js.UNDEFINED
     let this = web.bind.this_node(mut rt, a, web.CLS_HTML_ANCHOR_ELEMENT, web.CLS_HTML_ANCHOR_ELEMENT)?
     let v = web.bind.arg(rt, a, 0)
-    let x: str = web.bind.to_text(mut rt, v)?
+    let x: dom.DomString = web.bind.to_dom_string(mut rt, v)?
     let ce = web.bind.ce_enter(mut rt)
     web.HTMLAnchorElement_set_text(mut rt, this, x)
     web.bind.ce_leave(mut rt, ce)
@@ -6423,7 +6423,7 @@ priv fn html_954(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fa
     rt.ret = js.UNDEFINED
     let this = web.bind.this_node(mut rt, a, web.CLS_HTML_INPUT_ELEMENT, web.CLS_HTML_INPUT_ELEMENT)?
     let v = web.bind.arg(rt, a, 0)
-    let x: str = web.bind.to_text(mut rt, v)?
+    let x: dom.DomString = web.bind.to_dom_string(mut rt, v)?
     let ce = web.bind.ce_enter(mut rt)
     web.HTMLInputElement_set_type(mut rt, this, x)
     web.bind.ce_leave(mut rt, ce)
@@ -6844,9 +6844,9 @@ priv fn html_1234(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } f
 priv fn html_1245(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } fails { js.Throw } {
     web.bind.need_new(mut rt, a, "Option")?
     let v0 = web.bind.arg(rt, a, 0)
-    let x0: str = if v0 == js.UNDEFINED { "" } else { web.bind.to_text(mut rt, v0)? }
+    let x0: dom.DomString = if v0 == js.UNDEFINED { dom.DomString { text: "" } } else { web.bind.to_dom_string(mut rt, v0)? }
     let v1 = web.bind.arg(rt, a, 1)
-    let x1: Option<str> = if v1 == js.UNDEFINED { .None } else { .Some(web.bind.to_text(mut rt, v1)?) }
+    let x1: Option<dom.DomString> = if v1 == js.UNDEFINED { .None } else { .Some(web.bind.to_dom_string(mut rt, v1)?) }
     let v2 = web.bind.arg(rt, a, 2)
     let x2: bool = if v2 == js.UNDEFINED { false } else { web.bind.to_bool(rt, v2) }
     let v3 = web.bind.arg(rt, a, 3)
@@ -6874,7 +6874,7 @@ priv fn html_1259(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } f
     rt.ret = js.UNDEFINED
     let this = web.bind.this_node(mut rt, a, web.CLS_HTML_OPTION_ELEMENT, web.CLS_HTML_OPTION_ELEMENT)?
     let v = web.bind.arg(rt, a, 0)
-    let x: str = web.bind.to_text(mut rt, v)?
+    let x: dom.DomString = web.bind.to_dom_string(mut rt, v)?
     let ce = web.bind.ce_enter(mut rt)
     web.HTMLOptionElement_set_text(mut rt, this, x)
     web.bind.ce_leave(mut rt, ce)
@@ -6894,7 +6894,7 @@ priv fn html_1271(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } f
     rt.ret = js.UNDEFINED
     let this = web.bind.this_node(mut rt, a, web.CLS_HTML_OUTPUT_ELEMENT, web.CLS_HTML_OUTPUT_ELEMENT)?
     let v = web.bind.arg(rt, a, 0)
-    let x: str = web.bind.to_text(mut rt, v)?
+    let x: dom.DomString = web.bind.to_dom_string(mut rt, v)?
     let ce = web.bind.ce_enter(mut rt)
     web.HTMLOutputElement_set_default_value(mut rt, this, x)
     web.bind.ce_leave(mut rt, ce)
@@ -6907,7 +6907,7 @@ priv fn html_1273(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } f
     rt.ret = js.UNDEFINED
     let this = web.bind.this_node(mut rt, a, web.CLS_HTML_OUTPUT_ELEMENT, web.CLS_HTML_OUTPUT_ELEMENT)?
     let v = web.bind.arg(rt, a, 0)
-    let x: str = web.bind.to_text(mut rt, v)?
+    let x: dom.DomString = web.bind.to_dom_string(mut rt, v)?
     let ce = web.bind.ce_enter(mut rt)
     web.HTMLOutputElement_set_value(mut rt, this, x)
     web.bind.ce_leave(mut rt, ce)
@@ -7162,7 +7162,7 @@ priv fn html_1369(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } f
     rt.ret = js.UNDEFINED
     let this = web.bind.this_node(mut rt, a, web.CLS_HTML_SELECT_ELEMENT, web.CLS_HTML_SELECT_ELEMENT)?
     let v = web.bind.arg(rt, a, 0)
-    let x: str = web.bind.to_text(mut rt, v)?
+    let x: dom.DomString = web.bind.to_dom_string(mut rt, v)?
     let ce = web.bind.ce_enter(mut rt)
     web.HTMLSelectElement_set_value(mut rt.host.doc, this, x)
     web.bind.ce_leave(mut rt, ce)
@@ -7572,7 +7572,7 @@ priv fn html_1593(mut rt: js.Runtime, a: js.Args) needs { jsjit.RunGenerated } f
     rt.ret = js.UNDEFINED
     let this = web.bind.this_node(mut rt, a, web.CLS_HTML_TITLE_ELEMENT, web.CLS_HTML_TITLE_ELEMENT)?
     let v = web.bind.arg(rt, a, 0)
-    let x: str = web.bind.to_text(mut rt, v)?
+    let x: dom.DomString = web.bind.to_dom_string(mut rt, v)?
     let ce = web.bind.ce_enter(mut rt)
     web.HTMLTitleElement_set_text(mut rt, this, x)
     web.bind.ce_leave(mut rt, ce)

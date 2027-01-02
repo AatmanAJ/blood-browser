@@ -99,17 +99,23 @@ priv fn select_only(mut d: dom.Document, owner: base.NodeId, which: base.NodeId)
     sync_choice(mut d, owner, false)
 }
 
-pub fn Option_new(mut d: dom.Document, text: str, value: Option<str>, default_selected: bool, selected: bool) -> base.NodeId {
+pub fn Option_new(mut d: dom.Document, text: dom.DomString, value: Option<dom.DomString>, default_selected: bool, selected: bool) -> base.NodeId {
     let n = d.create_element("option")
-    html_text(mut d, n, text)
-    if value is .Some(s) { d.set_attr(n, base.atom.VALUE, s) }
+    if !text.text.is_empty() {
+        let child = d.create_text(text.text)
+        d.keep_raw(child, text)
+        d.append(n, child)
+    }
+    if value is .Some(s) {
+        d.set_attr_in_owned(n, base.atom.VALUE, dom.Namespace { ns: .None }, base.NO_ATOM, s.text.clone(), s.raw)
+    }
     if default_selected { d.set_attr(n, base.atom.SELECTED, "") }
     html_flag(mut d, n, dom.F_CHECKED, selected)
     n
 }
 
-pub fn HTMLOptionElement_text(d: dom.Document, this: base.NodeId) -> str {
-    let out = std.bytes.Bytes.new()
+pub fn HTMLOptionElement_text(d: dom.Document, this: base.NodeId) -> dom.DomString {
+    let out: Vec<u16> = []
     let space = false
     let n = d.at(this).first
     while n.is_some() {
@@ -120,25 +126,25 @@ pub fn HTMLOptionElement_text(d: dom.Document, this: base.NodeId) -> str {
             continue
         }
         if d.at(n).kind is .Text | .CData {
-            let b: [u8] = d.at(n).text
-            for c in b {
+            let units = if d.has_raw(n) { d.raw_units(n) } else { std.utf16.utf8_to_utf16(d.at(n).text) }
+            for c in units {
                 if c is 9 | 10 | 12 | 13 | 32 { space = !out.is_empty() }
                 else {
-                    if space { out.push_byte(' '); space = false }
-                    out.push_byte(c)
+                    if space { out.push(32); space = false }
+                    out.push(c)
                 }
             }
         }
         n = d.next_in(n, this)
     }
-    out.to_str() ?? ""
+    dom.DomString.from_units(out)
 }
-pub fn HTMLOptionElement_set_text(mut rt: js.Runtime, this: base.NodeId, value: str) needs { jsjit.RunGenerated } { set_text_content(mut rt, this, value) }
-pub fn HTMLOptionElement_value(d: dom.Document, this: base.NodeId) -> str {
-    if has_html(d, this, "value") { base.own(ha(d, this, "value")) } else { HTMLOptionElement_text(d, this) }
+pub fn HTMLOptionElement_set_text(mut rt: js.Runtime, this: base.NodeId, value: dom.DomString) needs { jsjit.RunGenerated } { set_dom_content(mut rt, this, value) }
+pub fn HTMLOptionElement_value(d: dom.Document, this: base.NodeId) -> dom.DomString {
+    if d.has_attr(this, base.atom.VALUE) { d.dom_attr(this, base.atom.VALUE) } else { HTMLOptionElement_text(d, this) }
 }
-pub fn HTMLOptionElement_label(d: dom.Document, this: base.NodeId) -> str {
-    if has_html(d, this, "label") { base.own(ha(d, this, "label")) } else { HTMLOptionElement_text(d, this) }
+pub fn HTMLOptionElement_label(d: dom.Document, this: base.NodeId) -> dom.DomString {
+    if d.has_attr(this, base.atom.LABEL) { d.dom_attr(this, base.atom.LABEL) } else { HTMLOptionElement_text(d, this) }
 }
 pub fn HTMLOptionElement_form(d: dom.Document, this: base.NodeId) -> base.NodeId {
     let owner = option_select(d, this)
@@ -208,18 +214,18 @@ pub fn HTMLSelectElement_set_selected_index(mut d: dom.Document, this: base.Node
     select_only(mut d, this, which)
 }
 /// A multi-select can hold the requested value after its first selected option.
-pub fn select_has_value(d: dom.Document, owner: base.NodeId, value: str) -> bool {
+pub fn select_has_value(d: dom.Document, owner: base.NodeId, value: dom.DomString) -> bool {
     for option in selected_items(d, owner) {
         if HTMLOptionElement_value(d, option) == value { return true }
     }
     false
 }
 
-pub fn HTMLSelectElement_value(d: dom.Document, this: base.NodeId) -> str {
+pub fn HTMLSelectElement_value(d: dom.Document, this: base.NodeId) -> dom.DomString {
     let list = selected_items(d, this)
-    if list.is_empty() { "" } else { HTMLOptionElement_value(d, list[0]) }
+    if list.is_empty() { dom.DomString {} } else { HTMLOptionElement_value(d, list[0]) }
 }
-pub fn HTMLSelectElement_set_value(mut d: dom.Document, this: base.NodeId, value: str) {
+pub fn HTMLSelectElement_set_value(mut d: dom.Document, this: base.NodeId, value: dom.DomString) {
     let list = select_items(d, this)
     let found = false
     for n in list {

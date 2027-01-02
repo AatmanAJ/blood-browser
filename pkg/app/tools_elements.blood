@@ -302,7 +302,7 @@ priv fn tool_rows(mut c:Cdp,mut rt:js.Runtime,frame:u32,nodes:Vec<base.NodeId>,b
             let val = attr_text(rt.host.doc,n,key)
             if val != "" { text.push(" $key=${q(tool_short(val,180))}") }
         }
-        if tag == "option" { text.push(" value=${q(tool_short(web.HTMLOptionElement_value(rt.host.doc,n),100))}") }
+        if tag == "option" { text.push(" value=${q(tool_short(web.HTMLOptionElement_value(rt.host.doc,n).text,100))}") }
         let checked = ax_checked(rt.host,n,role)
         if checked != "" { text.push(" checked=$checked") }
         let off = ax_off(rt.host,n)
@@ -353,8 +353,9 @@ priv fn tool_action(mut c:Cdp,mut p:web.Page,name:str,args:std.json.Value,a:Node
         if tag != "select" { fail invalid_arg("Choose a select control from forms.") }
         if web.control_disabled(p.host.doc,n) { fail inactive() }
         let query = css.parse_selector("option") ?? fail bad_selector()
+        let target = dom.DomString { text:value.clone() }
         for option in css.query(p.host.doc,n,query,false) {
-            if !web.option_disabled(p.host.doc,option) && web.HTMLOptionElement_value(p.host.doc,option) == value {
+            if !web.option_disabled(p.host.doc,option) && web.HTMLOptionElement_value(p.host.doc,option) == target {
                 if !web.HTMLOptionElement_selected(p.host.doc,option) { option_click(mut p,NodeAt { doc:a.doc,node:option })? }
                 return
             }

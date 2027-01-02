@@ -50,7 +50,7 @@ priv fn value_missing(h: Host, n: base.NodeId) -> bool {
         if selected.is_empty() { return true }
         if selected.len() > 1 || has_html(h.doc, n, "multiple") || (web.bind.integer(ha(h.doc, n, "size")) ?? 0) > 1 { return false }
         let o = selected[0]
-        return option_select(h.doc, o, false) == n && HTMLOptionElement_index(h.doc, o) == 0 && HTMLOptionElement_value(h.doc, o) == ""
+        return option_select(h.doc, o, false) == n && HTMLOptionElement_index(h.doc, o) == 0 && HTMLOptionElement_value(h.doc, o).text.is_empty()
     }
     if tag == "textarea" { return required && can_validate(h.doc, n) && textarea_value(h, n).is_empty() }
     if tag != "input" { return false }

@@ -14,7 +14,7 @@ pub fn HTMLFormElement_reset(mut rt: js.Runtime, this: base.NodeId) needs { jsji
             let k = ix.to_owned()
             clear_files(mut rt, n)
             if html_tag(rt.host.doc, n) == "output" && rt.host.html_api.data[k].dirty {
-                let s = std.mem.take(mut rt.host.html_api.data[k].value)
+                let s = HTMLOutputElement_default_value(rt, n)
                 set_output_text(mut rt, n, s)
             }
             rt.host.html_api.data[k].dirty = false
@@ -107,8 +107,9 @@ pub fn html_entries(rt: js.Runtime, form: base.NodeId, submitter: base.NodeId, c
         if name.is_empty() { continue }
         if (t is "checkbox" | "radio") && !HTMLInputElement_checked(rt.host.doc, n) { continue }
         if tag == "select" {
+            // FormData string entries are USVStrings. Only project the chosen option here.
             for o in selected_items(rt.host.doc, n) {
-                if !option_disabled(rt.host.doc, o) { out.push(HtmlEntry { key: base.own(name), value: HTMLOptionElement_value(rt.host.doc, o) }) }
+                if !option_disabled(rt.host.doc, o) { out.push(HtmlEntry { key: base.own(name), value: HTMLOptionElement_value(rt.host.doc, o).text }) }
             }
             continue
         }

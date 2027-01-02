@@ -686,3 +686,38 @@ test "slot assignment and slotchange distinguish isolated units and literal repl
         """, "2|12")?
     }
 }
+
+test "slotchange fires on a surrogate name swap with one child assigned before and after" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<div><b></b><i></i></div>", """
+        var out='';
+        const host=doc.body.firstChild, a=host.firstChild, b=host.lastChild;
+        const root=host.attachShadow({mode:'open'}), slot=doc.createElement('slot');
+        a.slot=String.fromCharCode(0xd800); b.slot=String.fromCharCode(0xd801);
+        slot.name=a.slot;
+        slot.addEventListener('slotchange',()=>out+=slot.assignedNodes().map(n=>n.tagName).join());
+        root.append(slot);
+        Promise.resolve().then(()=>{
+            out+='|'; slot.name=b.slot;
+            if(a.assignedSlot!==null || b.assignedSlot!==slot || slot.assignedNodes()[0]!==b) out+='bad'
+        })
+        """, "B|I")?
+    }
+}
+
+test "manual slotchange tracks replacements and order but skips unchanged lists" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<div><b></b><i></i></div>", """
+        var out='';
+        const host=doc.body.firstChild, a=host.firstChild, b=host.lastChild;
+        const root=host.attachShadow({mode:'open',slotAssignment:'manual'}), slot=doc.createElement('slot');
+        root.append(slot);
+        slot.addEventListener('slotchange',()=>out+=slot.assignedNodes().map(n=>n.tagName).join(''));
+        slot.assign(a);
+        Promise.resolve().then(()=>{out+='|'; slot.assign(b)})
+            .then(()=>{out+='|'; slot.assign(a,b)})
+            .then(()=>{out+='|'; slot.assign(b,a)})
+            .then(()=>{out+='|'; slot.assign(b,a)})
+        """, "B|I|BI|IB|")?
+    }
+}

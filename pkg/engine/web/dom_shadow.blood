@@ -107,17 +107,34 @@ priv fn signal_slot(mut rt: js.Runtime, slot: base.NodeId) {
 }
 priv fn fire_slotchange(mut rt: js.Runtime, n: base.NodeId) needs { jsjit.RunGenerated } { let _ = fire_event(mut rt, node_target(rt.host.doc, n), "slotchange", true, false, false) }
 
-/// Look at all slots under `top` again and signal those with more or fewer nodes than before.
+/// Zero means empty. Multiplication by an odd number permutes u32, so two
+/// distinct single children always give distinct nonzero signatures.
+priv fn slot_sig(nodes: [base.NodeId]) -> u32 {
+    if nodes.is_empty() { return 0 }
+    if nodes.len() == 1 { return (nodes[0].ix + 1).wrapping_mul(0x9e3779b1) }
+    let hash = nodes.len().to_u32()
+    for n in nodes {
+        hash = (hash ^ n.ix).wrapping_mul(0x9e3779b1)
+        hash ^= hash >> 16
+    }
+    if hash == 0 { 1 } else { hash }
+}
+
+/// Snapshot once per notification batch, before any observer can mutate the
+/// tree. Scanning all siblings after every individual append would be quadratic.
+priv fn count_slot(mut rt: js.Runtime, slot: base.NodeId) {
+    let sig = slot_sig(slot_nodes(rt.host, slot))
+    rt.host.dom.slot_counts.insert(slot.ix, sig)
+}
+
+/// Track changes in identity and order even if the number assigned stays the same.
 priv fn reassign(mut rt: js.Runtime, top: base.NodeId) {
     let at = top
     while at.is_some() {
         if is_slot(rt.host.doc, at) {
-            let now = slot_nodes(rt.host, at).len().to_u32()
+            let now = slot_sig(slot_nodes(rt.host, at))
             let was = rt.host.dom.slot_counts.lookup(at.ix) ?? 0
-            if now != was {
-                rt.host.dom.slot_counts.insert(at.ix, now)
-                signal_slot(mut rt, at)
-            }
+            if now != was { signal_slot(mut rt, at) }
         }
         at = rt.host.doc.next_in(at, top)
     }
@@ -132,12 +149,6 @@ priv fn holds_slot(d: dom.Document, n: base.NodeId) -> bool {
     false
 }
 
-priv fn count_slot(mut rt: js.Runtime, slot: base.NodeId, more: bool) {
-    let was = rt.host.dom.slot_counts.lookup(slot.ix) ?? 0
-    rt.host.dom.slot_counts.insert(slot.ix, if more { was + 1 } else if was > 0 { was - 1 } else { 0 })
-    signal_slot(mut rt, slot)
-}
-
 /// A slot shows its own children while nothing is assigned to it, so their changes count.
 priv fn fallback_changed(mut rt: js.Runtime, parent: base.NodeId) {
     if is_slot(rt.host.doc, parent) && has_flag(rt.host.doc, rt.host.doc.root_of(parent), dom.F_SHADOW_ROOT) && slot_nodes(rt.host, parent).is_empty() { signal_slot(mut rt, parent) }
@@ -146,7 +157,7 @@ priv fn fallback_changed(mut rt: js.Runtime, parent: base.NodeId) {
 priv fn slots_inserted(mut rt: js.Runtime, parent: base.NodeId, n: base.NodeId) {
     if rt.host.doc.nodes[parent.ix].shadow.is_some() {
         let s = slot_of(rt.host, n)
-        if s.is_some() { count_slot(mut rt, s, true) }
+        if s.is_some() { signal_slot(mut rt, s) }
     }
     fallback_changed(mut rt, parent)
     if holds_slot(rt.host.doc, n) {
@@ -155,7 +166,7 @@ priv fn slots_inserted(mut rt: js.Runtime, parent: base.NodeId, n: base.NodeId) 
     }
 }
 priv fn slots_removed(mut rt: js.Runtime, parent: base.NodeId, n: base.NodeId, slot: base.NodeId) {
-    if slot.is_some() { count_slot(mut rt, slot, false) }
+    if slot.is_some() { signal_slot(mut rt, slot) }
     fallback_changed(mut rt, parent)
     if holds_slot(rt.host.doc, n) {
         let root = rt.host.doc.root_of(parent)

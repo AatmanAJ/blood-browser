@@ -258,8 +258,8 @@ pub fn HTMLInputElement_set_value(mut rt: js.Runtime, this: base.NodeId, value: 
     set_control_value(mut rt, this, move v, false)
 }
 
-pub fn HTMLInputElement_set_type(mut rt: js.Runtime, this: base.NodeId, value: str) {
-    html_attr(mut rt, this, "type", .Some(base.own(value)))
+pub fn HTMLInputElement_set_type(mut rt: js.Runtime, this: base.NodeId, value: dom.DomString) {
+    put_dom_attr(mut rt, this, base.atom.TYPE, value)
 }
 
 /// A changed constraint can make the displayed value differ from the last

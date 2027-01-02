@@ -184,7 +184,10 @@ priv fn ax_held(h: web.Host, l: AxLabels, mut lines: web.LineIndex, n: base.Node
             if tag == "select" {
                 for i in 0..web.HTMLSelectElement_length(d, n) {
                     let o = web.HTMLSelectElement_item(d, n, i)
-                    if web.HTMLOptionElement_selected(d, o) { parts.push(web.HTMLOptionElement_text(d, o)) }
+                    if web.HTMLOptionElement_selected(d, o) {
+                        let label = web.HTMLOptionElement_text(d, o)
+                        parts.push(move label.text)
+                    }
                 }
             } else if role == "listbox" {
                 let k = d.at(n).first
@@ -307,7 +310,7 @@ priv fn ax_native_name(h: web.Host, l: AxLabels, mut lines: web.LineIndex, n: ba
         "option" => {
             let t = attr_text(d, n, "label")
             if t != "" { return .Some(AxName { text: t, from: .Attribute }) }
-            let own = if ax_lined(h, n) { "" } else { web.HTMLOptionElement_text(d, n) }
+            let own = if ax_lined(h, n) { "" } else { web.HTMLOptionElement_text(d, n).text }
             if own != "" { .Some(AxName { text: own, from: .Text }) } else { .None }
         }
         "optgroup" | "fieldset" | "table" => {

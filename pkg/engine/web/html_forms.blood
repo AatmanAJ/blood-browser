@@ -204,31 +204,36 @@ pub fn RadioNodeList_set_value(mut rt: js.Runtime, this: Handle, value: dom.DomS
 }
 
 pub fn HTMLOutputElement_type() -> str { "output" }
-pub fn HTMLOutputElement_value(d: dom.Document, this: base.NodeId) -> str { d.text_content(this) }
-pub fn HTMLOutputElement_default_value(rt: js.Runtime, this: base.NodeId) -> str {
+pub fn HTMLOutputElement_value(d: dom.Document, this: base.NodeId) -> dom.DomString { d.dom_content(this, true) }
+pub fn HTMLOutputElement_default_value(rt: js.Runtime, this: base.NodeId) -> dom.DomString {
     if rt.host.html_api.fields.get_view(html_key(rt.host, this)) is .Some(ix) {
         let f = rt.host.html_api.data[ix.to_owned()]
-        if f.dirty { return f.value.clone() }
+        if f.dirty { return dom.DomString { text: f.value.clone(), raw: rt.host.doc.raw_units(this) } }
     }
-    rt.host.doc.text_content(this)
+    HTMLOutputElement_value(rt.host.doc, this)
 }
-pub fn HTMLOutputElement_set_default_value(mut rt: js.Runtime, this: base.NodeId, value: str) needs { jsjit.RunGenerated } {
+/// After the first value write, the field stores the reset value independently of the live children.
+priv fn save_output_default(mut rt: js.Runtime, n: base.NodeId, i: u32, value: dom.DomString) {
+    rt.host.doc.keep_raw(n, value)
+    rt.host.html_api.data[i].value = value.text.clone()
+    rt.host.html_api.data[i].dirty = true
+}
+pub fn HTMLOutputElement_set_default_value(mut rt: js.Runtime, this: base.NodeId, value: dom.DomString) needs { jsjit.RunGenerated } {
     let i = field_ix(mut rt.host, this)
-    if rt.host.html_api.data[i].dirty { rt.host.html_api.data[i].value = base.own(value) }
-    else { set_text_content(mut rt, this, value) }
+    if rt.host.html_api.data[i].dirty { save_output_default(mut rt, this, i, value) }
+    else { set_dom_content(mut rt, this, value) }
 }
-pub fn HTMLOutputElement_set_value(mut rt: js.Runtime, this: base.NodeId, value: str) needs { jsjit.RunGenerated } {
+pub fn HTMLOutputElement_set_value(mut rt: js.Runtime, this: base.NodeId, value: dom.DomString) needs { jsjit.RunGenerated } {
     let i = field_ix(mut rt.host, this)
     if !rt.host.html_api.data[i].dirty {
-        let v = rt.host.doc.text_content(this)
-        rt.host.html_api.data[i].value = move v
-        rt.host.html_api.data[i].dirty = true
+        let v = HTMLOutputElement_value(rt.host.doc, this)
+        save_output_default(mut rt, this, i, v)
     }
     set_output_text(mut rt, this, value)
 }
 /// Text that is there already stays, so an observer that sets the value it finds doesn't call itself again.
-priv fn set_output_text(mut rt: js.Runtime, output: base.NodeId, text: str) needs { jsjit.RunGenerated } {
-    if rt.host.doc.text_content(output) != text { set_text_content(mut rt, output, text) }
+priv fn set_output_text(mut rt: js.Runtime, output: base.NodeId, text: dom.DomString) needs { jsjit.RunGenerated } {
+    if HTMLOutputElement_value(rt.host.doc, output) != text { set_dom_content(mut rt, output, text) }
 }
 
 pub fn HTMLInputElement_labels(mut rt: js.Runtime, this: base.NodeId) -> Handle {

@@ -1019,3 +1019,91 @@ test "HTML: srcdoc preserves both direct and trusted DOMString assignments" {
         """, "true")?
     }
 }
+
+test "HTML: custom type and direction setters preserve invalid DOMString keywords" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<input>", """
+        const hi=String.fromCharCode(0xd800), input=doc.body.firstChild;
+        input.type=hi; doc.dir=hi;
+        input.getAttribute('type')===hi && input.type==='text' &&
+            doc.documentElement.getAttribute('dir')===hi && doc.dir===''
+        """, "true")?
+    }
+}
+
+test "HTML: anchor and title text round trip split surrogate pairs" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("", """
+        const [hi,lo]='😀'.split('');
+        ['a','title'].every(tag=>{
+            const e=doc.createElement(tag);
+            e.text=hi;
+            if(e.text!==hi || e.firstChild.data!==hi) return false;
+            e.text+=lo;
+            if(e.text!=='😀') return false;
+            e.text=lo+hi;
+            return e.text===lo+hi && e.textContent===lo+hi
+        })
+        """, "true")?
+    }
+}
+
+test "HTML: output preserves independent live and reset values with identical scalar projections" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<form><output></output></form>", """
+        const form=doc.body.firstChild, o=form.firstChild, [hi,lo]='😀'.split('');
+        o.defaultValue=hi;
+        const clean=o.value===hi && o.defaultValue===hi;
+        o.value=lo;
+        const dirty=o.value===lo && o.textContent===lo && o.defaultValue===hi;
+        form.reset();
+        const restored=o.value===hi && o.defaultValue===hi;
+        o.value+=lo;
+        o.defaultValue=lo+hi;
+        const independent=o.value==='😀' && o.defaultValue===lo+hi;
+        form.reset();
+        clean && dirty && restored && independent && o.value===lo+hi && o.defaultValue===lo+hi
+        """, "true")?
+    }
+}
+
+test "HTML: select distinguishes exact option values and text fallbacks until FormData conversion" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<form><select name=q></select></form>", """
+        const form=doc.body.firstChild, s=form.firstChild;
+        const values=[String.fromCharCode(0xd800),String.fromCharCode(0xd801),'�'];
+        [true,false].every(explicit=>{
+            s.length=0;
+            for(const v of values){
+                const o=explicit ? new Option('caption',v) : new Option('  '+v+'  ');
+                if(explicit) o.label=v;
+                s.add(o)
+            }
+            return values.every((v,i)=>{
+                const o=s.options[i];
+                if(o.value!==v || o.label!==v || o.text!==(explicit?'caption':v)) return false;
+                s.value=v;
+                return s.selectedIndex===i && o.selected && s.value===v &&
+                    new FormData(form).get('q')==='�' && s.value===v
+            })
+        })
+        """, "true")?
+    }
+}
+
+test "HTML: option text collapses only ASCII whitespace across UTF-16 text nodes" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("", """
+        const o=new Option(), [hi,lo]='😀'.split(''), ws=String.fromCharCode(9,10,12,13,32);
+        o.text=ws+hi+ws;
+        const lone=o.text===hi && o.label===hi && o.value===hi;
+        o.append(ws+lo+ws);
+        const separated=o.text===hi+' '+lo;
+        o.text=hi;
+        o.append(lo);
+        o.value=lo; o.label=hi;
+        lone && separated && o.text==='😀' && o.value===lo && o.label===hi &&
+            o.getAttribute('value')===lo && o.getAttribute('label')===hi
+        """, "true")?
+    }
+}

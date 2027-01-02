@@ -6,8 +6,9 @@ pub fn Page.select_value(mut p: Page, selector: str, value: str) needs { jsjit.R
         fail LoadError { kind: .Unsupported, message: "expected an enabled select" }
     }
     let found = false
+    let target = dom.DomString { text: base.own(value) }
     for opt in select_items(p.host.doc, n) {
-        if !option_disabled(p.host.doc, opt) && HTMLOptionElement_value(p.host.doc, opt) == value { found = true; break }
+        if !option_disabled(p.host.doc, opt) && HTMLOptionElement_value(p.host.doc, opt) == target { found = true; break }
     }
     if !found { fail LoadError { kind: .NoSuchElement, message: "no enabled option has this value" } }
     send_input(mut p, InputAction { kind: .Select, node: n, text: base.own(value) })?
