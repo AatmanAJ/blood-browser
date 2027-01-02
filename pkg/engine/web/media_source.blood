@@ -207,7 +207,7 @@ priv fn mse_error_task(mut rt: js.Runtime, job: js.Value) needs { jsjit.RunGener
 priv fn mse_src_changed(mut rt: js.Runtime, n: base.NodeId) {
     if rt.host.html_api.media_ix.lookup(html_key(rt.host, n)) is .Some(i) {
         if rt.host.html_api.media[i].source.is_object() { return }
-    } else if !rt.host.bindings.singletons.contains(MSE_URL_TABLE) { return }
+    } else if mse_url_table(rt.host.bindings).is_undefined() { return }
     let _ = mse_select(mut rt, n)
 }
 
@@ -230,7 +230,7 @@ priv fn mse_select(mut rt: js.Runtime, n: base.NodeId) -> bool {
         url = move resolved
         let key = strip_fragment(url)
         if !key.starts_with("blob:") || !blob_access(rt.host, key) { return false }
-        let table = rt.host.bindings.singletons.lookup(MSE_URL_TABLE) ?? js.UNDEFINED
+        let table = mse_url_table(rt.host.bindings)
         rt.lookup_url(table, key, false)
     }
     if unwrap(rt, source).cls != CLS_MEDIA_SOURCE { return false }

@@ -321,3 +321,30 @@ test "MSE document replacement detaches both lists and cancels pending opens" {
     """)?
     }
 }
+
+test "MSE URL selection and revocation are shared across document worlds" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    html_fixture(mut rt, "<video id=v></video>")
+    // Create the first registration while the page's bindings are parked.
+    assert in_world(mut rt, "util", """
+        var video=document.querySelector('video'), m=new MediaSource(), url=URL.createObjectURL(m);
+        video.setAttribute('data-url',url); m.readyState
+    """) == "closed"
+    assert in_world(mut rt, "", "v.src=v.getAttribute('data-url'); true") == "true"
+    assert in_world(mut rt, "util", "m.readyState") == "open"
+    assert in_world(mut rt, "", "URL.revokeObjectURL(v.currentSrc); true") == "true"
+    assert in_world(mut rt, "util", "m.readyState") == "open"
+    assert in_world(mut rt, "util", "video.removeAttribute('src'); video.src=url; true") == "true"
+    assert in_world(mut rt, "util", "m.readyState") == "closed"
+
+    // Repeat in the opposite direction, using the same registry.
+    assert in_world(mut rt, "", "var m=new MediaSource(), url=URL.createObjectURL(m); v.setAttribute('data-url',url); m.readyState") == "closed"
+    assert in_world(mut rt, "util", "video.src=video.getAttribute('data-url'); true") == "true"
+    assert in_world(mut rt, "", "m.readyState") == "open"
+    assert in_world(mut rt, "util", "URL.revokeObjectURL(video.currentSrc); true") == "true"
+    assert in_world(mut rt, "", "v.removeAttribute('src'); v.src=url; true") == "true"
+    assert in_world(mut rt, "", "m.readyState") == "closed"
+    }
+}
