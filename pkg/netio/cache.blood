@@ -513,20 +513,31 @@ priv fn Io.retire_variant(mut io: Io, meta: Metadata, takes_disk: bool) {
     }
 }
 
-/// A full replacement can change Vary or be uncacheable. Any concurrent
-/// disk restore still carries the original key.
-priv fn retire_selected_variant(mut io: Io, ji: u64) {
-    if io.jobs[ji].validation_save is .Discard { return }
-    if move (try io.jobs[ji].keep.pop()) is .Ok(k) { io.retire_variant(k.meta, false) }
+/// The URL has one disk slot, which may belong to a different variant.
+priv fn Cache.has_disk_variant(cache: Cache, meta: Metadata) -> bool needs { std.sys.Fs } {
+    if cache.dir.is_empty() { return false }
+    if cache_load(cache.dir, meta.url, cache.limit) is .Some(k) { return same_variant(k.meta, meta) }
+    false
 }
 
-priv fn Io.variant_in_use(io: Io, meta: Metadata) -> bool {
+/// Retire the original key at headers so another request cannot restore it
+/// while the body of a replacement with different Vary fields is arriving.
+priv fn retire_selected_variant(mut io: Io, ji: u64) needs { std.sys.Fs } {
+    if io.jobs[ji].validation_save is .Discard { return }
+    if move (try io.jobs[ji].keep.pop()) is .Ok(k) {
+        io.retire_variant(k.meta, false)
+        if k.meta.disk && io.cache.has_disk_variant(k.meta) { io.cache.remove_disk(k.meta.url) }
+    }
+}
+
+priv fn Io.variant_in_use(io: Io, meta: Metadata) -> bool needs { std.sys.Fs } {
     if io.cache.variant_slot(meta) != NONE { return true }
     for i in 0..io.jobs.len() {
         if io.jobs[i].phase == .Body || io.jobs[i].keep.is_empty() || io.jobs[i].validation_save is .Discard { continue }
         if same_variant(io.jobs[i].keep[0].meta, meta) { return true }
     }
-    false
+    // The competing write may already have been evicted from memory.
+    io.cache.has_disk_variant(meta)
 }
 
 pub fn Io.cache_revalidated(mut io: Io, j: u32, headers: Vec<Header>) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
