@@ -159,11 +159,10 @@ priv struct Said { home: u32, method: str, params: str }
 priv fn mono() -> f64 { std.perf.now_ns().to_f64() / 1000000000.0 }
 
 @derive(Copy, Eq)
-priv enum Who { Page, FileChooser, Dom, Lifecycle, Runtime, Network, Log, Fetch, WebAuthn }
+priv enum Who { Page, FileChooser, Dom, Lifecycle, Runtime, Network, Log, Fetch }
 
 priv fn listens(s: PageSess, w: Who) -> bool {
     match w {
-        .WebAuthn => s.webauthn
         .Page => s.page
         .FileChooser => s.page && (s.observe_choosers || s.intercept_choosers)
         .Dom => s.dom, .Lifecycle => s.lifecycle, .Runtime => s.runtime

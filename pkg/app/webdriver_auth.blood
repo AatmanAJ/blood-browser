@@ -2,8 +2,13 @@ namespace app
 
 /// The testing device belongs to an inspected top-level context. Its
 /// registrations survive document replacement, not a closed page.
-priv fn test_bytes(input: str, limit: u64) -> Vec<u8> fails { DriverError } {
+priv fn test_bytes(input: str, limit: u64, cdp: bool = false) -> Vec<u8> fails { DriverError } {
     if input.len() > limit*2+4 { fail invalid_arg("Field too long") }
+    if cdp {
+        let bytes = std.enc.base64_decode_vec(input,.Standard) ?? fail invalid_arg("Expected standard base64")
+        if bytes.len() > limit || std.enc.base64_str(bytes,.Standard) != input { fail invalid_arg("Expected canonical padded base64") }
+        return bytes
+    }
     let text = input.replace("-", "+").replace("_", "/")
     while text.len() % 4 != 0 { text.push("=") }
     let bytes = std.enc.base64_decode_vec(text,.Standard) ?? fail invalid_arg("Expected base64url")
@@ -11,8 +16,8 @@ priv fn test_bytes(input: str, limit: u64) -> Vec<u8> fails { DriverError } {
     bytes
 }
 
-priv fn credential_id(text: str) -> str fails { DriverError } {
-    let bytes = test_bytes(text,1023)?
+priv fn credential_id(text: str, cdp: bool = false) -> str fails { DriverError } {
+    let bytes = test_bytes(text,1023,cdp)?
     if bytes.is_empty() { fail invalid_arg("Empty credential ID") }
     std.enc.base64_str(bytes,.UrlNoPad)
 }
@@ -38,20 +43,28 @@ priv fn registration_properties(mut r: web.TestRegistration, v: std.json.Value, 
     r.eligible = eligible
 }
 
+priv fn registration_binary(v: std.json.Value, field: str, limit: u64, cdp: bool) -> str fails { DriverError } {
+    // WebDriver treats optional nulls as absent. A present CDP binary
+    // member must always be a canonical base64 string.
+    if v.get_view(field).is_none() || !cdp && !j_has(v,field) { return "" }
+    std.enc.base64_str(test_bytes(wd_string(v,field)?,limit,cdp)?,.UrlNoPad)
+}
+
 priv fn import_registration(device: web.TestAuthenticator, v: std.json.Value) -> web.TestRegistration fails { DriverError } {
-    let id = credential_id(wd_string(v,"credentialId")?)?
+    let cdp = device.owner != web.NO_SLOT
+    let id = credential_id(wd_string(v,"credentialId")?,cdp)?
     let resident = j_at(v,"isResidentCredential").as_bool() ?? fail invalid_arg("Expected isResidentCredential")
     if resident && (!device.resident || device.protocol == "ctap1/u2f") { fail invalid_arg("Resident credentials not enabled") }
     let rp = wd_string(v,"rpId")?
     if rp == "" || rp.len() > 253 { fail invalid_arg("Invalid rpId") }
     if v.get_view("signCount").is_none() { fail invalid_arg("Missing signCount") }
-    let user = if j_has(v,"userHandle") { std.enc.base64_str(test_bytes(wd_string(v,"userHandle")?,64)?,.UrlNoPad) } else { "" }
+    let user = registration_binary(v,"userHandle",64,cdp)?
     if resident && user == "" { fail invalid_arg("Missing user handle") }
-    let blob = if j_has(v,"largeBlob") { std.enc.base64_str(test_bytes(wd_string(v,"largeBlob")?,16384)?,.UrlNoPad) } else { "" }
-    let key = test_bytes(wd_string(v,"privateKey")?,8192)?
+    let blob = registration_binary(v,"largeBlob",16384,cdp)?
+    let key = test_bytes(wd_string(v,"privateKey")?,8192,cdp)?
     let algorithm = web.test_key_algorithm(key) ?? fail invalid_arg("Expected supported PKCS8 key")
     let record = web.TestRegistration { id, rp, resident, key, algorithm, user, blob, eligible: device.eligible, backup: device.backup }
-    registration_properties(mut record,v,device.cdp)?
+    registration_properties(mut record,v,cdp)?
     record
 }
 
@@ -76,15 +89,15 @@ priv fn device_command(mut c: Cdp, mut p: web.Page, op: str, v: std.json.Value) 
         if p.host.tools.test_devices.len() >= 16 { fail wd_error("unknown error","Virtual device limit") }
         let id = c.fresh_id()
         p.host.tools.test_devices.push(web.TestAuthenticator { id: id.clone(), window: c.window, protocol, transport, resident, verification, consent, verified })
-        refresh_webauthn(mut p)
+        refresh_webauthn(c,mut p)
         return q(id)
     }
     let parts = op.split("/")
     if parts.len() < 3 || parts[1] != "authenticator" { fail wd_error("unknown command",op) }
-    let at = p.host.tools.test_devices.find_index({ a => a.window == c.window && a.id == parts[2] }) ?? fail invalid_arg("Unknown authenticator")
+    let at = p.host.tools.test_devices.find_index({ a => a.window == c.window && a.owner == web.NO_SLOT && a.id == parts[2] }) ?? fail invalid_arg("Unknown authenticator")
     if parts.len() == 3 && parts[0] == "DELETE webauthn" {
         let _ = try p.host.tools.test_devices.remove(at)
-        refresh_webauthn(mut p)
+        refresh_webauthn(c,mut p)
         return "null"
     }
     if parts.len() == 4 {

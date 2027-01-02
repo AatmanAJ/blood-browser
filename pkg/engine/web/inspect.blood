@@ -1054,8 +1054,8 @@ pub fn Page.initial_blank_since(mut p: Page, at: u64) {
 pub struct TestAuthenticator {
     pub window: u32, pub id: str, pub transport: str, pub protocol: str
     pub resident: bool, pub verification: bool, pub consent: bool, pub verified: bool
-    pub cdp: bool = false, pub version: str = ""
-    pub large_blob: bool = false, pub cred_blob: bool = false, pub min_pin: bool = false, pub prf: bool = false
+    /// Creating CDP session, or NO_SLOT for a local WebDriver device.
+    pub owner: u32 = NO_SLOT
     pub eligible: bool = false, pub backup: bool = false
     pub bad_up: bool = false, pub bad_uv: bool = false, pub bogus_signature: bool = false
     pub records: Vec<TestRegistration> = []

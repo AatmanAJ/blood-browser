@@ -130,7 +130,18 @@ priv fn credential_object(mut rt: js.Runtime, record: web.TestRegistration, raw:
     result
 }
 
-priv fn create_test_key(mut rt: js.Runtime, options: js.Value, win: u32, rp: str, client: str, local: bool) -> js.Value needs { jsjit.RunGenerated } fails { js.Throw } {
+/// Keep normalized inputs, never a page-owned options object. A request
+/// waiting for presence must not run its getters again or change challenges.
+@derive(std.Json)
+priv struct AuthRequest {
+    create: bool, rp: str, client: str
+    required: bool = false, discouraged: bool = false, ids: Vec<str> = []
+    algorithms: Vec<str> = [], attachment: str = ""
+    resident: bool = false, preferred: bool = false, props: bool = false
+    user: str = "", name: str = "", display: str = ""
+}
+
+priv fn registration_request(mut rt: js.Runtime, options: js.Value, rp: str, client: str) -> AuthRequest needs { jsjit.RunGenerated } fails { js.Throw } {
     let params = rt.get_str(options,"pubKeyCredParams")?
     if rt.class_of(params) != js.CLASS_ARRAY || rt.array_len(params.ix()) > 256 { fail rt.type_error("Expected credential parameters") }
     let algorithms: Vec<str> = []
@@ -165,14 +176,25 @@ priv fn create_test_key(mut rt: js.Runtime, options: js.Value, win: u32, rp: str
         if target.is_string() { attachment = rt.to_utf8(target) }
     }
     let excluded = auth_list(mut rt,options,"excludeCredentials")?
-    let at = rt.host.tools.test_devices.find_index({ a => a.window == win && (local || a.cdp) && a.consent
-        && (a.protocol != "ctap1/u2f" || algorithms.contains("P-256")) && (!required || a.verification && a.verified)
-        && (!resident || a.resident && a.protocol != "ctap1/u2f") && (attachment == "" || (attachment == "platform") == (a.transport == "internal")) }) ?? fail auth_error(mut rt,"NotAllowedError")
-    if rt.host.tools.test_devices[at].records.any({ r => r.rp == rp && excluded.contains(r.id) }) { fail auth_error(mut rt,"InvalidStateError") }
-    if rt.host.tools.test_devices[at].records.len() >= 128 { fail auth_error(mut rt,"NotAllowedError") }
+    AuthRequest {
+        create:true, rp:base.own(rp), client:base.own(client), required, ids:excluded
+        algorithms, attachment, resident, preferred, props, user:std.enc.base64_str(bytes,.UrlNoPad)
+        name: if name.is_string() { rt.to_utf8(name) } else { "" }
+        display: if display.is_string() { rt.to_utf8(display) } else { "" }
+    }
+}
+
+priv fn create_test_key(mut rt: js.Runtime, at: u64, req: AuthRequest) -> js.Value needs { jsjit.RunGenerated } fails { js.Throw } {
+    if rt.host.tools.test_devices[at].records.any({ r => r.rp == req.rp && req.ids.contains(r.id) }) { fail auth_error(mut rt,"InvalidStateError") }
     let u2f = rt.host.tools.test_devices[at].protocol == "ctap1/u2f"
-    if preferred && !u2f && rt.host.tools.test_devices[at].resident { resident = true }
-    let rsa = algorithms[0] == "RSA" && !u2f
+    let resident = req.resident || req.preferred && !u2f && rt.host.tools.test_devices[at].resident
+    // CTAP replaces the previous discoverable credential for the same user.
+    // Keep the old one until the new key and response are ready.
+    let replace: Option<u64> = if resident && rt.host.tools.test_devices[at].owner != web.NO_SLOT {
+        rt.host.tools.test_devices[at].records.find_index({ r => r.resident && r.rp == req.rp && r.user == req.user })
+    } else { .None }
+    if replace.is_none() && rt.host.tools.test_devices[at].records.len() >= 128 { fail auth_error(mut rt,"NotAllowedError") }
+    let rsa = req.algorithms[0] == "RSA" && !u2f
     let transport = rt.host.tools.test_devices[at].transport.clone()
     let eligible = rt.host.tools.test_devices[at].eligible
     let backup = rt.host.tools.test_devices[at].backup
@@ -187,10 +209,9 @@ priv fn create_test_key(mut rt: js.Runtime, options: js.Value, win: u32, rp: str
         move k
     }
     let record = TestRegistration {
-        id: std.enc.base64_str(raw,.UrlNoPad), rp: base.own(rp), algorithm: key.curve.clone(), key: webcrypto.encode_der(key)
-        resident, user: if resident { std.enc.base64_str(bytes,.UrlNoPad) } else { "" }, counter: .Some(1), eligible, backup
-        name: if name.is_string() { rt.to_utf8(name) } else { "" }
-        display_name: if display.is_string() { rt.to_utf8(display) } else { "" }
+        id: std.enc.base64_str(raw,.UrlNoPad), rp: req.rp.clone(), algorithm: key.curve.clone(), key: webcrypto.encode_der(key)
+        resident, user: if resident { req.user.clone() } else { "" }, counter: .Some(1), eligible, backup
+        name: req.name.clone(), display_name: req.display.clone()
     }
     let data = authenticator_data(rt.host.tools.test_devices[at],record,key,raw)
     let reply = auth_object(mut rt,1,AUTH_ATTESTATION,4)
@@ -203,55 +224,137 @@ priv fn create_test_key(mut rt: js.Runtime, options: js.Value, win: u32, rp: str
     rt.set_hidden(reply,1,auth)
     rt.set_hidden(reply,2,spki)
     rt.set_hidden(reply,3,js.Value.int(if rsa { -257 } else { -7 }))
-    let output = credential_object(mut rt,record,raw,client,reply,transport == "internal",props)?
+    let output = credential_object(mut rt,record,raw,req.client,reply,transport == "internal",req.props)?
     auth_notice(mut rt.host.tools,at,record,true)
-    rt.host.tools.test_devices[at].records.push(move record)
+    if replace is .Some(index) { rt.host.tools.test_devices[at].records[index] = move record }
+    else { rt.host.tools.test_devices[at].records.push(move record) }
     output
 }
 
 priv fn auth_notice(mut tools: Tools, at: u64, r: TestRegistration, added: bool) {
     let d: view TestAuthenticator = tools.test_devices[at]
-    if !d.cdp { return }
+    if d.owner == web.NO_SLOT { return }
     tools.auth_events.push(AuthEvent { window: d.window, device: d.id.clone(), id: r.id.clone(), counter: r.counter, added })
 }
 
-priv fn matching_credential(d: TestAuthenticator, win: u32, rp: str, local: bool, required: bool, discouraged: bool, allowed: Vec<str>) -> Option<u64> {
-    if d.window != win || !local && !d.cdp || !d.consent { return .None }
-    if required && !d.verification || d.verification && !discouraged && !d.verified { return .None }
-    d.records.find_index({ r => r.rp == rp && (if allowed.is_empty() { r.resident } else { allowed.contains(r.id) }) })
+priv fn matching_credential(d: TestAuthenticator, req: AuthRequest) -> Option<u64> {
+    d.records.find_index({ r => r.rp == req.rp && (if req.ids.is_empty() { r.resident } else { req.ids.contains(r.id) }) })
 }
 
-priv fn get_test_key(mut rt: js.Runtime, options: js.Value, win: u32, rp: str, client: str, local: bool) -> js.Value needs { jsjit.RunGenerated } fails { js.Throw } {
-    let verify = rt.get_str(options,"userVerification")?
-    let required = verify.is_string() && rt.to_utf8(verify) == "required"
-    let discouraged = verify.is_string() && rt.to_utf8(verify) == "discouraged"
-    let allowed = auth_list(mut rt,options,"allowCredentials")?
-    for i in 0..rt.host.tools.test_devices.len() {
-        let at = matching_credential(rt.host.tools.test_devices[i],win,rp,local,required,discouraged,allowed) ?? continue
-        let record = rt.host.tools.test_devices[i].records[at].clone()
-        if record.counter is .Some(n) { record.counter = .Some(n.wrapping_add(1)) }
-        let raw = std.enc.base64_decode_vec(record.id,.UrlNoPad) ?? fail auth_error(mut rt,"OperationError")
-        let platform = rt.host.tools.test_devices[i].transport == "internal"
-        let bogus = rt.host.tools.test_devices[i].bogus_signature
-        let data = authenticator_data(rt.host.tools.test_devices[i],record,webcrypto.Key {},[])
-        let signature = test_signature(mut rt,record,data,client)?
-        if bogus { for j in 0..signature.len() { signature[j] = 0 } }
-        let reply = auth_object(mut rt,2,js.CLASS_OBJECT,0)
-        let auth = js.platform_buffer(mut rt,data)?
-        let sig = js.platform_buffer(mut rt,signature)?
-        let user = if !record.resident { js.NULL } else {
-            let uid = std.enc.base64_decode_vec(record.user,.UrlNoPad) ?? fail auth_error(mut rt,"OperationError")
-            js.platform_buffer(mut rt,uid)?
-        }
-        auth_field(mut rt,reply,"authenticatorData",auth)
-        auth_field(mut rt,reply,"signature",sig)
-        auth_field(mut rt,reply,"userHandle",user)
-        let result = credential_object(mut rt,record,raw,client,reply,platform,false)?
-        auth_notice(mut rt.host.tools,i,record,false)
-        rt.host.tools.test_devices[i].records[at].counter = record.counter
-        return result
+priv fn accepts_request(d: TestAuthenticator, req: AuthRequest) -> bool {
+    if req.required && (!d.verification || !d.verified) { return false }
+    if !req.create {
+        if d.verification && !req.discouraged && !d.verified { return false }
+        return matching_credential(d,req).is_some()
     }
-    fail auth_error(mut rt,"NotAllowedError")
+    (d.protocol != "ctap1/u2f" || req.algorithms.contains("P-256")) &&
+        (!req.resident || d.resident && d.protocol != "ctap1/u2f") &&
+        (req.attachment == "" || (req.attachment == "platform") == (d.transport == "internal"))
+}
+
+priv fn finish_auth(mut rt: js.Runtime, i: u64, req: AuthRequest) -> js.Value needs { jsjit.RunGenerated } fails { js.Throw } {
+    if !accepts_request(rt.host.tools.test_devices[i],req) { fail auth_error(mut rt,"NotAllowedError") }
+    if req.create { return create_test_key(mut rt,i,req)? }
+    let at = matching_credential(rt.host.tools.test_devices[i],req) ?? fail auth_error(mut rt,"NotAllowedError")
+    let record = rt.host.tools.test_devices[i].records[at].clone()
+    if record.counter is .Some(n) { record.counter = .Some(n.wrapping_add(1)) }
+    let raw = std.enc.base64_decode_vec(record.id,.UrlNoPad) ?? fail auth_error(mut rt,"OperationError")
+    let platform = rt.host.tools.test_devices[i].transport == "internal"
+    let bogus = rt.host.tools.test_devices[i].bogus_signature
+    let data = authenticator_data(rt.host.tools.test_devices[i],record,webcrypto.Key {},[])
+    let signature = test_signature(mut rt,record,data,req.client)?
+    if bogus { for j in 0..signature.len() { signature[j] = 0 } }
+    let reply = auth_object(mut rt,2,js.CLASS_OBJECT,0)
+    let auth = js.platform_buffer(mut rt,data)?
+    let sig = js.platform_buffer(mut rt,signature)?
+    let user = if !record.resident { js.NULL } else {
+        let uid = std.enc.base64_decode_vec(record.user,.UrlNoPad) ?? fail auth_error(mut rt,"OperationError")
+        js.platform_buffer(mut rt,uid)?
+    }
+    auth_field(mut rt,reply,"authenticatorData",auth)
+    auth_field(mut rt,reply,"signature",sig)
+    auth_field(mut rt,reply,"userHandle",user)
+    let result = credential_object(mut rt,record,raw,req.client,reply,platform,false)?
+    auth_notice(mut rt.host.tools,i,record,false)
+    rt.host.tools.test_devices[i].records[at].counter = record.counter
+    result
+}
+
+/// The document owns the scheduled job. Its hidden slots keep the promise,
+/// signal and normalized inputs alive in the originating heap. Only the job
+/// root goes in WindowState, as with the other platform callbacks.
+priv fn wait_for_presence(mut rt: js.Runtime, device: str, req: AuthRequest, signal: js.Value, timeout: u32) -> js.Value needs { jsjit.RunGenerated } fails { js.Throw } {
+    if rt.host.platform.realm.auth_pending.len() >= 16 { fail auth_error(mut rt,"NotAllowedError") }
+    let promise = rt.new_promise()
+    let m = auth_module(mut rt)
+    let id = rt.str(device)
+    let snapshot = rt.str(std.json.encode(req))
+    let job = rt.new_native_with(m,9,"",0,[promise,signal,id,js.Value.uint(rt.realm.to_u64()),snapshot,js.UNDEFINED])
+    let timer = rt.root(job)
+    rt.set_hidden(job,7,js.Value.uint(timer.ix.to_u64()))
+    rt.host.schedule(.Platform,timer.ix,timeout,false)
+    rt.host.platform.realm.auth_pending.push(timer)
+    promise
+}
+
+priv fn auth_job(rt: js.Runtime, i: u64) -> js.Value {
+    rt.rooted(rt.host.platform.realm.auth_pending[i])
+}
+
+priv fn cancel_auth(mut rt: js.Runtime, i: u64) {
+    let timer = rt.host.platform.realm.auth_pending.remove(i) ?? return
+    rt.host.cancel_callback(.Platform,timer.ix)
+    rt.unroot(timer)
+}
+
+priv fn auth_aborted(mut rt: js.Runtime, signal: js.Value) needs { jsjit.RunGenerated } {
+    let i = rt.host.platform.realm.auth_pending.len()
+    while i > 0 {
+        i -= 1
+        let job = auth_job(rt,i)
+        if rt.hidden(job,3) != signal { continue }
+        let reason = AbortSignal_reason(rt,Handle { ix:unwrap(rt,signal).ix })
+        rt.reject(rt.hidden(job,2),reason)
+        cancel_auth(mut rt,i)
+    }
+}
+
+/// A firing platform task has already released its root.
+priv fn auth_expired(mut rt: js.Runtime, job: js.Value) needs { jsjit.RunGenerated } {
+    for i in 0..rt.host.platform.realm.auth_pending.len() {
+        let timer = rt.host.platform.realm.auth_pending[i]
+        if timer.ix != rt.hidden(job,7).as_num().to_u32() { continue }
+        let promise = rt.hidden(job,2)
+        let _ = try rt.host.platform.realm.auth_pending.remove(i)
+        let error = auth_error(mut rt,"NotAllowedError")
+        rt.reject(promise,error.v)
+        return
+    }
+}
+
+/// Called in each live world after a presence change or device teardown.
+pub fn resume_test_credentials(mut rt: js.Runtime) needs { jsjit.RunGenerated } {
+    let i: u64 = 0
+    while i < rt.host.platform.realm.auth_pending.len() {
+        let job = auth_job(rt,i)
+        if rt.hidden(job,5).as_num().to_u32() != rt.realm { i += 1; continue }
+        let id = rt.to_utf8(rt.hidden(job,4))
+        let win = rt.host.window_of(rt.host.at)
+        let device = rt.host.tools.test_devices.find_index({ d => d.window == win && d.id == id })
+        if device is .Some(k) && !rt.host.tools.test_devices[k].consent { i += 1; continue }
+        let promise = rt.hidden(job,2)
+        let snapshot = rt.to_utf8(rt.hidden(job,6))
+        cancel_auth(mut rt,i)
+        if device is .Some(k) && (try std.json.decode<AuthRequest>(snapshot)) is .Ok(req) {
+            match try finish_auth(mut rt,k,req) {
+                .Ok(value) => rt.resolve(promise,value)
+                .Err(error) => rt.reject(promise,error.v)
+            }
+        } else {
+            let error = auth_error(mut rt,"NotAllowedError")
+            rt.reject(promise,error.v)
+        }
+    }
 }
 
 priv fn local_auth_origin(rt: js.Runtime) -> bool {
@@ -262,11 +365,14 @@ priv fn local_auth_origin(rt: js.Runtime) -> bool {
 
 priv fn auth_rp(host: str, rp: str) -> bool {
     if rp == "" || rp.len() > 253 || rp.starts_with(".") || rp.contains("..") || rp.ends_with(".") { return false }
+    if net.host_ip(host).is_some() { return false }
     if host == rp { return true }
-    net.host_ip(host).is_none() && host.ends_with(".$rp") && net.suffix(rp) > 0
+    // The caller may be under a more specific private or wildcard registry
+    // than the requested suffix. Never climb above its registrable domain.
+    host.ends_with(".$rp") && rp.len() > host.len() - net.suffix(host)
 }
 
-priv fn test_credentials(mut rt: js.Runtime, create: bool, opts: js.Value) -> js.Value needs { jsjit.RunGenerated } fails { js.Throw } {
+priv fn test_credentials(mut rt: js.Runtime, create: bool, opts: js.Value, options: js.Value) -> js.Value needs { jsjit.RunGenerated } fails { js.Throw } {
     let win = rt.host.window_of(rt.host.at)
     if !rt.host.tools.auth_windows.contains(win) && !rt.host.tools.test_devices.any({ a => a.window == win }) { fail unattended(mut rt) }
     let url = std.url.parse(rt.host.doc.url) ?? fail auth_error(mut rt,"SecurityError")
@@ -279,12 +385,37 @@ priv fn test_credentials(mut rt: js.Runtime, create: bool, opts: js.Value) -> js
         rt.get_str(entity,"id")?
     } else { rt.get_str(opts,"rpId")? }
     let domain = if rp.is_undefined() { url.host.clone() } else if rp.is_string() { rt.to_utf8(rp).ascii_lower_str() } else { fail auth_error(mut rt,"SecurityError") }
-    if !auth_rp(url.host,domain) { fail auth_error(mut rt,"SecurityError") }
+    // Only local WebDriver devices may use an exact loopback IP.
+    let ip = net.host_ip(url.host).is_some()
+    if !auth_rp(url.host,domain) && !(ip && local && domain == url.host && rt.host.tools.test_devices.any({ d => d.window == win && d.owner == web.NO_SLOT })) {
+        fail auth_error(mut rt,"SecurityError")
+    }
     let challenge = rt.get_str(opts,"challenge")?
     let bytes = auth_buffer(mut rt,challenge,65536)?
     let client = auth_client_data(if create { "create" } else { "get" },url.origin(),bytes)
-    if create { create_test_key(mut rt,opts,win,domain,client,local)? }
-    else { get_test_key(mut rt,opts,win,domain,client,local)? }
+    let req = if create { registration_request(mut rt,opts,domain,client)? } else {
+        let verify = rt.get_str(opts,"userVerification")?
+        AuthRequest { create:false, rp:domain, client, ids:auth_list(mut rt,opts,"allowCredentials")?,
+            required:verify.is_string() && rt.to_utf8(verify) == "required",
+            discouraged:verify.is_string() && rt.to_utf8(verify) == "discouraged" }
+    }
+    let ms = rt.get_str(opts,"timeout")?
+    let timeout = if ms.is_undefined() { 60000u32 } else { rt.to_number(ms)?.to_u32() }
+    let signal = rt.get_str(options,"signal")?
+    if !signal.is_undefined() {
+        let handle = web.bind.to_slot(mut rt,signal,CLS_ABORT_SIGNAL,CLS_ABORT_SIGNAL_END)?
+        AbortSignal_throw_if_aborted(rt,handle)?
+    }
+    let pending = ""
+    for i in 0..rt.host.tools.test_devices.len() {
+        if rt.host.tools.test_devices[i].window != win { continue }
+        let cdp = rt.host.tools.test_devices[i].owner != web.NO_SLOT
+        if (if cdp { ip } else { !local }) || !accepts_request(rt.host.tools.test_devices[i],req) { continue }
+        if rt.host.tools.test_devices[i].consent { return finish_auth(mut rt,i,req)? }
+        if cdp && pending == "" { pending = rt.host.tools.test_devices[i].id.clone() }
+    }
+    if pending != "" { return wait_for_presence(mut rt,pending,req,signal,timeout)? }
+    fail auth_error(mut rt,"NotAllowedError")
 }
 
 priv const AUTH_CREDENTIAL: u8 = 63
@@ -372,6 +503,12 @@ priv fn auth_api(mut rt: js.Runtime, id: u32, receiver: js.Value) -> js.Value ne
 }
 
 pub fn virtual_auth_call(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> bool needs { jsjit.RunGenerated } {
+    if id == 9 {
+        let f = rt.callee(js.Args { base,argc })
+        auth_expired(mut rt,f)
+        rt.ret = js.UNDEFINED
+        return true
+    }
     let receiver = rt.this(js.Args { base,argc })
     rt.ret = auth_api(mut rt,id,receiver) catch { js.Throw { v } => return rt.threw(v) }
     true

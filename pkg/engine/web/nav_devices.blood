@@ -42,7 +42,7 @@ pub fn CredentialsContainer_get(mut rt: js.Runtime, options: js.Value) -> js.Val
             }
         }
         let key = rt.get_str(options,"publicKey")?
-        if !key.is_undefined() { return test_credentials(mut rt,false,key)? }
+        if !key.is_undefined() { return test_credentials(mut rt,false,key,options)? }
         let password = rt.get_str(options, "password")?
         if rt.truthy(password) || !rt.get_str(options, "federated")?.is_undefined() { return js.NULL }
     }
@@ -54,7 +54,7 @@ priv fn unattended(mut rt: js.Runtime) -> js.Throw needs { jsjit.RunGenerated } 
 pub fn CredentialsContainer_create(mut rt: js.Runtime, options: js.Value) -> js.Value needs { jsjit.RunGenerated } fails { js.Throw } {
     if options.is_object() {
         let key = rt.get_str(options,"publicKey")?
-        if !key.is_undefined() { return test_credentials(mut rt,true,key)? }
+        if !key.is_undefined() { return test_credentials(mut rt,true,key,options)? }
     }
     fail win_error(mut rt, "NotSupportedError", "Only exactly one of 'password', 'federated', and 'publicKey' credential types are currently supported.")
 }

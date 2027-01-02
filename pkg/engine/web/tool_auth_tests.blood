@@ -39,3 +39,32 @@ test "WebAuthn constructors and secure origin checks follow inspected window opt
     assert nav_gives(mut rt,"PublicKeyCredential.getClientCapabilities().then(x=>put(x.userVerifyingPlatformAuthenticator))","false")?
     }
 }
+
+test "WebAuthn uses the caller's nested or wildcard private registry" {
+    assert !auth_rp("tenant.s3.amazonaws.com","amazonaws.com")
+    assert !auth_rp("tenant.s3.amazonaws.com","s3.amazonaws.com")
+    assert auth_rp("login.tenant.s3.amazonaws.com","tenant.s3.amazonaws.com")
+    assert !auth_rp("tenant.region.compute.amazonaws.com","region.compute.amazonaws.com")
+    assert !auth_rp("tenant.region.compute.amazonaws.com","compute.amazonaws.com")
+    assert auth_rp("login.tenant.region.compute.amazonaws.com","tenant.region.compute.amazonaws.com")
+    assert !auth_rp("192.0.2.1","192.0.2.1")
+    assert !auth_rp("[2001:db8::1]","[2001:db8::1]")
+}
+
+test "WebAuthn CDP rejects IP callers with explicit and omitted RP IDs but permits HTTP localhost" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = nav_lab()?
+    defer rt.close()
+    rt.host.tools.auth_windows.push(0)
+    for url in ["https://192.0.2.1/","https://[2001:db8::1]/","http://127.0.0.1/","http://[::1]/"] {
+        rt.host.doc.url = url.clone()
+        assert nav_gives(mut rt,"var ask=id=>navigator.credentials.get({publicKey:{rpId:id,challenge:new Uint8Array([1])}}).catch(e=>put(e.name));ask(location.hostname);ask()", "SecurityError|SecurityError")?
+    }
+    rt.host.doc.url = "http://localhost/"
+    assert nav_gives(mut rt,"ask('localhost');ask()", "NotAllowedError|NotAllowedError")?
+    rt.host.doc.url = "http://127.0.0.1/"
+    rt.host.tools.test_devices.push(TestAuthenticator { window:0,id:"wd",protocol:"ctap2",transport:"usb",
+        resident:false,verification:false,verified:false,consent:true })
+    assert nav_gives(mut rt,"ask('127.0.0.1');ask()", "NotAllowedError|NotAllowedError")?
+    }
+}
