@@ -798,3 +798,83 @@ test "a private 200 without freshness or validators retires the previous public 
         }
     }
 }
+
+test "legacy disk entries with untrusted Vary keys or private fields are ignored" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = std.path.join(dir.path(), "${std.enc.hex_32(std.hash.blake3(VARY_URL))}.response")
+        for field in [Header { name: "vary", value: "Accept-Language" },
+                      Header { name: "cache-control", value: "private=\"X-Account\"" }] {
+            // Main merged 304 headers without changing the original implicit keys.
+            let meta = Metadata { url: VARY_URL, reason: "OK", until: 3700, disk: true,
+                headers: [field.clone()], absent: ["cookie", "authorization"],
+                vary: [Header { name: "cookie", value: "" }, Header { name: "authorization", value: "" }] }
+            let data = std.bytes.of_str(std.json.encode(meta))
+            data.push_byte('\n')
+            data.push_bytes(std.bytes.of_str("en"))
+            std.sys.Fs.write_atomic(path, data)?
+            assert cache_load(dir.path(), VARY_URL, 65536).is_none()
+        }
+    }
+}
+
+test "followed 301 changing Vary retires a concurrent disk restore" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer dir.close_quiet()
+        let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
+        defer events.release()
+        let io = variant_test_io(events, dir.path())?
+        defer io.close()
+        io.config.accept_language = "en"
+        seed_variant(mut io, 3600)?
+        let a = start_validation(mut io)?
+        let b = variant_job(mut io, .Default)?
+        assert io.cache_try(b)
+        check_variant_index(io.cache, true)
+        io.jobs[a.to_u64()].req.inspect = true
+        assert !io.job_head(a, 301, "Moved", [
+            Header { name: "location", value: "/english" },
+            Header { name: "vary", value: "Accept-Language" },
+            Header { name: "cache-control", value: "max-age=3600" }
+        ], "http/1.1")
+        io.config.accept_language = "fr"
+        let miss = variant_job(mut io, .Default)?
+        assert !io.cache_try(miss) && io.jobs[miss.to_u64()].keep.is_empty()
+        check_variant_index(io.cache, false)
+        let .Some(disk) = cache_load(dir.path(), VARY_URL, 65536) else { assert false; return }
+        assert disk.meta.status == 301 && header_all(disk.meta.vary, "accept-language") == "en"
+    }
+}
+
+priv fn check_configured_condition(drift: bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process }
+    fails { std.Malformed, std.sys.IoError } {
+    let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
+    defer events.release()
+    let io = variant_test_io(events, "")?
+    defer io.close()
+    io.config.accept_language = "en"
+    seed_variant(mut io, 0, true)?
+    let name = if drift { "If-Modified-Since" } else { "If-None-Match" }
+    let value = if drift { "Thu, 01 Jan 1970 00:01:00 GMT" } else { "\"other\"" }
+    io.config.headers = [Header { name: name.clone(), value: value.clone() }]
+    let j = variant_job(mut io, .Default)?
+    assert !io.cache_try(j)
+    if drift { io.config.accept_language = "fr" }
+    let sent = io.job_headers(j.to_u64(), false)
+    assert header_all(sent, net.lower(name)) == value
+    io.jobs[j.to_u64()].sent = move sent
+    assert io.job_head(j, 304, "Not Modified", [], "http/1.1")
+    io.job_end(j)
+    assert events.try_recv() is .Ok(.Head { head, .. }) && head.status == 304
+    assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes.is_empty()
+}
+
+test "configured If-None-Match cannot select a cached body on 304" {
+    provide { std.sys.Host } { check_configured_condition(false)? }
+}
+
+test "configured If-Modified-Since survives dispatch after Vary drift" {
+    provide { std.sys.Host } { check_configured_condition(true)? }
+}
