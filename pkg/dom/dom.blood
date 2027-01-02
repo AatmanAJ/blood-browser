@@ -144,6 +144,7 @@ pub struct Document {
     pub nodes: Vec<Node>
     /// Original WTF-8 when Node.text has to replace isolated UTF-16 surrogates.
     priv raw_text: Vec<Vec<u8>> = []
+    priv free_raw: Vec<u32> = []
     pub atoms: base.Atoms
     pub root: base.NodeId
     pub quirks: Quirks = .No
@@ -368,7 +369,9 @@ pub fn Document.insert(mut d: Document, parent: base.NodeId, n: base.NodeId, bef
 pub fn Document.append(mut d: Document, parent: base.NodeId, n: base.NodeId) { d.insert(parent, n, base.NO_NODE) }
 
 pub fn Document.set_text(mut d: Document, n: base.NodeId, text: str) {
-    if d.has_raw(n) { d.raw_text[d.nodes[n.ix].raw - 1] = [] }
+    let slot = d.nodes[n.ix].raw
+    d.nodes[n.ix].raw = 0
+    release_raw(mut d, slot)
     let old = std.mem.replace(mut d.nodes[n.ix].text, base.own(text))
     let up = d.nodes[n.ix].parent
     if up.is_some() && d.nodes[up.ix].name == base.atom.STYLE { d.style_edits += 1 }
@@ -518,7 +521,8 @@ pub fn Document.set_attr_plain_owned(mut d: Document, n: base.NodeId, name: base
     if plain && (name != base.atom.SELECTED || at.is_none()) { index_attr(mut d, n, name, value) }
     if at is .Some(i) {
         let slot = d.nodes[n.ix].attrs[i].raw
-        if slot != 0 { d.raw_text[slot - 1] = [] }
+        d.nodes[n.ix].attrs[i].raw = 0
+        release_raw(mut d, slot)
         let was = std.mem.replace(mut d.nodes[n.ix].attrs[i].value, move value)
         if d.log_mutations { old = .Some(move was) }
     } else {
@@ -543,7 +547,7 @@ pub fn Document.remove_attr_in(mut d: Document, n: base.NodeId, name: base.Atom,
     for i in 0..d.nodes[n.ix].attrs.len() {
         if d.nodes[n.ix].attrs[i].name == name && d.nodes[n.ix].attrs[i].ns == ns && d.nodes[n.ix].attrs[i].uri == space.uri {
             let slot = d.nodes[n.ix].attrs[i].raw
-            if slot != 0 { d.raw_text[slot - 1] = [] }
+            release_raw(mut d, slot)
             let old = std.mem.take(mut d.nodes[n.ix].attrs[i].value)
             let _ = try d.nodes[n.ix].attrs.remove(i)
             if ns is .None { index_attr(mut d, n, name, "", false) }

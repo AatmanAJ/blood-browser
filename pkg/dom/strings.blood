@@ -132,11 +132,26 @@ pub fn Document.dom_attr(d: Document, n: base.NodeId, name: base.Atom) -> DomStr
     DomString {}
 }
 
-priv fn store_units(mut d: Document, slot: u32, u: [u16]) -> u32 {
-    if slot != 0 { d.raw_text[slot - 1] = std.utf16.utf16_to_wtf8(u); return slot }
-    if u.is_empty() { return 0 }
-    d.raw_text.push(std.utf16.utf16_to_wtf8(u))
+/// Slots have a single owner. Drop the payload before recycling its index.
+priv fn release_raw(mut d: Document, slot: u32) {
+    if slot == 0 { return }
+    d.raw_text[slot - 1] = []
+    d.free_raw.push(slot)
+}
+
+priv fn allocate_raw(mut d: Document, move bytes: Vec<u8>) -> u32 {
+    if (try d.free_raw.pop()).ok() is .Some(slot) {
+        d.raw_text[slot - 1] = move bytes
+        return slot
+    }
+    d.raw_text.push(move bytes)
     d.raw_text.len().to_u32()
+}
+
+priv fn store_units(mut d: Document, slot: u32, u: [u16]) -> u32 {
+    if u.is_empty() { release_raw(mut d, slot); return 0 }
+    if slot != 0 { d.raw_text[slot - 1] = std.utf16.utf16_to_wtf8(u); return slot }
+    allocate_raw(mut d, std.utf16.utf16_to_wtf8(u))
 }
 
 /// An attached Attr reads the owner's live entry. Only detached wrappers

@@ -208,3 +208,24 @@ test "raw byte counts exclude cleared slots and copies omit them" {
     let graft = other.graft(d, n)
     assert other.at(graft).attrs[0].raw == 0 && other.at(graft).attrs[0].value == "plain"
 }
+
+test "raw attribute slots plateau and scalar overwrites relinquish ownership" {
+    let d = Document.new()
+    let n = d.create_element("span")
+    let v = DomString.from_units([0xD800])
+    for _i in 0..4096 {
+        d.set_attr_in_owned(n, base.atom.TITLE, Namespace { ns: .None }, base.NO_ATOM, v.text.clone(), v.raw)
+        d.remove_attr(n, base.atom.TITLE, .None)
+    }
+    assert d.raw_text.len() == 1 && d.free_raw.len() == 1
+    d.set_attr_in_owned(n, base.atom.TITLE, Namespace { ns: .None }, base.NO_ATOM, v.text.clone(), v.raw)
+    assert d.set_attr_plain_owned(n, base.atom.TITLE, "plain")
+    d.set_attr_in_owned(n, base.atom.NAME, Namespace { ns: .None }, base.NO_ATOM, v.text.clone(), v.raw)
+    assert d.raw_text.len() == 1 && d.at(n).attrs[0].raw == 0
+    d.remove_attr(n, base.atom.TITLE, .None)
+    assert d.dom_attr(n, base.atom.NAME) == v
+    d.set_attr(n, base.atom.NAME, "scalar")
+    assert d.at(n).attrs[0].raw == 0 && d.free_raw.len() == 1
+    d.set_attr_in_owned(n, base.atom.TITLE, Namespace { ns: .None }, base.NO_ATOM, v.text.clone(), v.raw)
+    assert d.dom_attr(n, base.atom.NAME).text == "scalar" && d.raw_text.len() == 1
+}
