@@ -259,7 +259,7 @@ priv fn cache_miss(mut io:Io,j:u32) needs { std.sys.Net,std.sys.Poll } {
     } else { io.job_fail(j,.NotFound,"no cached response") }
 }
 
-pub fn Io.cache_try(mut io: Io, j: u32) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+pub fn Io.cache_try(mut io: Io, j: u32, skip_lookup: bool = false) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
     let ji = j.to_u64()
     let mode = fetch_cache_mode(io.jobs[ji].req)
     io.jobs[ji].req.cache = mode
@@ -269,7 +269,8 @@ pub fn Io.cache_try(mut io: Io, j: u32) -> bool needs { std.sys.Fs, std.sys.Net,
     } else if mode == .NoCache {
         io.jobs[ji].extra.push(Header { name: "cache-control", value: "max-age=0" })
     }
-    if io.jobs[ji].preflight { return false }
+    // An unconditional retry still needs the request's cache directives on the wire.
+    if skip_lookup || io.jobs[ji].preflight { return false }
     if mode == .NoStore || mode == .Reload || !(io.jobs[ji].method is "GET" | "HEAD") ||
         has_header(io.jobs[ji].req.headers, "if-none-match") || has_header(io.jobs[ji].req.headers, "if-modified-since") {
         if mode == .OnlyIfCached { cache_miss(mut io,j); return true }
@@ -331,7 +332,10 @@ pub fn Io.cache_try(mut io: Io, j: u32) -> bool needs { std.sys.Fs, std.sys.Net,
                     return true
                 }
                 if missing_redirect_body(k.meta, io.jobs[ji]) {
-                    io.cache.invalidate(k.meta.url)
+                    // Manual needs the body, but follow can still use the redirect head.
+                    if io.jobs[ji].req.redirect == .Manual && redirect_step(k.meta.status, k.meta.headers, .Follow).is_some() {
+                        io.cache.save(move k, false)
+                    } else { io.cache.invalidate(k.meta.url) }
                     if mode == .OnlyIfCached { cache_miss(mut io,j); return true }
                     return false
                 }

@@ -155,6 +155,42 @@ test "network, memory and disk complete redirects and ordinary 302 bodies in eve
     }
 }
 
+test "manual cache misses preserve followed redirects and other variants" {
+    provide { std.sys.Host } {
+        let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
+        defer events.release()
+        let io = redirect_test_io(events)?
+        defer io.close()
+        let url = std.url.parse("https://a.test/start")?
+        let req = Request { url: url.text.clone(), dest: .Fetch, inspect: true, redirect: .Manual,
+            headers: [Header { name: "x-variant", value: "one" }] }
+        let j = io.job_place(Job { req: req.clone(), url: url.clone(), method: "GET", phase: .Waiting })
+        for value in ["one", "two"] {
+            let meta = Metadata { url: url.text.clone(), status: 302, reason: "Found", until: io.unix + 3600,
+                partition: cache_partition(io, j.to_u64()), disk: false, body_complete: false,
+                vary: [Header { name: "x-variant", value: value.clone() }],
+                headers: [Header { name: "location", value: "/$value" }] }
+            restore_entry(mut io.cache, CacheKeep { meta: move meta })
+        }
+        assert !io.cache_try(j) && events.try_recv().is_err()
+        io.job_free(j)
+
+        req.cache = .OnlyIfCached
+        let manual = io.job_place(Job { req: req.clone(), url: url.clone(), method: "GET", phase: .Waiting })
+        assert io.cache_try(manual)
+        assert events.try_recv() is .Ok(.Failed { kind: .NotFound, .. })
+        req.redirect = .Follow
+        for value in ["one", "two"] {
+            req.headers[0].value = value.clone()
+            let hit = io.job_place(Job { req: req.clone(), url: url.clone(), method: "GET", phase: .Waiting })
+            assert io.cache_try(hit)
+            assert events.try_recv() is .Ok(.Head { head, .. }) && head.protocol == "cache" &&
+                head.hop.len() == 1 && head.hop[0].url == "https://a.test/$value"
+        }
+        assert events.try_recv().is_err()
+    }
+}
+
 test "a 304 clearing a followed Location retries without validators from memory and disk" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("redirect-retry")?
@@ -166,7 +202,8 @@ test "a 304 clearing a followed Location retries without validators from memory 
         let url = std.url.parse("https://a.test/start")?
         let headers: Vec<Header> = [
             Header { name: "location", value: "/next" }, Header { name: "content-length", value: "4" },
-            Header { name: "etag", value: "\"v1\"" }, Header { name: "cache-control", value: "max-age=3600" }
+            Header { name: "etag", value: "\"v1\"" }, Header { name: "cache-control", value: "max-age=3600" },
+            Header { name: "last-modified", value: "Thu, 01 Jan 1970 00:01:40 GMT" }
         ]
         for dir in ["", tmp.join("http")?] {
             io.cache = Cache.new(io.config.cache_bytes, dir)
@@ -180,6 +217,7 @@ test "a 304 clearing a followed Location retries without validators from memory 
             let j = io.job_place(Job { req: req.clone(), url: url.clone(), method: "GET", phase: .Sent })
             let i = j.to_u64()
             assert !io.cache_try(j) && has_header(io.jobs[i].extra, "if-none-match")
+            assert has_header(io.jobs[i].extra, "if-modified-since")
             assert io.jobs[i].keep.len() == 1 && !io.jobs[i].keep[0].meta.body_complete
             assert !io.job_head(j, 304, "Not Modified", [Header { name: "location", value: "" }], "http/1.1")
             assert events.try_recv().is_err() && io.jobs[i].phase == .Waiting
@@ -192,6 +230,7 @@ test "a 304 clearing a followed Location retries without validators from memory 
             assert io.groups[group].waiting.pop()? == j && io.groups[group].waiting.is_empty()
             io.jobs[i].phase = .Sent
             let sent = io.job_headers(i, false)
+            assert header_all(sent, "cache-control") == "max-age=0"
             assert !has_header(sent, "if-none-match") && !has_header(sent, "if-modified-since")
             io.jobs[i].sent = move sent
             let fresh = headers.clone()

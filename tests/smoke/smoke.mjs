@@ -40,7 +40,7 @@ const KINDS = Buffer.from(`<!doctype html><meta charset=windows-1250><script src
 <script>new MutationObserver((l) => l.forEach((m) => m.addedNodes.forEach((n) => { if (n.id === 'off') n.type = 'text/later'; }))).observe(document, { childList: true, subtree: true })</script>
 <script id=off>r.push('ran')</script><script>r.push('end')</script>`, 'latin1');
 let emptyLocationRequests = 0;
-const redirectValidators = [];
+const redirectRequests = [];
 const server = http.createServer((req, res) => {
   const send = (code, type, body, more = {}) => { res.writeHead(code, { 'content-type': type, ...more }); res.end(body); };
   if (req.url === `${base}/route`) send(200, 'text/html', '<p>proxy</p>');
@@ -54,10 +54,10 @@ const server = http.createServer((req, res) => {
     send(302, 'text/plain', 'body', { location: '', 'cache-control': 'max-age=3600', 'content-length': 4 });
   }
   else if (req.url === '/changing-location') {
-    redirectValidators.push(req.headers['if-none-match']);
-    if (redirectValidators.length === 2) send(304, 'text/plain', '', { location: '' });
+    redirectRequests.push({ etag: req.headers['if-none-match'], cache: req.headers['cache-control'] });
+    if (redirectRequests.length === 2) send(304, 'text/plain', '', { location: '' });
     else send(302, 'text/plain', 'body', {
-      location: redirectValidators.length === 1 ? '/route' : '',
+      location: redirectRequests.length === 1 ? '/route' : '',
       etag: '"v1"', 'cache-control': 'max-age=3600', 'content-length': 4,
     });
   }
@@ -236,8 +236,10 @@ if (process.argv.includes('--js')) {
   </script>`);
   check('js: a 304 clearing Location triggers one unconditional retry and caches the new body',
     changed.code === 0 && changed.out.toString().trim() === '<p>direct</p>|body|body' &&
-    redirectValidators.length === 3 && redirectValidators.join('|') === '|"v1"|',
-    `${JSON.stringify(redirectValidators)} ${changed.out}${changed.err}`);
+    redirectRequests.length === 3 && redirectRequests[0].etag === undefined &&
+    redirectRequests[1].etag === '"v1"' && redirectRequests[2].etag === undefined &&
+    redirectRequests[2].cache === 'max-age=0',
+    `${JSON.stringify(redirectRequests)} ${changed.out}${changed.err}`);
   const display = await run('eval', '--html',
     '<select><button><selectedcontent></selectedcontent></button><option>A<option>B</select>', '--script', `
     const s = document.querySelector('select');
