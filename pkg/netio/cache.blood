@@ -458,6 +458,7 @@ pub fn Io.cache_try(mut io: Io, j: u32) -> bool needs { std.sys.Fs, std.sys.Net,
                 }
                 if !validators.is_empty() {
                     io.jobs[ji].validation_save = .Write
+                    io.jobs[ji].saw_mem_write = false
                     io.jobs[ji].saw_other_query = false
                     io.jobs[ji].saw_other_query_nvs = false
                     io.jobs[ji].extra.append_move(move validators)
@@ -531,10 +532,9 @@ priv fn Io.retire_variant(mut io: Io, meta: Metadata, replacement: CacheSave = .
         } else if replacement is .Discard {
             continue
         } else if pending.url == meta.url {
-            // Only a disk write can affect another partition at this URL.
-            if replacement is .Write || pending.partition == meta.partition {
-                io.jobs[i].validation_save = .Restore
-            }
+            // Memory variants are partitioned. The disk slot is shared by URL.
+            if pending.partition == meta.partition { io.jobs[i].saw_mem_write = true }
+            if replacement is .Write { io.jobs[i].validation_save = .Restore }
         } else if pending.partition == meta.partition && same_query_base(pending.url, meta.url) {
             io.jobs[i].saw_other_query = true
             if has_search_rule(meta) { io.jobs[i].saw_other_query_nvs = true }
@@ -564,7 +564,7 @@ priv fn retire_selected_variant(mut io: Io, ji: u64) needs { std.sys.Fs } {
     }
 }
 
-priv fn Io.variant_in_use(io: Io, meta: Metadata) -> bool needs { std.sys.Fs } {
+priv fn Io.variant_in_use(io: Io, meta: Metadata, check_disk: bool) -> bool needs { std.sys.Fs } {
     if io.cache.by_url.get_view(meta.url) is .Some(bucket) {
         for i in 0..bucket.len() {
             if io.cache.slots[bucket[i].to_u64()].keep is .Some(k) && variants_overlap(k.meta, meta) { return true }
@@ -575,7 +575,7 @@ priv fn Io.variant_in_use(io: Io, meta: Metadata) -> bool needs { std.sys.Fs } {
         if variants_overlap(io.jobs[i].keep[0].meta, meta) { return true }
     }
     // The competing write may already have been evicted from memory.
-    if io.cache.disk_entry(meta.url) is .Some(disk) { return variants_overlap(disk.meta, meta) }
+    if check_disk && io.cache.disk_entry(meta.url) is .Some(disk) { return variants_overlap(disk.meta, meta) }
     false
 }
 
@@ -587,6 +587,7 @@ pub fn Io.cache_revalidated(mut io: Io, j: u32, headers: Vec<Header>) needs { st
         return
     }
     let action = io.jobs[ji].validation_save
+    let check_overlap = io.jobs[ji].saw_mem_write
     // Retire disk restores and competing validations of the original key
     // before the merge can change it.
     if !(action is .Discard) { io.retire_variant(k.meta) }
@@ -600,15 +601,17 @@ pub fn Io.cache_revalidated(mut io: Io, j: u32, headers: Vec<Header>) needs { st
     k.meta.age = response_age(k.meta.headers,io.unix)
     k.meta.stored = io.unix
     if !(action is .Discard) {
-        // Different query rules may both match a third URL. In a race,
-        // serve this request but do not publish a potentially shadowing key.
-        if io.jobs[ji].saw_other_query_nvs || (io.jobs[ji].saw_other_query && has_search_rule(k.meta)) {
-            if action is .Write { io.cache.remove_disk_variant(k.meta) }
+        // Different query rules may both match a third URL.
+        let query_conflict = io.jobs[ji].saw_other_query_nvs || (io.jobs[ji].saw_other_query && has_search_rule(k.meta))
+        // A conflict can block re-storage without taking our disk slot.
+        // Retire only the selected file before rebuilding its variant key.
+        if action is .Write && (query_conflict || check_overlap) { io.cache.remove_disk_variant(k.meta) }
+        if query_conflict {
             action = .Discard
         } else if !io.cache_variant(ji, mut k.meta, headers) {
-            if action is .Write { io.cache_invalidate(k.meta.url) }
+            if action is .Write && !check_overlap { io.cache_invalidate(k.meta.url) }
             action = .Discard
-        } else if action is .Restore && io.variant_in_use(k.meta) {
+        } else if check_overlap && io.variant_in_use(k.meta, action is .Restore) {
             action = .Discard
         } else {
             io.retire_variant(k.meta, action)

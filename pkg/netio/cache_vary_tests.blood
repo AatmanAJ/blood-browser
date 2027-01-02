@@ -491,6 +491,54 @@ test "different query rules can overlap on a third URL" {
     }
 }
 
+test "a memory-only English 304 leaves the French validation in control of its disk entry" {
+    provide { std.sys.Host } {
+        for update in ["no-store", "overlap", "disjoint"] {
+            let dir = std.test.TempDir.new()?
+            defer dir.close_quiet()
+            let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
+            defer events.release()
+            let io = variant_test_io(events, dir.path())?
+            defer io.close()
+            io.config.accept_language = "en"
+            seed_variant(mut io, 3600, true, false)?
+            let en = start_validation(mut io)?
+            store_french_variant(mut io, events, VARY_URL, true)?
+            let fr = variant_job(mut io, .NoCache)?
+            assert !io.cache_try(fr)
+            let sent = io.job_headers(fr.to_u64(), false)
+            assert header_all(sent, "if-none-match") == "\"fr\""
+            io.jobs[fr.to_u64()].sent = move sent
+
+            assert io.jobs[en.to_u64()].validation_save is .Restore
+            assert !io.job_head(en, 304, "Not Modified", [], "http/1.1")
+            assert events.try_recv() is .Ok(.Head { .. })
+            assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("en")
+            assert cache_load(dir.path(), VARY_URL, 65536) is .Some(disk) && disk.bytes == std.bytes.of_str("fr")
+
+            let fields: Vec<Header> = []
+            if update == "no-store" { fields.push(Header { name: "cache-control", value: "no-store" }) }
+            else { fields.push(Header { name: "vary", value: if update == "overlap" { "" } else { "Accept-Language, X-Test" } }) }
+            assert !io.job_head(fr, 304, "Not Modified", fields, "http/1.1")
+            assert events.try_recv() is .Ok(.Head { .. })
+            assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("fr")
+            let next = variant_job(mut io, .Default)?
+            if update == "disjoint" {
+                let .Some(saved) = cache_load(dir.path(), VARY_URL, 65536) else { assert false; return }
+                assert saved.bytes == std.bytes.of_str("fr") && saved.meta.absent.contains("x-test")
+                assert io.cache_try(next)
+            } else {
+                assert cache_load(dir.path(), VARY_URL, 65536).is_none()
+                assert !io.cache_try(next) && io.jobs[next.to_u64()].keep.is_empty()
+                io.job_free(next)
+            }
+            io.config.accept_language = "en"
+            let hit = variant_job(mut io, .Default)?
+            assert io.cache_try(hit)
+        }
+    }
+}
+
 test "memory-only 304 refreshes notify earlier validations without changing the new disk owner" {
     provide { std.sys.Host } {
         for french_nvs in [false, true] {
