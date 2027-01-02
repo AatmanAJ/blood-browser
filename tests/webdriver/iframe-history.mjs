@@ -5,9 +5,18 @@ import {once} from 'node:events';
 import {createServer} from 'node:http';
 import {setTimeout as delay} from 'node:timers/promises';
 
-const inline = (origin, html) => origin + '/inline?' + new URLSearchParams({
-  doc: '<!doctype html>\n<meta charset=utf-8>\n' + html, mime: 'text/html', charset: 'UTF-8'
-});
+// Repeated fixture creation must produce the same history URL. Requests
+// can select a registered page, never supply its HTML.
+const paths = new Map();
+const pages = new Map();
+function inline(origin, html) {
+  if (!paths.has(html)) {
+    const path = '/inline/' + paths.size;
+    paths.set(html, path);
+    pages.set(path, '<!doctype html>\n<meta charset=utf-8>\n' + html);
+  }
+  return origin + paths.get(html);
+}
 const requests = [];
 const gates = new Map();
 function hold(url) {
@@ -42,7 +51,7 @@ const server = createServer(async (req, res) => {
     if (status === 'refresh') res.setHeader('refresh', '0;url=/unexpected-header');
   }
   res.setHeader('content-type', 'text/html');
-  res.end(new URL(req.url, near).searchParams.get('doc') ?? req.url);
+  res.end(pages.get(req.url) ?? '<!doctype html><meta charset=utf-8>');
 });
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
