@@ -23,7 +23,7 @@ async function until(check, message) {
   }
 }
 const server = createServer(async (req, res) => {
-  res.setHeader('cache-control', 'no-store');
+  res.setHeader('cache-control', req.url.startsWith('/cached-') ? 'public, max-age=60' : 'no-store');
   const url = 'http://' + req.headers.host + req.url;
   requests.push(url);
   const gate = gates.get(req.url.startsWith('/slow-') ? url.split('?')[0] : url);
@@ -48,9 +48,8 @@ server.listen(0, '127.0.0.1');
 await once(server, 'listening');
 const near = 'http://127.0.0.1:' + server.address().port;
 const far = 'http://localhost:' + server.address().port;
-const child = spawn(process.argv[2], ['--port=0'], {stdio: ['ignore', 'ignore', 'pipe']});
-const guard = setTimeout(() => { child.kill(); process.exit(1); }, 60000);
-let endpoint, session = '', socket, seq = 0;
+let child, endpoint, session = '', socket, seq = 0;
+const guard = setTimeout(() => { child?.kill(); process.exit(1); }, 60000);
 async function classic(path, body = {}, method = 'POST') {
   const reply = await fetch(endpoint + session + (path ? '/' + path : ''), {
     method, headers: {'content-type': 'application/json'}, signal: AbortSignal.timeout(4000),
@@ -616,12 +615,45 @@ function releaseAll() {
   gates.clear();
 }
 
-try {
+async function start(...args) {
+  child = spawn(process.argv[2], ['--port=0', ...args], {stdio: ['ignore', 'ignore', 'pipe']});
   for await (const chunk of child.stderr) {
     const match = /WebDriver listening on .*:(\d+)/.exec(chunk);
     if (match) { endpoint = 'http://127.0.0.1:' + match[1]; break; }
   }
+  session = '';
   await connect('normal');
+}
+
+async function cachedHistory() {
+  const context = (await send('browsingContext.getTree', {})).contexts[0].context;
+  const a = near + '/cached-a', b = near + '/cached-b';
+  const evaluate = expression => send('script.evaluate', {target: {context}, expression, awaitPromise: false});
+  for (const url of [a, b]) {
+    await send('browsingContext.navigate', {context, url, wait: 'complete'});
+    await evaluate('window.saved = location.href');
+  }
+  events.length = 0;
+  for (const [delta, url] of [[-1, a], [1, b]]) {
+    loads.delete(context);
+    await send('browsingContext.traverseHistory', {context, delta});
+    await until(() => loads.get(context) === url, 'cached traversal to ' + url);
+    // A network or HTTP cache hit would give us a fresh global.
+    assert.equal((await evaluate('window.saved')).result.value, url);
+  }
+  assert.deepEqual(navigationEvents(context, 'navigationFailed'), []);
+  assert.deepEqual(navigationEvents(context, 'navigationAborted'), []);
+  const starts = navigationEvents(context, 'navigationStarted');
+  assert.deepEqual(starts.map(e => e.url), [a, b]);
+  assert.ok(starts.every(e => e.navigation));
+  for (const method of ['navigationCommitted', 'load']) {
+    assert.deepEqual(navigationEvents(context, method).map(e => [e.url, e.navigation]),
+      starts.map(e => [e.url, e.navigation]));
+  }
+}
+
+try {
+  await start();
   for (const protocol of ['Classic', 'BiDi']) {
     for (const origin of [near, far]) {
       const cases = ['simple', 'nested', 'fragment', 'blank', 'insert', 'pending',
@@ -657,9 +689,14 @@ try {
     catch (e) { console.error('FAIL', name, e.stack); process.exitCode = 1; }
     finally { releaseAll(); }
   }
+  socket.close();
+  child.kill();
+  await start('--enable-back-forward-cache');
+  try { await cachedHistory(); console.log('PASS BiDi cached back and forward'); }
+  catch (e) { console.error('FAIL BiDi cached back and forward', e.stack); process.exitCode = 1; }
 } finally {
   socket?.close();
-  child.kill();
+  child?.kill();
   server.closeAllConnections();
   server.close();
   clearTimeout(guard);

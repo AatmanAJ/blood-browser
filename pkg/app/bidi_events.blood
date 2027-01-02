@@ -70,12 +70,16 @@ priv fn driver_event(mut f: Front, t: u64, method: str, v: std.json.Value) needs
                     url = j_str(frame, "url")
                     url.push(j_str(frame, "urlFragment"))
                     target = j_str(frame,"id")
-                    // The document a window begins with isn't one it went to.
-                    // An outgoing frame can commit while its replacement
-                    // is waiting for headers. Only consume its own loader.
-                    let begins = url == "about:blank" && !f.drivers[d].navigating.any({ n => n.context == target && n.loader == nav })
-                    f.drivers[d].navigating.retain { n => n.context != target || n.loader != nav }
-                    if begins && f.targets[t].id == target {
+                    // A cache restore commits the old document's loader but
+                    // belongs to the new traversal. Otherwise match the loader
+                    // so a late outgoing commit cannot consume its replacement.
+                    let restored = j_str(v, "type") == "BackForwardCacheRestore"
+                    let pending = f.drivers[d].navigating.find_index({ n => n.context == target && (restored || n.loader == nav) })
+                    if pending is .Some(index) {
+                        let started = f.drivers[d].navigating.remove(index) ?? return
+                        nav = started.loader
+                    } else if url == "about:blank" && f.targets[t].id == target {
+                        // The document a window begins with isn't one it went to.
                         f.targets[t].url = url
                         f.targets[t].begins = 2
                         let news: Vec<str> = []
