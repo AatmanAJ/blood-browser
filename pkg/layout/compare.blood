@@ -46,6 +46,8 @@ pub fn Tree.matches_layout(t:Tree, full:Tree) -> bool {
             a.parent != b.parent || a.first != b.first || a.last != b.last || a.next != b.next ||
             a.origin != b.origin || a.scroll_x != b.scroll_x || a.scroll_y != b.scroll_y ||
             a.lines_from != b.lines_from || a.lines_to != b.lines_to ||
+            a.source_from != b.source_from || a.source_to != b.source_to ||
+            a.previous_piece != b.previous_piece || a.starts_in_word != b.starts_in_word ||
             a.text_from != b.text_from || a.text_to != b.text_to { return false }
     }
     for i in 0..t.pins.len() {

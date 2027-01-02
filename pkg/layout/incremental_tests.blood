@@ -268,3 +268,22 @@ test "replacing a large subtree does not leave the old boxes in the next layout"
     assert t.boxes.len() == fresh.boxes.len()
     assert t.matches_layout(fresh)
 }
+
+test "republished first-letter pieces track source offsets after leading spaces" {
+    let d = dom.Document.new()
+    let root = d.root
+    let p = add_label(mut d,root,"p"," hello")
+    let text = d.at(p).first
+    let e = css.Engine.new(css.Media {})
+    e.set_sheets([css.parse_sheet("p{display:block;text-transform:capitalize}p::first-letter{color:red}","")])
+    let db = fonts.FontDb.new()
+    let o = Options { viewport:base.Size { w:300.0,h:120.0 },retain:true }
+    let s = e.style_all(mut d)
+    let t = run(d,s,mut db,Map.new(),o)
+    d.set_text(text,"  hello")
+    s = e.style_all(mut d)
+    t.relayout(d,s,mut db,Map.new(),o)
+    assert t.republished == 1
+    assert t.boxes[t.of_node[text.ix]].source_from == 3
+    assert t.matches_layout(run(d,s,mut db,Map.new(),o))
+}

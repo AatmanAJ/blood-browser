@@ -78,6 +78,13 @@ try {
   for (const invalid of [{}, { computedStyles: false }, { computedStyles: [1] }, { computedStyles: ['not-a-property'] }, { computedStyles: [], includePaintOrder: 'yes' }]) {
     await assert.rejects(capture(invalid), /computedStyles|includePaintOrder|Invalid parameters|invalid CSS property/);
   }
+  await page.eval(`document.body.innerHTML = '<div style="color:rgba(0,0,0,.2)">one</div><div style="color:rgba(0,0,0,.2);opacity:.5">two</div>'`);
+  {
+    const { documents: [{ nodes, layout }], strings } = await capture({ computedStyles: [], includeTextColorOpacities: true });
+    const rows = layout.nodeIndex.map((n, i) => [strings[nodes.nodeName[n]], layout.textColorOpacities[i]]);
+    assert.deepEqual(rows.slice(-4), [['DIV', 1], ['#text', 1], ['DIV', 0.5], ['#text', 1]]);
+  }
+  await page.eval("document.body.innerHTML = ''");
   // Only the document element gets a stacking context by virtue of being the root.
   await page.eval("document.body.appendChild(document.createElement('html')).textContent='nested'");
   {

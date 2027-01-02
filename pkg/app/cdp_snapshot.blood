@@ -173,7 +173,7 @@ priv fn snapshot_text(mut t: SnapLayout, h: web.Host, b: u32, fragments: [u32]) 
 
 /// Solid backgrounds and group opacity along the containing box chain.
 /// Other overlapping paint layers, images and filters aren't sampled.
-priv fn snapshot_colors(mut t: SnapLayout, mut names: HeapNames, h: web.Host, b: u32, o: SnapshotOptions) {
+priv fn snapshot_colors(mut t: SnapLayout, mut names: HeapNames, h: web.Host, b: u32, o: SnapshotOptions, element: bool) {
     let at = b
     let opacity: f32 = 1.0
     let alpha: f32 = 0.0
@@ -194,7 +194,7 @@ priv fn snapshot_colors(mut t: SnapLayout, mut names: HeapNames, h: web.Host, b:
         }
         at = x.parent
     }
-    if o.opacities { snap_item(mut t.opacities, num(opacity.to_f64())) }
+    if o.opacities { snap_item(mut t.opacities, if element { num(opacity.to_f64()) } else { "1" }) }
     if o.backgrounds {
         let white = 255.0 * (1.0 - alpha) + 0.5
         let color = ""
@@ -255,7 +255,7 @@ priv fn snapshot_layout(mut t: SnapLayout, mut names: HeapNames, mut rt: js.Runt
     snap_item(mut t.styles, "[$styles]")
     snap_number(mut t.text, snap_string(mut names, text))
     if context || n == web.root_element(rt.host.doc) { snap_number(mut t.contexts, t.rows) }
-    if o.backgrounds || o.opacities { snapshot_colors(mut t, mut names, rt.host, b, o) }
+    if o.backgrounds || o.opacities { snapshot_colors(mut t, mut names, rt.host, b, o, element) }
     if o.rects { snapshot_dom_rects(mut t, mut rt, n) }
     t.rows += 1
 }

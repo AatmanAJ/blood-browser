@@ -53,7 +53,9 @@ first letter separately under a pseudo-element.
 
 The experimental `includeBlendedBackgroundColors` and
 `includeTextColorOpacities` options
-estimate solid backgrounds and opacity along the box ancestry. They omit
+estimate solid backgrounds and opacity along the box ancestry. Text color
+opacity reports group opacity for elements and 1 for other rows. Alpha
+from CSS `color` stays in the computed color. Both estimates omit
 overlapping siblings, images and filters. The pseudo-element and script
 origin columns are empty. Snapshots can contain private form values.
 
