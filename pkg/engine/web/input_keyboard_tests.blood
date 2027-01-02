@@ -679,3 +679,42 @@ test "rich edit history visits nested template contents in serialization order" 
     """)? == "true"
     }
 }
+
+test "rich undo keeps a NUL attribute separate from a surrogate in the next text node" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<div contenteditable><span></span>tail</div>")?
+    defer p.close()
+    assert p.evaluate("""
+        const d=document.body.firstChild, nul=String.fromCharCode(0), hi=String.fromCharCode(0xd800);
+        d.firstChild.setAttribute('title',nul);
+        d.firstChild.textContent=hi;
+        const intact=()=>d.firstChild.getAttribute('title')===nul && d.firstChild.textContent===hi;
+        d.focus(); getSelection().collapse(d.lastChild,4);
+        document.execCommand('insertText',false,'x') && document.execCommand('undo') &&
+            intact() && d.lastChild.data==='tail' && document.execCommand('redo') &&
+            intact() && d.lastChild.data==='tailx'
+    """)? == "true"
+    }
+}
+
+test "rich undo keeps NULs aligned across comments, RCDATA, raw text and merged text" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<div contenteditable><!--c--><textarea></textarea><script type=text/plain></script><b></b>tail</div>")?
+    defer p.close()
+    assert p.evaluate("""
+        const d=document.body.firstChild, nul=String.fromCharCode(0), hi=String.fromCharCode(0xd800);
+        d.firstChild.data=nul;
+        d.querySelector('textarea').textContent=nul+'�';
+        d.querySelector('script').textContent=nul;
+        const b=d.querySelector('b');
+        b.setAttribute('title',nul+hi); b.append(nul,'�',hi);
+        const intact=()=>d.firstChild.data===nul && d.querySelector('textarea').textContent===nul+'�' &&
+            d.querySelector('script').textContent===nul && d.querySelector('b').getAttribute('title')===nul+hi &&
+            d.querySelector('b').textContent===nul+'�'+hi;
+        d.focus(); getSelection().collapse(d.lastChild,4);
+        document.execCommand('insertText',false,'x') && document.execCommand('undo') &&
+            intact() && d.lastChild.data==='tail' && document.execCommand('redo') &&
+            intact() && d.lastChild.data==='tailx'
+    """)? == "true"
+    }
+}

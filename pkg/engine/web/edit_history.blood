@@ -31,9 +31,10 @@ priv fn other_type(d: dom.Document, step: EditStep) -> bool {
     step.before.of_type != now || step.after.of_type != now
 }
 
-/// Keep one code unit per replacement character in serialized character
-/// data, including literal replacements. Adjacent text nodes can merge on
-/// reparse, so use document order instead of node indices.
+/// Save one unit per replacement character, including literal replacements.
+/// NUL is replaced in attributes, comments and raw text but can be dropped in
+/// ordinary text. Give it a slot too and normalize it before parsing so each
+/// slot survives, even when adjacent text nodes merge.
 priv fn snap_marks(data: dom.DomString, mut marks: Vec<u16>) {
     let u = data.units()
     let i: u64 = 0
@@ -41,7 +42,7 @@ priv fn snap_marks(data: dom.DomString, mut marks: Vec<u16>) {
         let c = u[i]
         i += 1
         if std.utf16.is_high_surrogate(c) && i < u.len() && std.utf16.is_low_surrogate(u[i]) { i += 1; continue }
-        if c == 0xFFFD || std.utf16.is_high_surrogate(c) || std.utf16.is_low_surrogate(c) { marks.push(c) }
+        if c == 0 || c == 0xFFFD || std.utf16.is_high_surrogate(c) || std.utf16.is_low_surrogate(c) { marks.push(c) }
     }
 }
 
@@ -50,8 +51,8 @@ priv fn rich_marks(d: dom.Document, top: base.NodeId) -> Vec<u16> {
     let at = html.next_serialized(d, top, top)
     while at.is_some() {
         let node = d.at(at)
-        for a in node.attrs { if a.value.contains("�") { snap_marks(d.attr_data(a), mut marks) } }
-        if has_data(node.kind) && node.text.contains("�") { snap_marks(d.data(at), mut marks) }
+        for a in node.attrs { if a.value.contains("�") || a.value.contains("\x00") { snap_marks(d.attr_data(a), mut marks) } }
+        if has_data(node.kind) && (node.text.contains("�") || node.text.contains("\x00")) { snap_marks(d.data(at), mut marks) }
         at = html.next_serialized(d, at, top)
     }
     marks
@@ -72,7 +73,7 @@ priv fn restore_rich(mut rt: js.Runtime, top: base.NodeId, marks: [u16]) needs {
         for j in 0..rt.host.doc.at(at).attrs.len() {
             if !rt.host.doc.at(at).attrs[j].value.contains("�") { continue }
             let value = restore_marks(rt.host.doc.at(at).attrs[j].value, marks, mut i)
-            if !value.raw.is_empty() { write_attr_at_owned(mut rt, at, j, move value) }
+            if !value.raw.is_empty() || value.text != rt.host.doc.at(at).attrs[j].value { write_attr_at_owned(mut rt, at, j, move value) }
         }
         if has_data(rt.host.doc.at(at).kind) && rt.host.doc.at(at).text.contains("�") {
             let value = restore_marks(rt.host.doc.at(at).text, marks, mut i)
@@ -91,7 +92,9 @@ priv fn snap(mut rt: js.Runtime, n: base.NodeId) -> Snap {
     let c = caret_spots(mut rt.host, n)
     let (a, f) = edit_ends(mut rt, n)
     let text = Element_inner_html(rt, n)
-    if text.contains("�") || text.starts_with("\x00") {
+    let nul = text.contains("\x00")
+    if text.contains("�") || nul {
+        if nul { text = text.replace("\x00", "�") }
         text = pack_rich(text, rich_marks(rt.host.doc, n))
     }
     Snap { text: move text, from: caret_index(rt.host.doc, c, a).to_u32(), to: caret_index(rt.host.doc, c, f).to_u32() }
