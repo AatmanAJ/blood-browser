@@ -1182,6 +1182,10 @@ pub fn Ctx.layout_grid(mut c:Ctx,b:u32,w:f32,h:f32,ph:f32,lo:f32,hi:f32,grows:bo
             let item_base = or_else(item_baseline(c,x),c.t.boxes[x].h)
             c.t.boxes[x].y += g.y[a.row].ascent - item_base - m.t
         }
+        if c.st(x).position is .Sticky {
+            // Retained with the solve, including when a resumed layout skips this grid.
+            c.grid_area.insert(x,base.Rect { x:c.left_edge(b) + left,y:c.top_edge(b) + top,w:cw,h:ch })
+        }
         c.t.boxes[x].col = a.col
         c.t.boxes[x].row = a.row
         c.t.boxes[x].col_span = a.cols

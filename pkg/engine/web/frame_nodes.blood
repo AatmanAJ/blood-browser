@@ -54,10 +54,9 @@ priv fn import_peer(mut rt:js.Runtime, owner:base.NodeId, source:u32, n:base.Nod
             rt.host.doc.nodes[copy.ix].cssom_style = rt.host.parked[source].doc.nodes[old.ix].cssom_style.clone()
             if rt.host.parked[source].doc.unstyled.contains(old.ix) { let _ = rt.host.doc.unstyled.insert(copy.ix) }
         }
-        if is_field(rt.host.doc, copy) && rt.host.html_api.fields.lookup((source.to_u64() << 32) | old.ix.to_u64()) is .Some(i) && rt.host.html_api.data[i].dirty {
-            let value = rt.host.html_api.data[i].value.clone()
-            field_set(mut rt.host, copy, move value, false)
-        }
+        // Graft already copied the exact raw units into the destination arena.
+        // Transfer the matching scalar value and adoption-only state once.
+        copy_peer_field(mut rt.host, source, old, copy, moving)
         if !deep { break }
         old = next_copied(rt.host.parked[source].doc,old,n)
         copy = next_copied(rt.host.doc,copy,result)

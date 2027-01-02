@@ -175,3 +175,71 @@ test "frame Attr imports preserve detached values and large live replacements" {
     """)? == "true"
     }
 }
+
+test "live form control values survive cross-frame adoption and importNode" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<iframe srcdoc='<p>child</p>'></iframe>")?
+    defer p.close()
+    p.wait(.Function("frames[0].document.querySelector('p')"), 1000)?
+    assert p.evaluate("""
+      (() => {
+        const d = frames[0].document;
+        const num = d.createElement('input');
+        num.type = 'number';
+        num.value = '800';
+        num.setCustomValidity('too big');
+        const before = num.value;
+        const imported = document.importNode(num, false);
+        document.body.appendChild(num);
+        const afterRef = num.value;
+        const afterQuery = document.querySelector('input[type=number]').value;
+        const afterMsg = document.querySelector('input[type=number]').validationMessage;
+        num.value = '950';
+        const updatedQuery = document.querySelector('input[type=number]').value;
+
+        const box = d.createElement('div');
+        const ta = d.createElement('textarea');
+        ta.value = 'hello\\nworld';
+        ta.setSelectionRange(2, 5);
+        box.appendChild(ta);
+        const importedBox = document.importNode(box, true);
+        const importedTa = importedBox.firstChild;
+        document.body.appendChild(box);
+        const movedTa = document.querySelector('textarea');
+
+        const adopted = d.createElement('input');
+        adopted.type = 'text';
+        adopted.value = 'kept';
+        const kept = document.adoptNode(adopted);
+
+        return JSON.stringify([
+          before, afterRef, afterQuery, afterMsg, updatedQuery,
+          imported.value, imported.validationMessage,
+          importedTa.value, movedTa.value, movedTa.selectionStart, movedTa.selectionEnd,
+          kept.value, adopted.value
+        ]);
+      })()
+    """)? == "\"[\\\"800\\\",\\\"800\\\",\\\"800\\\",\\\"too big\\\",\\\"950\\\",\\\"800\\\",\\\"\\\",\\\"hello\\\\nworld\\\",\\\"hello\\\\nworld\\\",2,5,\\\"kept\\\",\\\"kept\\\"]\""
+    }
+}
+
+test "cross-frame adoption keeps exact control units and selection independent of import" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<iframe srcdoc='<p>child</p>'></iframe>")?
+    defer p.close()
+    p.wait(.Function("frames[0].document.querySelector('p')"), 1000)?
+    assert p.evaluate("""
+        const d=frames[0].document, [hi,lo]='😀'.split('');
+        const i=d.createElement('input'), t=d.createElement('textarea');
+        i.defaultValue=lo; i.value=hi;
+        t.value='a'+lo+'b'; t.setSelectionRange(1,2);
+        const copy=document.importNode(i,false), kept=document.adoptNode(i);
+        document.body.appendChild(t);
+        const moved=document.querySelector('textarea');
+        const ok=kept.value===hi && kept.defaultValue===lo && i.value===hi &&
+            moved.value==='a'+lo+'b' && moved.selectionStart===1 && moved.selectionEnd===2;
+        kept.value='�';
+        ok && copy.value===hi && copy.defaultValue===lo && kept.value==='�'
+    """)? == "true"
+    }
+}
