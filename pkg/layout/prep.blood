@@ -606,15 +606,15 @@ priv fn full_width(t: str) -> str {
     out
 }
 
-/// The label of a form control as `text-transform` has it.
-pub fn label_case(t: css.TextStyle, label: str) -> str {
+/// Apply `text-transform` to a label or a piece of a longer text run.
+pub fn label_case(t: css.TextStyle, label: str, inside: bool = false) -> str {
     if t.transform is .None { return base.own(label) }
     let lang = unorm.case_language(t.lang)
     match t.transform {
         .None => base.own(label)
         .Uppercase => unorm.upper_in(label, lang)
         .Lowercase => unorm.lower_in(label, lang)
-        .Capitalize => capitalize(label, lang, false)
+        .Capitalize => capitalize(label, lang, inside)
         .FullWidth => full_width(label)
         .FullSizeKana => kana(label)
     }

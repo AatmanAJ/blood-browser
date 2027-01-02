@@ -145,13 +145,46 @@ try {
   // Isolate this stacking context so the exact Chromium layer numbers
   // don't depend on controls or compositing elsewhere in the page.
   await page.eval(`
-    document.body.innerHTML = '<section style="position:relative;z-index:2"><aside style="position:absolute;z-index:-2"></aside>mid</section>';
+    document.body.innerHTML = '<style>html::before{content:"prefix"}</style><section style="position:relative;z-index:2"><aside style="position:absolute;z-index:-2"></aside>mid</section>';
     true
   `);
   const layers = await capture({ computedStyles: [], includePaintOrder: true });
   const layerDoc = layers.documents[0];
   const layerNames = layerDoc.layout.nodeIndex.map(i => layers.strings[layerDoc.nodes.nodeName[i]]);
   assert.deepEqual(['SECTION', 'ASIDE', '#text'].map(name => layerDoc.layout.paintOrders[layerNames.indexOf(name)]), [2, 3, 2]);
+
+  await page.eval(`
+    document.body.innerHTML = '<style>p{text-transform:uppercase;font:16px monospace}div::first-letter{font-size:32px}</style><p>ß  A</p><p style="width:23px">ß  A</p><p style="width:1px;word-break:break-all">ß  A</p><div>Abc</div>';
+    true
+  `);
+  const split = await capture({ computedStyles: [] });
+  const { nodes: source, layout: lines, textBoxes: parts } = split.documents[0];
+  const textRows = lines.nodeIndex.flatMap((node, i) => source.nodeType[node] === 3 ? [i] : []);
+  const pieces = row => parts.layoutIndex.flatMap((r, i) => r === row ? [i] : []);
+  const offsets = row => pieces(row).map(i => [parts.start[i], parts.length[i]]);
+  const [plain, wrapped, broken, letter] = textRows;
+  assert.deepEqual(textRows.map(r => split.strings[source.nodeValue[lines.nodeIndex[r]]]), ['ß  A', 'ß  A', 'ß  A', 'Abc']);
+  assert.deepEqual([plain, wrapped].map(r => split.strings[lines.text[r]]), ['SS  A', 'SS  A']);
+  const blood = (await browser.conn.send('Browser.getVersion')).revision.startsWith('blood-browser ');
+  // Blink counts the two rendered S characters in the first box and
+  // restarts at the DOM offset for the space. Blood uses DOM lengths.
+  assert.deepEqual(offsets(plain), blood ? [[0, 2], [3, 1]] : [[0, 2], [1, 1], [3, 1]]);
+  assert.deepEqual(offsets(wrapped), [[0, blood ? 1 : 2], [3, 1]]);
+  assert.deepEqual(offsets(broken), [[0, 1], [0, 1], [3, 1]]);
+  const [ss, a] = pieces(wrapped).map(i => parts.bounds[i]);
+  assert.ok(ss[1] < a[1] && ss[2] > 1.8 * a[2] && a[2] > 0);
+  // Blink assigns the initial to a pseudo-element and starts the tail
+  // at zero. Blood keeps the two pieces under the original text node.
+  assert.equal(split.strings[lines.text[letter]], blood ? 'Abc' : 'bc');
+  assert.deepEqual(offsets(letter), blood ? [[0, 1], [1, 2]] : [[0, 2]]);
+  if (blood) {
+    const [initial, tail] = pieces(letter).map(i => parts.bounds[i]);
+    const [x, , width] = lines.bounds[letter];
+    assert.ok(initial[2] > 0 && initial[3] > tail[3]);
+    assert.ok(x <= initial[0] && x + width >= tail[0] + tail[2] - 0.01);
+  } else {
+    assert.ok(source.nodeName.some(i => split.strings[i] === '::first-letter'));
+  }
 
   await page.eval(`
     document.documentElement.lang = 'it';

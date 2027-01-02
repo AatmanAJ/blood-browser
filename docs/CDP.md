@@ -37,10 +37,19 @@ empty value, including an image with no current source. Document language
 comes from Content-Language metadata.
 
 Styles use the resolved values returned by `getComputedStyle`. Layout
-bounds are in document coordinates. Text box ranges count UTF-16 code
-units in the DOM text node and skip collapsed whitespace. Paint order
-numbers a layer before its children, including negative z-index layers.
-Boxes in the same layer share an index.
+bounds are in document coordinates. Paint order numbers a layer before
+its children, including negative z-index layers. Boxes in the same
+layer share an index.
+
+Use `textBoxes.start` and `length` to slice the original text node's
+`nodeValue` in UTF-16 code units. Ranges skip collapsed whitespace.
+`layout.text` includes CSS case changes and can have a different length.
+For example, an uppercase `ß` occupies one source unit even when it
+renders as `SS`. If a line break splits an expansion, both fragments
+refer to the same source character. Blood keeps `::first-letter` and
+the rest of the text under one layout row with their original offsets.
+Chromium can count the expanded glyphs in a box length and report the
+first letter separately under a pseudo-element.
 
 The experimental `includeBlendedBackgroundColors` and
 `includeTextColorOpacities` options

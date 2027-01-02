@@ -239,7 +239,7 @@ priv fn stack_items(tree: layout.Tree, doc: dom.Document, st: css.Styles, mut sc
             let top = if tree.boxes[b].parent == 0 && !doc.top_layer.is_empty() {
                 doc.top_layer.lookup(tree.boxes[b].node.ix) ?? 0
             } else { 0 }
-            let root = snapshot && tree.boxes[b].node.is_some() && doc.is_element(tree.boxes[b].node, base.atom.HTML)
+            let root = snapshot && tree.boxes[b].pseudo is .None && tree.boxes[b].node.is_some() && doc.is_element(tree.boxes[b].node, base.atom.HTML)
             let own = root || top != 0 || makes_context(tree, s, b) || preserve_depth(st,tree.boxes[b].style,s) || hides_back(st,tree.boxes[b].style)
             // DevTools numbers the root element, frames and scrolling layers
             // separately even when they need no separate paint surface.

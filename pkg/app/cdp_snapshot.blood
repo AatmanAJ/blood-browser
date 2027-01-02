@@ -139,9 +139,12 @@ priv fn snapshot_dom_rects(mut t: SnapLayout, mut rt: js.Runtime, n: base.NodeId
 
 /// Keep only the fragments of live lines. A reflow can leave old runs in
 /// the arena, and bidi text need not occur in increasing byte order.
-priv fn snapshot_fragments(tree: layout.Tree) -> Vec<Vec<u32>> {
+priv fn snapshot_fragments(tree: layout.Tree, mut split: Map<u32, Vec<u32>>) -> Vec<Vec<u32>> {
     let out: Vec<Vec<u32>> = []
-    for _b in tree.boxes { out.push([]) }
+    for b in tree.boxes {
+        if b.source_to != layout.NONE { split.push_entry(b.node.ix, out.len().to_u32()) }
+        out.push([])
+    }
     for b in tree.boxes {
         for j in b.lines_from..b.lines_to {
             let line = tree.lines[j]
@@ -162,7 +165,11 @@ priv fn snapshot_text(mut t: SnapLayout, h: web.Host, b: u32, fragments: [u32]) 
     }
     // LayoutText retains white space even when only part of it paints.
     let st: view css.Styles = h.view.styles
-    layout.label_case(st.texts[st.pool[x.style].text], h.doc.at(x.node).text)
+    let src: view str = h.doc.at(x.node).text
+    let tx: view css.TextStyle = st.texts[st.pool[x.style].text]
+    let end = std.num.min(x.source_to.to_u64(), src.len())
+    let inside = tx.transform is .Capitalize && layout.inside_word(src[..x.source_from])
+    layout.label_case(tx, src[x.source_from..end], inside)
 }
 
 /// Solid backgrounds and group opacity along the containing box chain.
@@ -218,11 +225,24 @@ priv fn snapshot_rects(h: web.Host, b: u32, fragments: [u32]) -> Vec<base.Rect> 
     out
 }
 
-priv fn snapshot_layout(mut t: SnapLayout, mut names: HeapNames, mut rt: js.Runtime, n: base.NodeId, row: i64, b: u32, context: bool, fragments: [u32], page: base.Size, o: SnapshotOptions) {
+priv fn snapshot_layout(mut t: SnapLayout, mut names: HeapNames, mut rt: js.Runtime, n: base.NodeId, row: i64, b: u32, context: bool, fragments: [Vec<u32>], split: Map<u32, Vec<u32>>, page: base.Size, o: SnapshotOptions) {
     // The initial containing block has no element style or client rect.
-    let rects = snapshot_rects(rt.host, b, fragments)
     let scroll = rt.host.view.scroll
-    let r = if b == 0 { base.Rect { x: 0.0, y: 0.0, w: page.w, h: page.h } } else { web.bounds_of(rects).offset(scroll.x, scroll.y) }
+    let text = ""
+    let r = base.Rect { x: 0.0, y: 0.0, w: page.w, h: page.h }
+    if b != 0 {
+        r = web.bounds_of(snapshot_rects(rt.host, b, fragments[b]))
+        if rt.host.view.tree.boxes[b].kind is .Text {
+            // A single DOM row owns both the first letter and its tail.
+            if split.lookup(n.ix) is .Some(pieces) {
+                for k in pieces {
+                    if k != b { r = r.union(web.bounds_of(snapshot_rects(rt.host, k, fragments[k]))) }
+                    text.push(snapshot_text(mut t, rt.host, k, fragments[k]))
+                }
+            } else { text = snapshot_text(mut t, rt.host, b, fragments[b]) }
+        }
+        r = r.offset(scroll.x, scroll.y)
+    }
     snap_number(mut t.nodes, row)
     snap_item(mut t.bounds, snapshot_rect(r))
     let styles = ""
@@ -234,7 +254,6 @@ priv fn snapshot_layout(mut t: SnapLayout, mut names: HeapNames, mut rt: js.Runt
         }
     }
     snap_item(mut t.styles, "[$styles]")
-    let text = if b != 0 && rt.host.view.tree.boxes[b].kind is .Text { snapshot_text(mut t, rt.host, b, fragments) } else { "" }
     snap_number(mut t.text, snap_string(mut names, text))
     if context || n == web.root_element(rt.host.doc) { snap_number(mut t.contexts, t.rows) }
     if o.backgrounds || o.opacities { snapshot_colors(mut t, mut names, rt.host, b, o) }
@@ -282,7 +301,8 @@ priv fn snapshot_document(c: Cdp, mut rt: js.Runtime, frame: u32, indices: Map<u
     let nodes = SnapNodes {}
     let boxes = SnapLayout {}
     let order: Vec<(u32, bool)> = if rendered { paint.paint_order(rt.host.view.tree, rt.host.doc, rt.host.view.styles) } else { [(0u32, true)] }
-    let fragments: Vec<Vec<u32>> = if !rendered { [[]] } else if order.is_empty() { [] } else { snapshot_fragments(rt.host.view.tree) }
+    let split: Map<u32, Vec<u32>> = Map.new()
+    let fragments: Vec<Vec<u32>> = if !rendered { [[]] } else if order.is_empty() { [] } else { snapshot_fragments(rt.host.view.tree, mut split) }
     let todo: Vec<(base.NodeId, i64, i64)> = [(rt.host.doc.root, -1, -1)]
     let row: i64 = 0
     while (try todo.pop()).ok() is .Some(item) {
@@ -291,7 +311,7 @@ priv fn snapshot_document(c: Cdp, mut rt: js.Runtime, frame: u32, indices: Map<u
         let b = if row == 0 { 0u32 } else if n.ix < rt.host.view.tree.of_node.len() { rt.host.view.tree.of_node[n.ix] } else { layout.NONE }
         let laid_out = b < order.len() && order[b].0 != layout.NONE
         if laid_out {
-            snapshot_layout(mut boxes, mut names, mut rt, n, row, b, order[b].1, fragments[b], page, o)
+            snapshot_layout(mut boxes, mut names, mut rt, n, row, b, order[b].1, fragments, split, page, o)
             let layer = order[b].0
             if o.paint {
                 doc.orders.push(layer)

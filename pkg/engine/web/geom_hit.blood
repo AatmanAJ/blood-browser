@@ -624,9 +624,12 @@ priv fn text_steps(h: Host, b: u32) -> Vec<(u32, u32)> {
     if x.node.is_none() { return out }
     let src: view str = h.doc.at(x.node).text
     let shown = h.view.tree.text.to_str_range(x.text_from.to_u64(), x.text_to.to_u64()) ?? ""
-    let i: u64 = 0
+    let i = x.source_from.to_u64()
+    let end = std.num.min(x.source_to.to_u64(), src.len())
+    let st: view css.Styles = h.view.styles
+    let tx: view css.TextStyle = st.texts[st.pool[x.style].text]
     let j: u64 = 0
-    while i < src.len() {
+    while i < end {
         let a = std.text.decode_char(src, i)
         out.push((i.to_u32(), x.text_from + j.to_u32()))
         if j >= shown.len() { i += a.len; continue }
@@ -635,10 +638,25 @@ priv fn text_steps(h: Host, b: u32) -> Vec<(u32, u32)> {
         let shown_space = c.c == ' ' || c.c == '\n' || c.c == '\t'
         if space && !shown_space { i += a.len; continue }
         if !space && shown_space && c.c != a.c { j += c.len; continue }
-        i += a.len
-        j += c.len
+        // Casing can expand a letter (ß → SS) or consume a combining
+        // mark. Apply the same transform as layout to the base and its
+        // marks, keeping both ends of the resulting run in DOM bytes.
+        let next = i + a.len
+        if !space && (tx.transform is .Uppercase | .Lowercase) && (a.c >= 128 || next < end && src.byte(next) >= 128) {
+            while next < end {
+                let mark = std.text.decode_char(src, next)
+                if unorm.combining_class(mark.c) == 0 { break }
+                next += mark.len
+            }
+            let mapped = layout.label_case(tx, src[i..next])
+            for _ in mapped.chars() {
+                if j >= shown.len() { break }
+                j += std.text.decode_char(shown, j).len
+            }
+        } else { j += c.len }
+        i = next
     }
-    out.push((src.len().to_u32(), x.text_from + j.to_u32()))
+    out.push((end.to_u32(), x.text_from + j.to_u32()))
     out
 }
 priv fn shown_at(steps: [(u32, u32)], byte: u32) -> u32 {
@@ -678,7 +696,7 @@ pub fn text_box_parts(h: Host, b: u32, fragments: [u32]) -> Vec<(u32, u32, base.
     let src: view str = h.doc.at(h.view.tree.boxes[b].node).text
     // Replace DOM byte positions with UTF-16 offsets once. Fragments
     // can visit them in either direction in bidirectional text.
-    let offset: u32 = 0
+    let offset = units(src[..steps[0].0])
     for i in 0..steps.len() - 1 {
         let byte = steps[i].0
         steps[i] = (offset, steps[i].1)
@@ -693,7 +711,9 @@ pub fn text_box_parts(h: Host, b: u32, fragments: [u32]) -> Vec<(u32, u32, base.
         let hi = end
         while i < hi {
             let mid = (i + hi) / 2
-            if steps[mid].1 < f.text_from { i = mid + 1 } else { hi = mid }
+            // A break can fall inside an expansion. Both fragments then
+            // describe the same source character.
+            if steps[mid + 1].1 <= f.text_from { i = mid + 1 } else { hi = mid }
         }
         while i < end && steps[i].1 < f.text_to {
             if steps[i].1 == steps[i + 1].1 { i += 1; continue }

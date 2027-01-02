@@ -67,6 +67,10 @@ pub struct LBox {
     /// Text after `white-space` and `text-transform`: `Tree.text[text_from..text_to]`.
     pub text_from: u32 = 0
     pub text_to: u32 = 0
+    /// Original DOM byte range for a ::first-letter piece. NONE means
+    /// that the box represents the entire text node.
+    pub source_from: u32 = 0
+    pub source_to: u32 = NONE
     /// Table cells: row, column and spans.
     pub row: u32 = 0
     pub col: u32 = 0

@@ -41,10 +41,14 @@ test "snapshot layers rank a context before its sorted negative children" {
     d.set_attr(near, base.atom.STYLE, "position:absolute;z-index:-1")
     d.set_attr(far, base.atom.STYLE, "position:absolute;z-index:-2")
     let engine = css.Engine.new(css.Media {})
+    engine.set_sheets([css.parse_sheet("html::before{content:'prefix'}", "")])
     let st = engine.style_all(mut d)
     let db = fonts.FontDb.new()
     let tree = layout.run(d, st, mut db, Map.new(), layout.Options { viewport: base.Size { w: 400.0, h: 300.0 } })
     let order = paint_order(tree, d, st)
+    let before = tree.boxes.find_index({ x => x.pseudo is .Before }) ?? std.u64.MAX
+    assert before < tree.boxes.len()
+    assert order[before].0 == 1 && !order[before].1
     assert order[tree.of_node[parent.ix]].0 == 2
     assert order[tree.of_node[far.ix]].0 == 3
     assert order[tree.of_node[near.ix]].0 == 4

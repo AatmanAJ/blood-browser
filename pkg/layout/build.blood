@@ -232,7 +232,7 @@ priv fn find_body(doc: dom.Document) -> base.NodeId {
 }
 
 /// A text box under `parent`. `style` is the pool index of the element whose text it is.
-priv fn add_text(mut c: Ctx, s: css.Styles, parent: u32, style: u32, node: base.NodeId, src: u32, t: str) {
+priv fn add_text(mut c: Ctx, s: css.Styles, parent: u32, style: u32, node: base.NodeId, src: u32, t: str, from: u32 = 0) {
     // White space straight in a table, a row or a group of rows is no content, not even between words or as written.
     if c.t.boxes[parent].kind is .Table | .TableGroup | .TableRow && all_space(t) { return }
     let el = c.style_of(s, style)
@@ -244,6 +244,10 @@ priv fn add_text(mut c: Ctx, s: css.Styles, parent: u32, style: u32, node: base.
     let blank = if items { all_space(t) } else { is_blank(t,s.texts[tx].white_space) }
     let flags: u32 = if blank { W_SPACE } else { 0 }
     let x = c.add_box(LBox { kind: .Text, inline_level: true, node, style }, ls, flags)
+    if node.is_some() && src != NONE {
+        c.t.boxes[x].source_from = from
+        c.t.boxes[x].source_to = from + t.len().to_u32()
+    }
     c.w[x].src = src
     c.attach(parent, x)
     if node.is_some() && c.t.of_node.len() > node.ix { c.t.of_node[node.ix] = x }

@@ -154,3 +154,59 @@ test "DOMSnapshot resolves used sizes and splits text ranges at collapsed DOM sp
         assert seen == "A😀B C"
     }
 }
+
+test "DOMSnapshot maps expanded capitals across collapsed spaces and wrapped lines" {
+    provide { jsjit.RunGenerated.Off } {
+        let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: false })
+        defer p.close()
+        let _ = p.set_content("""
+            <!doctype html><style>p{text-transform:uppercase;font:16px monospace}</style>
+            <p>ß  A</p><p style="width:23px">ß  A</p>
+            """, "https://example.test/")
+        let c = runtime_test_cdp()
+        let opts = std.json.Value.parse(r#"{"computedStyles":[]}"#)?
+        let result = std.json.Value.parse(capture_snapshot(c, mut p, opts)?)?
+        let doc = j_item(j_at(result, "documents"), 0)
+        let boxes = j_at(doc, "textBoxes")
+        let rows = j_at(boxes, "layoutIndex")
+        let bounds = j_at(boxes, "bounds")
+        assert rows.len() == 4
+        for i in 0..rows.len() {
+            let row = snap_test_at(rows, i)
+            assert snap_test_text(j_at(result, "strings"), j_at(j_at(doc, "layout"), "text"), row) == "SS  A"
+            assert snap_test_at(j_at(boxes, "start"), i) == (if i % 2 == 0 { 0 } else { 3 })
+            assert snap_test_at(j_at(boxes, "length"), i) == (if i == 0 { 2 } else { 1 })
+            assert (j_item(j_item(bounds, i), 2).as_f64() ?? 0.0) > 0.0
+        }
+        assert j_item(j_item(bounds, 0), 1).as_f64() == j_item(j_item(bounds, 1), 1).as_f64()
+        assert (j_item(j_item(bounds, 2), 1).as_f64() ?? 0.0) < (j_item(j_item(bounds, 3), 1).as_f64() ?? 0.0)
+    }
+}
+
+test "DOMSnapshot includes the first letter and tail with their original DOM offsets" {
+    provide { jsjit.RunGenerated.Off } {
+        let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: false })
+        defer p.close()
+        let _ = p.set_content("""
+            <!doctype html><style>div::first-letter{font-size:32px}</style>
+            <div>Abc</div><div>  😀bc</div><div style="text-transform:capitalize">abc</div>
+            """, "https://example.test/")
+        let c = runtime_test_cdp()
+        let opts = std.json.Value.parse(r#"{"computedStyles":[]}"#)?
+        let result = std.json.Value.parse(capture_snapshot(c, mut p, opts)?)?
+        let doc = j_item(j_at(result, "documents"), 0)
+        let boxes = j_at(doc, "textBoxes")
+        let rows = j_at(boxes, "layoutIndex")
+        let starts = j_at(boxes, "start")
+        let lengths = j_at(boxes, "length")
+        assert rows.len() == 6
+        for i in 0..rows.len() {
+            let row = snap_test_at(rows, i)
+            let text = snap_test_text(j_at(result, "strings"), j_at(j_at(doc, "layout"), "text"), row)
+            assert text == (if i == 2 || i == 3 { "  😀bc" } else { "Abc" })
+            assert row == snap_test_at(rows, i - i % 2)
+            assert snap_test_at(starts, i) == [0u64, 1, 2, 4, 0, 1][i]
+            assert snap_test_at(lengths, i) == [1u64, 2, 2, 2, 1, 2][i]
+        }
+    }
+}
