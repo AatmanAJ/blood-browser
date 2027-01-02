@@ -252,7 +252,7 @@ priv fn disk_ok(io: Io, h: Vec<Header>) -> bool {
 /// A followed redirect is saved at the head. A 304 can later change Location
 /// so the same entry needs to supply a body, even if its status is unchanged.
 priv fn missing_redirect_body(m: Metadata, job: Job) -> bool {
-    !m.body_complete && redirect_status(m.status) && job.method != "HEAD" &&
+    !m.body_complete && net.redirect_status(m.status) && job.method != "HEAD" &&
         redirect_step(m.status, m.headers, job.req.redirect).is_none()
 }
 
