@@ -114,8 +114,9 @@ priv fn driver_resize(mut c: Cdp, mut p: web.Page, v: std.json.Value) needs { js
     // fullscreenchange observes the new geometry; resize and visibilitychange
     // must in turn observe the new fullscreen element.
     let changed = apply_viewport(mut p, width, height, scale)
+    if changed { media_changed(mut c, mut p) }
     if state == "fullscreen" { p.window_fullscreen(true) }
-    if changed { notify_resize(mut c, mut p) }
+    if changed { emit_resize(mut c, mut p) }
     driver_visibility(c,mut p)
 }
 

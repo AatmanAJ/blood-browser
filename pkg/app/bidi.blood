@@ -74,6 +74,17 @@ priv fn bidi_command(mut f: Front, i: u64, id: i64, op: str, v: std.json.Value) 
         driver_send(mut f,d,i,id,t,"driver.beforeClose",v)?
         return .None
     }
+    if op == "browser.setClientWindowState" {
+        let tab = wd_string(v,"clientWindow")?
+        let target = f.targets.find_index({ t => t.live && t.tab == tab && f.drivers[d].contexts.contains(t.ctx) }) ?? fail wd_error("no such client window",tab)
+        let t = target.to_u32()
+        let result = driver_rect(mut f,d,t,op,v)?
+        if j_str(v,"state") != "fullscreen" { return .Some(result) }
+        // Wait behind driver.resize, like Classic. A page without a root
+        // publishes its fullscreen exit before acknowledging this command.
+        driver_send(mut f,d,i,id,t,op,.Null)?
+        return .None
+    }
     if op == "browsingContext.create" {
         // Wait for the new page's initial realm before answering create.
         let result = bidi_browser(mut f,i,d,op,v)?

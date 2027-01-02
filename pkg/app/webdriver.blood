@@ -55,6 +55,7 @@ priv struct DriverCall {
     opening: str = ""
     classic_navigation: bool = false
     prompt_close: bool = false
+    client_window_state: bool = false
     batch: i64 = 0
     raw: bool = false
     input: bool = false
@@ -248,7 +249,7 @@ priv fn driver_send(mut f: Front, d: u64, i: u64, id: i64, t: u32, op: str, v: s
     let deadline = std.perf.now_ns() + std.num.min(limit, 3_600_000) * 1_000_000
     let timeout = if script { "script timeout" } else { "timeout" }
     let classic_navigation = op is "POST url" | "POST refresh" | "POST back" | "POST forward"
-    f.calls.push(DriverCall { classic_navigation, prompt_close: op == "driver.beforeClose", input: op.starts_with("input."), peer: i, tag: f.peers[i].tag, target: t, seq, client: id, deadline: deadline + 500_000_000, timeout })
+    f.calls.push(DriverCall { classic_navigation, client_window_state: op == "browser.setClientWindowState", prompt_close: op == "driver.beforeClose", input: op.starts_with("input."), peer: i, tag: f.peers[i].tag, target: t, seq, client: id, deadline: deadline + 500_000_000, timeout })
     let msg = "{\"id\":$seq,\"op\":${q(op)},\"params\":${v.encode()},\"deadline\":$deadline,\"strictFiles\":${f.drivers[d].strict_files},\"implicit\":${f.drivers[d].implicit},\"strategy\":${q(f.drivers[d].strategy)}}"
     to_page(mut f, t.to_u64(), FRAME_DRIVER, s, msg)
 }
@@ -315,6 +316,12 @@ priv fn driver_frame(mut f: Front, t: u64, body: [u8]) needs { std.sys.Host, std
     if call.opening != "" {
         if j_has(r,"failure") { driver_fail(mut f,i,call.client,wd_error("session not created","Initial page failed")) }
         else { driver_reply(mut f,i,call.client,call.opening) }
+        return
+    }
+    if call.client_window_state && !j_has(r,"failure") {
+        let d = driver_index(f, f.peers[i].driver) ?? { driver_fail(mut f,i,call.client,invalid_session()); return }
+        let info = window_info(f,d,client_window(f,d,t.to_u32()))
+        driver_reply(mut f,i,call.client,info)
         return
     }
     if call.prompt_close && !j_has(r,"failure") {

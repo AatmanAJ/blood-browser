@@ -203,6 +203,12 @@ def check_fullscreen(session, page):
     script(session, "return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
     window('minimize')
     script(session, '''
+        const style = document.createElement("style");
+        style.textContent = "body { margin-left: 11px } @media (min-width: 1000px) { body { margin-left: 33px } }";
+        document.head.append(style);
+        window.margin = () => getComputedStyle(document.body).marginLeft;
+        window.beforeEntry = margin();
+        document.addEventListener("fullscreenchange", () => window.atEntry = margin(), {once: true});
         window.entry = [];
         for (const [target, name] of [[document, "fullscreenchange"], [window, "resize"],
                                       [document, "visibilitychange"]]) {
@@ -212,6 +218,8 @@ def check_fullscreen(session, page):
         }
     ''')
     rect = window('fullscreen')
+    margins = script(session, 'return [beforeEntry, atEntry, margin()]')
+    assert margins == ['11px', '33px', '33px'], margins
     entry = script(session, 'return entry')
     for name in ('fullscreenchange', 'resize', 'visibilitychange'):
         assert [name, True, rect['x'], rect['y'], rect['width'], rect['height']] in entry, entry

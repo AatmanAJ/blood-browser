@@ -176,11 +176,6 @@ priv fn bidi_browser(mut f: Front, i: u64, d: u64, op: str, v: std.json.Value) -
             for t in net_targets(f,d,[]) { out.push(window_info(f,d,client_window(f,d,t))) }
             "{\"clientWindows\":[${std.text.join(out,",")}]}"
         }
-        "browser.setClientWindowState" => {
-            let id = wd_string(v,"clientWindow")?
-            let target = f.targets.find_index({ t => t.live && t.tab == id && f.drivers[d].contexts.contains(t.ctx) }) ?? fail wd_error("no such client window",id)
-            driver_rect(mut f,d,target.to_u32(),op,v)?
-        }
         "browser.getUserContexts" => {
             let out: Vec<str> = []
             for ctx in f.drivers[d].contexts { out.push("{\"userContext\":${q(user_context(f.drivers[d],ctx))}}") }

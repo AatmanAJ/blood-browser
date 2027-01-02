@@ -59,6 +59,24 @@ def exercise(driver):
         send('storage.deleteCookies', filter=True, error='invalid argument')
         send('storage.getCookies', filter=dict(secure=1), error='invalid argument')
         assert send('storage.getCookies', filter=dict(name='example'))['cookies'][0]['sameSite'] == 'default'
+        # A fullscreen reply must agree with the page and the window inventory.
+        def current():
+            return send('browser.getClientWindows')['clientWindows'][0]
+
+        change = 'browser.setClientWindowState'
+        tab_id = current()['clientWindow']
+        normal = send(change, clientWindow=tab_id, state='normal', x=25, y=40, width=780, height=520)
+        full = send(change, clientWindow=tab_id, state='fullscreen')
+        assert full == current() and full['state'] == 'fullscreen', full
+        assert evaluate(main, 'document.fullscreen && innerWidth') == full['width']
+        assert evaluate(main, 'document.exitFullscreen().then(() => !document.fullscreen)')
+        assert current() == normal
+        assert evaluate(main, '(document.documentElement.remove(), !document.documentElement)')
+        rejected = send(change, clientWindow=tab_id, state='fullscreen')
+        assert rejected == current() == normal, (rejected, current(), normal)
+        assert evaluate(main, '!document.fullscreen && innerWidth === 780 && innerHeight === 520')
+        print('BiDi fullscreen entry, exit and rootless restoration: passed')
+
         # Page script suppression must not also kill the automation realm.
         marker = 'data:text/html,<script>globalThis.pageMarker=37</script>'
         for enabled, expected in ((False, 0), (None, 37)):
