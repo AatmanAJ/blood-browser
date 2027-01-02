@@ -394,6 +394,7 @@ if (process.argv.includes('--js')) {
 }
 await workerCleanup(bin, check);
 await depth(bin, check);
+await checkTemporalZone({ TZ: 'JST-9DST-10,M3.2.0,M11.1.0' }, 21);
 if (process.argv.includes('--js')) await registers(bin, check);
 async function checkTemporalZone(env, hour) {
   const script = `

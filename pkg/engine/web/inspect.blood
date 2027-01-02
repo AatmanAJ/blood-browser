@@ -442,8 +442,21 @@ pub fn Page.set_zone(mut p: Page, name: str) -> bool {
         }
     }
     p.host.tools.zone = .Some(zone.clone())
-    for i in 0..p.runtimes.len_linear() { p.runtimes[i].date_zone = zone.clone() }
+    p.update_runtime_zones(zone)
     true
+}
+
+priv fn Page.update_runtime_zones(mut p: Page, zone: js.date.Zone) {
+    for i in 0..p.runtimes.len_linear() { p.runtimes[i].date_zone = zone.clone() }
+}
+
+/// Like operator-supplied zone files, host rules must be saved by Intl
+/// formatters even if the page later changes zones.
+pub fn Page.set_host_rules(mut p: Page, rules: js.date.Zone) {
+    let zone = rules.clone()
+    zone.configured = true
+    p.host.tools.zone = .Some(zone.clone())
+    p.update_runtime_zones(zone)
 }
 
 /// A local file or folder for an `<input>`. Waits for it.
