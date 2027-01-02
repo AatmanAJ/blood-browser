@@ -111,3 +111,46 @@ test "DOMSnapshot flattens open and closed roots, links frames and reads live fo
         assert selected.len() == 1 && snap_test_text(strings, j_at(nodes, "nodeValue"), snap_test_at(selected, 0) + 1) == "two"
     }
 }
+
+test "DOMSnapshot resolves used sizes and splits text ranges at collapsed DOM spaces" {
+    provide { jsjit.RunGenerated.Off } {
+        let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: false })
+        defer p.close()
+        let _ = p.set_content("""
+            <!doctype html><html lang=it><body><main style="width:400px">
+            <article style="width:50%;margin:auto;transform:translateX(25%)"><div style="height:20px"></div></article>
+            <p>   A😀B   C</p></main>
+            """, "https://example.test/")
+        let c = runtime_test_cdp()
+        let opts = std.json.Value.parse(r#"{"computedStyles":["width","height","margin-left","transform"]}"#)?
+        let result = std.json.Value.parse(capture_snapshot(c, mut p, opts)?)?
+        let doc = j_item(j_at(result, "documents"), 0)
+        let strings = j_at(result, "strings")
+        let names = j_at(j_at(doc, "nodes"), "nodeName")
+        let tree = j_at(doc, "layout")
+        let rows = j_at(tree, "nodeIndex")
+        assert j_num(doc, "contentLanguage", 0.0) == -1.0
+        let found = false
+        for i in 0..rows.len() {
+            if snap_test_text(strings, names, snap_test_at(rows, i)) != "ARTICLE" { continue }
+            let style = j_item(j_at(tree, "styles"), i)
+            assert snap_test_text(strings, style, 0) == "200px"
+            assert snap_test_text(strings, style, 1) == "20px"
+            assert snap_test_text(strings, style, 2) == "100px"
+            assert snap_test_text(strings, style, 3) == "matrix(1, 0, 0, 1, 50, 0)"
+            found = true
+        }
+        assert found
+        let boxes = j_at(doc, "textBoxes")
+        let starts = j_at(boxes, "start")
+        let lengths = j_at(boxes, "length")
+        let seen = ""
+        for i in 0..starts.len() {
+            let start = snap_test_at(starts, i)
+            let length = snap_test_at(lengths, i)
+            assert start >= 3 && (start + length <= 8 || start == 10 && length == 1)
+            seen.push(web.units_slice("   A😀B   C", start.to_u32(), (start + length).to_u32()))
+        }
+        assert seen == "A😀B C"
+    }
+}

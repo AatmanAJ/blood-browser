@@ -142,8 +142,63 @@ try {
   assert.equal(textBoxes.layoutIndex.reduce((n, index, i) => n + (index === text ? textBoxes.length[i] : 0), 0), 4);
   const { node } = await page.send('DOM.describeNode', { backendNodeId: nodes.backendNodeId[id('high')] });
   assert.equal(node.nodeName, 'DIV');
+  // Isolate this stacking context so the exact Chromium layer numbers
+  // don't depend on controls or compositing elsewhere in the page.
+  await page.eval(`
+    document.body.innerHTML = '<section style="position:relative;z-index:2"><aside style="position:absolute;z-index:-2"></aside>mid</section>';
+    true
+  `);
+  const layers = await capture({ computedStyles: [], includePaintOrder: true });
+  const layerDoc = layers.documents[0];
+  const layerNames = layerDoc.layout.nodeIndex.map(i => layers.strings[layerDoc.nodes.nodeName[i]]);
+  assert.deepEqual(['SECTION', 'ASIDE', '#text'].map(name => layerDoc.layout.paintOrders[layerNames.indexOf(name)]), [2, 3, 2]);
+
+  await page.eval(`
+    document.documentElement.lang = 'it';
+    document.body.innerHTML = \`
+      <p>   A😀B</p><p> a   b  c  </p>
+      <div style="width:400px"><article style="width:50%;height:auto;margin:0 auto;transform:translateX(25%)"><div style="height:20px"></div></article></div>
+      <img><button disabled onclick="void 0"></button><fieldset disabled><input></fieldset>
+      <div contenteditable><strong>edited</strong></div>
+      <section><iframe srcdoc="<title>unslotted</title><p>live but unpainted</p>"></iframe></section>
+    \`;
+    document.querySelector('section').attachShadow({mode:'open'}).innerHTML='<b></b>'; true
+  `);
+  for (let i = 0; i < 100 && !(await page.eval("document.querySelector('iframe').contentDocument?.title === 'unslotted'")); i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  const extra = await capture({ computedStyles: ['width', 'height', 'margin-left', 'transform'], includePaintOrder: true });
+  const [outer, unslotted] = extra.documents;
+  assert.equal(extra.documents.length, 2);
+  assert.equal(extra.strings[unslotted.title], 'unslotted');
+  assert.ok(unslotted.nodes.nodeValue.some(i => extra.strings[i] === 'live but unpainted'));
+  assert.deepEqual(unslotted.layout.bounds, [[0, 0, 0, 0]]);
+  assert.equal(unslotted.contentWidth, 0);
+  assert.equal(unslotted.contentHeight, 0);
+  assert.equal(outer.contentLanguage, -1);
+  const index = name => outer.nodes.nodeName.findIndex(i => extra.strings[i] === name);
+  assert.equal(index('IFRAME'), -1);
+  assert.deepEqual(outer.nodes.contentDocumentIndex.index, []);
+  assert.equal(rare(outer.nodes.currentSourceURL, index('IMG')), -1);
+  const clickable = name => outer.nodes.isClickable.index.includes(index(name));
+  assert.ok(index('BUTTON') >= 0 && !clickable('BUTTON'));
+  assert.ok(index('INPUT') >= 0 && !clickable('INPUT'));
+  assert.ok(clickable('STRONG'));
+  const article = outer.layout.nodeIndex.indexOf(index('ARTICLE'));
+  assert.deepEqual(outer.layout.styles[article].map(i => extra.strings[i]), ['200px', '20px', '100px', 'matrix(1, 0, 0, 1, 50, 0)']);
+  const ranges = text => {
+    const row = outer.layout.text.findIndex(i => extra.strings[i] === text);
+    assert.ok(row >= 0, text);
+    const boxes = outer.textBoxes;
+    return boxes.layoutIndex.flatMap((r, i) => r === row ? [[boxes.start[i], boxes.length[i]]] : []);
+  };
+  assert.deepEqual(ranges('   A😀B'), [[3, 4]]);
+  assert.deepEqual(ranges(' a   b  c  '), [[1, 2], [5, 2], [8, 1]]);
+  await page.eval(`document.head.innerHTML = '<meta http-equiv="Content-Language" content="fr">'; true`);
+  const metadata = await capture({ computedStyles: [] });
+  assert.equal(metadata.strings[metadata.documents[0].contentLanguage], 'fr');
   await page.send('DOMSnapshot.disable');
-  console.log('DOMSnapshot: schema, live state, frames, shadow DOM, text, scroll and stacking passed');
+  console.log('DOMSnapshot: schema, live state, frames, shadow DOM, text, scroll, styles, metadata and stacking passed');
 } finally {
   await browser.close();
 }

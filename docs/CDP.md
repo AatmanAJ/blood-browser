@@ -29,12 +29,21 @@ const { documents, strings } = await session.send('DOMSnapshot.captureSnapshot',
 
 The first document belongs to the target. Follow
 `nodes.contentDocumentIndex` to child frames. Open and closed shadow trees
-are flattened, including slot assignments. All documents share the string
-table. A string index of `-1` means an empty value. Layout bounds are in
-document coordinates and text box ranges count UTF-16 code units.
+are flattened, including slot assignments. A live frame whose owner has
+no matching slot still appears in `documents` without an owner row.
+Its DOM is available and its layout has just a zero-sized document row.
+All documents share the string table. A string index of `-1` means an
+empty value, including an image with no current source. Document language
+comes from Content-Language metadata.
 
-Paint order groups boxes drawn by the same stacking item. The experimental
-`includeBlendedBackgroundColors` and `includeTextColorOpacities` options
+Styles use the resolved values returned by `getComputedStyle`. Layout
+bounds are in document coordinates. Text box ranges count UTF-16 code
+units in the DOM text node and skip collapsed whitespace. Paint order
+numbers a layer before its children, including negative z-index layers.
+Boxes in the same layer share an index.
+
+The experimental `includeBlendedBackgroundColors` and
+`includeTextColorOpacities` options
 estimate solid backgrounds and opacity along the box ancestry. They omit
 overlapping siblings, images and filters. The pseudo-element and script
 origin columns are empty. Snapshots can contain private form values.
