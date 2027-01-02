@@ -264,7 +264,7 @@ pub fn Io.job_headers(mut io: Io, ji: u64, h2: bool) -> Vec<net.Header> {
     if io.jobs[ji].req.cookies is .Some(own) { cookie = own.clone() }
     request_headers(HeaderInput {
         url: io.jobs[ji].url, req: io.jobs[ji].req, method: io.jobs[ji].method, config: io.config, page: io.jobs[ji].page
-        rel: io.jobs[ji].rel, origin, cookie, h2, extra: io.jobs[ji].extra
+        rel: io.jobs[ji].rel, origin, cookie, h2, extra: io.jobs[ji].extra, cache_validation: io.jobs[ji].cache_validation
     })
 }
 
