@@ -323,14 +323,14 @@ priv fn set_control_value(mut rt: js.Runtime, n: base.NodeId, move v: dom.DomStr
 pub fn HTMLTextAreaElement_text_length(rt: js.Runtime, this: base.NodeId) -> u32 { html_units(textarea_value_text(rt, this)) }
 
 priv fn radio_group(d: dom.Document, n: base.NodeId) -> Vec<base.NodeId> {
-    let name: view str = ha(d, n, "name")
-    if name == "" { return [n] }
+    let name = d.attr_bytes(n, base.atom.NAME)
+    if name.is_empty() { return [n] }
     let top = html_tree_root(d, n)
     let owner = form_owner(d, n)
     let nodes: Vec<base.NodeId> = []
     let at = top
     while at.is_some() {
-        if d.is_element(at, base.atom.INPUT) && ha(d, at, "name") == name && input_type(d, at) == "radio" && form_owner(d, at) == owner {
+        if d.is_element(at, base.atom.INPUT) && d.attr_bytes(at, base.atom.NAME) == name && input_type(d, at) == "radio" && form_owner(d, at) == owner {
             nodes.push(at)
         }
         at = d.next_in(at, top)

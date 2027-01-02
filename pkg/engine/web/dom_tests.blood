@@ -817,3 +817,30 @@ test "a detached slot taking a manual assignment leaves named distribution uncha
         """, "s1m1|m0")?
     }
 }
+
+test "exact units distinguish radio groups and explicit label targets" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<form><input type=radio><input type=radio><label></label></form>", """
+        const [a,b,l]=doc.forms[0].children, hi=String.fromCharCode(0xd800);
+        a.name=hi; b.name='�'; a.checked=true; b.checked=true;
+        const both=a.checked && b.checked;
+        b.name=hi; b.checked=true;
+        a.id='�'; b.id=hi; l.htmlFor=hi;
+        const match=l.control===b && doc.getElementById(hi)===b && b.labels[0]===l;
+        l.htmlFor='�';
+        J(both,a.checked,b.checked,match,l.control===a)
+        """, "true,false,true,true,true")?
+    }
+}
+
+test "exact units survive TrustedScript direct and indirect eval" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("", """
+        const policy=trustedTypes.createPolicy('identity',{createScript:s=>s});
+        const script=policy.createScript("'"+String.fromCharCode(0xd800)+"'");
+        const ordinary={toString:()=>script.toString()};
+        J(script.toString().charCodeAt(1),eval(script).charCodeAt(0),
+          (0,eval)(script).charCodeAt(0),eval(ordinary)===ordinary)
+        """, "55296,55296,55296,true")?
+    }
+}

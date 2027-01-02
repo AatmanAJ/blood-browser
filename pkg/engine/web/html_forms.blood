@@ -35,7 +35,7 @@ priv fn labelable(d: dom.Document, n: base.NodeId) -> bool {
 }
 pub fn HTMLLabelElement_control(d: dom.Document, this: base.NodeId) -> base.NodeId {
     if has_html(d, this, "for") {
-        let n = html_by_id(d, this, ha(d, this, "for"))
+        let n = NonElementParentNode_get_element_by_id(d, this, d.dom_attr(this, base.atom.FOR))
         if labelable(d, n) { return n }
     } else {
         let at = d.at(this).first
