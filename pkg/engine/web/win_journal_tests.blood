@@ -151,11 +151,33 @@ test "history reports only the documents replaced by a joint traversal" {
         p.wait(.Load, 2000)?
         let _ = p.evaluate("a.removeAttribute('srcdoc'); b.removeAttribute('srcdoc'); history.pushState({}, '', '#top'); 1")?
         let first = p.host.view.frames.get(p.host.doc.find(p.host.doc.root, base.atom.IFRAME).ix)?
-        p.host.travel(0, -1)
-        assert p.make_journeys().is_empty()
-        p.host.travel(0, -2)
-        let loads = p.make_journeys()
-        assert loads.len() == 2 && loads.contains(first) && !loads.contains(p.top)
+        let .Some(same) = p.prepare_journey(0, -1) else { assert false; return }
+        assert same.targets.len() == 1 && same.targets[0].doc == p.top && !same.targets[0].replace
+        p.apply_journey(same)
+        let .Some(plan) = p.prepare_journey(0, -2) else { assert false; return }
+        assert plan.targets.len() == 2 && plan.targets.any({ t => t.doc == first })
+        assert !plan.targets.any({ t => t.doc == p.top || !t.replace })
+        p.apply_journey(plan)
         assert p.evaluate("[a.contentDocument.URL,b.contentDocument.URL]")? == "[\"about:srcdoc\",\"about:srcdoc\"]"
+    }
+}
+
+test "history discards a nested refresh before replacing its ancestor" {
+    provide { jsjit.RunGenerated.Off } {
+        let p = input_page("<iframe id=a srcdoc='original'></iframe>")?
+        defer p.close()
+        p.wait(.Load, 2000)?
+        let _ = p.evaluate("a.removeAttribute('srcdoc'); 1")?
+        p.wait(.Function("a.contentDocument.readyState === 'complete'"), 2000)?
+        let _ = p.evaluate("var leaf = a.contentDocument.createElement('iframe'); leaf.srcdoc='child'; a.contentDocument.body.append(leaf); 1")?
+        p.wait(.Function("leaf.contentDocument.readyState === 'complete'"), 2000)?
+        let _ = p.evaluate("leaf.removeAttribute('srcdoc'); 1")?
+        let .Some(plan) = p.prepare_journey(0, -2) else { assert false; return }
+        assert plan.targets.len() == 1 && plan.discarded.len() == 1
+        assert plan.targets[0].entry.url == "about:srcdoc" && p.host.page_history(0).1 == 2
+        let child = plan.discarded[0]
+        p.host.view_at(child) { v => v.refresh = .Some((0.0, "https://events.test/old", NavigationSource {})) }
+        p.apply_journey(plan)
+        assert p.take_refresh(child).is_none() && p.host.page_history(0).1 == 0
     }
 }

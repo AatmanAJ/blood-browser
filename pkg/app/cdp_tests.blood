@@ -1097,5 +1097,20 @@ test "history starts a child load even before the outgoing frame commits" {
         assert history_to(mut c, mut p, 0)? == child
         assert c.nav.is_none() && c.frames[1].pending_request != 0
         assert c.frames[1].pending_loader != c.frames[1].loader
+
+        // A failed request leaves the cursor and the document ready to retry.
+        let pending = net.ReqId { raw: c.frames[1].pending_request }
+        let loader = c.frames[1].pending_loader.clone()
+        finish_frame_request(mut c, mut p, pending, .None)
+        assert c.frames[1].failed_loader == loader && p.host.page_history(0).1 == 1
+        p.host.enter(c.frames[1].doc)
+        assert p.host.view.arrival is .Auto
+        p.host.enter(p.top)
+        assert history_to(mut c, mut p, 0)? == child
+        assert c.frames[1].pending_request != 0 && c.frames[1].pending_loader != loader
+        // Forward selects the displayed document and cancels the older Back.
+        let _ = history_to(mut c, mut p, 1)?
+        assert c.frames[1].pending_request == 0 && c.frames[1].traversal.is_none()
+        assert p.host.page_history(0).1 == 1
     }
 }

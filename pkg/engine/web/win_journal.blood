@@ -443,19 +443,34 @@ priv fn has_place(h: Host, context: u32, window: u32) -> bool {
     d < h.documents() && !frame_view(h, d).retired
 }
 
-/// Return the outgoing documents that need a new load. A controller must
-/// start these even when the outgoing frame has yet to commit.
-pub fn Page.make_journeys(mut p: Page) -> Vec<u32> needs { jsjit.RunGenerated } {
-    let loads: Vec<u32> = []
+/// The documents affected by a joint step, including those staying in the
+/// same document. A controller can check all replacements before moving.
+pub struct Destination {
+    pub doc: u32
+    pub replace: bool
+    pub entry: Showing
+}
+
+pub struct Journey {
+    window: u32
+    pub from: u64
+    pub to: u64
+    pub targets: Vec<Destination> = []
+    pub discarded: Vec<u32> = []
+}
+
+pub fn Page.make_journeys(mut p: Page) needs { jsjit.RunGenerated } {
     let all = std.mem.take(mut p.host.travels)
-    for t in all { journey(mut p, t.0, t.1, t.2, mut loads) }
-    loads
+    for t in all {
+        let .Some(plan) = p.prepare_journey(t.0, t.1, t.2) else { continue }
+        p.apply_journey(plan)
+    }
 }
 
 /// Make the journeys that scripts and clients asked for. True when there were any.
 priv fn run_travels(mut p: Page) -> bool needs { jsjit.RunGenerated } {
     if p.host.travels.is_empty() { return false }
-    let _ = p.make_journeys()
+    p.make_journeys()
     true
 }
 
@@ -466,8 +481,8 @@ priv fn may_send(h: Host, by: u32, context: u32, window: u32) -> bool {
     is_under(h, frame_current(h, context), by)
 }
 
-priv fn journey(mut p: Page, window: u32, delta: i64, by: u32, mut loads: Vec<u32>) needs { jsjit.RunGenerated } {
-    let .Some(j) = p.host.journals.lookup(window) else { return }
+pub fn Page.prepare_journey(mut p: Page, window: u32, delta: i64, by: u32 = NO_SLOT) -> Option<Journey> needs { jsjit.RunGenerated } {
+    let .Some(j) = p.host.journals.lookup(window) else { return .None }
     // Steps of frames that have gone don't count.
     let to = j.at
     let left = delta
@@ -483,37 +498,65 @@ priv fn journey(mut p: Page, window: u32, delta: i64, by: u32, mut loads: Vec<u3
             to += 1
         }
     }
-    if !fits || to == j.at { return }
+    if !fits || to == j.at { return .None }
     let changed: Vec<u32> = []
     for i in std.num.min(to, j.at)..std.num.max(to, j.at) {
         let c = j.steps[i].context
         if has_place(p.host, c, window) && !changed.contains(c) { changed.push(c) }
     }
-    if changed.any({ c => !may_send(p.host, by, c, window) }) { return }
-    if !ask_pages(mut p, j, changed, window, to) { return }
-    if p.host.journals.index_of_opt(window) is .Some(k) { p.host.journals.with_value_mut(k, { mut x => { x.previous = x.at; x.at = to } }) }
+    if changed.any({ c => !may_send(p.host, by, c, window) }) { return .None }
+    // A replacement takes its entire old subtree with it. Determine all
+    // replacements first, independent of the order of the joint steps.
+    let plan = Journey { window, from: j.at, to }
+    let candidates: Vec<Destination> = []
+    let replacing: Vec<u32> = []
     for c in changed {
         let .Some(e) = j.entry(c, to) else { continue }
         let doc = if c == window { p.host.window_doc(c) } else { frame_current(p.host, c) }
         if doc == NO_SLOT { continue }
-        if e.doc != doc { loads.push(doc) }
-        arrive_at(mut p, doc, e)
+        if e.doc != doc { replacing.push(doc) }
+        candidates.push(Destination { doc, replace: e.doc != doc, entry: e.to_owned() })
+    }
+    for target in move candidates {
+        if replacing.any({ other => other != target.doc && is_under(p.host, target.doc, other) }) {
+            plan.discarded.push(target.doc)
+        } else { plan.targets.push(move target) }
+    }
+    if !ask_pages(mut p, j, plan.targets, to) { return .None }
+    .Some(move plan)
+}
+
+pub fn Page.apply_journey(mut p: Page, plan: Journey) needs { jsjit.RunGenerated } {
+    if p.host.journals.index_of_opt(plan.window) is .Some(k) {
+        p.host.journals.with_value_mut(k, { mut x => { x.previous = x.at; x.at = plan.to } })
+    }
+    for doc in plan.discarded { p.host.view_at(doc) { v => v.refresh = .None } }
+    for target in plan.targets { arrive_at(mut p, target.doc, target.entry) }
+}
+
+/// A navigation failed before replacing its document. A later traversal
+/// or history write must not be undone by its late failure.
+pub fn Host.cancel_journey(mut h: Host, window: u32, from: u64, to: u64) {
+    if h.journals.index_of_opt(window) is .Some(k) {
+        h.journals.with_value_mut(k, { mut j => {
+            if j.at == to && j.previous == from && from <= j.steps.len() { j.at = from }
+        } })
     }
 }
 
 /// Before anything moves, the documents that go somewhere hear `navigate`, and the page itself may stay. Their
 /// scroll positions are kept with the entries they leave.
-priv fn ask_pages(mut p: Page, j: Journal, changed: [u32], window: u32, to: u64) -> bool needs { jsjit.RunGenerated } {
+priv fn ask_pages(mut p: Page, j: Journal, targets: [Destination], to: u64) -> bool needs { jsjit.RunGenerated } {
     let back = p.host.at
     let stay = false
-    for c in changed {
-        let .Some(e) = j.entry(c, to) else { continue }
-        let doc = if c == window { p.host.window_doc(c) } else { frame_current(p.host, c) }
-        if doc == NO_SLOT || frame_view(p.host, doc).scripts.realm == NO_SLOT { continue }
+    for target in targets {
+        let doc = target.doc
+        let c = target.entry.context
+        if frame_view(p.host, doc).scripts.realm == NO_SLOT { continue }
         p.host.enter(doc)
         journal_scroll(mut p.host)
         p.host.stay = false
-        let _ = dispatch(mut p, .AskTravel { url: e.url.clone(), slot: if j.own_step(c, to) is .Some(i) { i + 1 } else { 0 }, same: e.doc == doc })
+        let _ = dispatch(mut p, .AskTravel { url: target.entry.url.clone(), slot: if j.own_step(c, to) is .Some(i) { i + 1 } else { 0 }, same: !target.replace })
         if p.host.stay { stay = true }
         p.host.enter(back)
         if stay { return false }

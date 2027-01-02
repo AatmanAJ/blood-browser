@@ -81,7 +81,7 @@ test "a page that is loaded again goes back to where it was scrolled before it h
 
 priv fn take_steps(mut p: Page, delta: i64) needs { jsjit.RunGenerated } {
     p.host.travel(0, delta)
-    let _ = p.make_journeys()
+    p.make_journeys()
 }
 
 test "entries of one document stay in it after a reload and after coming back from another page" {
@@ -226,13 +226,13 @@ test "a page that the history loads again goes back to where it was scrolled" {
         assert p.evaluate("document.title")? == "\"next 0\""
         assert p.evaluate("history.scrollRestoration = '$next_mode'; scrollTo(0, 800); scrollY")? == "800"
         p.host.travel(0, -1)
-        let _ = p.make_journeys()
+        p.make_journeys()
         answer_reload(mut p, html)
         p.wait(.Load, 2000)?
         assert p.evaluate("scrollY + ' ' + document.title")? == "\"$want $want\""
 
         p.host.travel(0, 1)
-        let _ = p.make_journeys()
+        p.make_journeys()
         answer_reload(mut p, next_html, next_url)
         p.wait(.Load, 2000)?
         assert p.evaluate("scrollY + ' ' + document.title")? == "\"$forward next $forward\""

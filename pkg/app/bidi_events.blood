@@ -128,7 +128,7 @@ priv fn driver_event(mut f: Front, t: u64, method: str, v: std.json.Value) needs
             let params = "{\"context\":\"$target\",\"navigation\":${if nav == "" { "null" } else { q(nav) }},\"timestamp\":$now,\"url\":${q(url)}}"
             bidi_emit(mut f, t, "browsingContext.$name", params)
         }
-        "Page.frameStoppedLoading" | "Driver.navigationFailed" => {
+        "Page.frameStoppedLoading" | "Driver.navigationFailed" | "Driver.navigationAborted" => {
             let id = j_str(v,"frameId")
             let index = f.drivers[d].navigating.find_index({ n => n.context == id && (method == "Page.frameStoppedLoading" || n.loader == j_str(v,"loaderId")) }) ?? return
             let pending = f.drivers[d].navigating.remove(index) ?? return
@@ -137,7 +137,8 @@ priv fn driver_event(mut f: Front, t: u64, method: str, v: std.json.Value) needs
                 f.drivers[d].refused.push(pending.loader.clone())
             }
             let info = "{\"context\":${q(id)},\"navigation\":${q(pending.loader)},\"timestamp\":$now,\"url\":${q(pending.url)}}"
-            bidi_emit(mut f,t,"browsingContext.navigationFailed",info)
+            let event = if method == "Driver.navigationAborted" { "browsingContext.navigationAborted" } else { "browsingContext.navigationFailed" }
+            bidi_emit(mut f, t, event, info)
         }
         "Driver.workerCreated" => {
             let item = j_at(v,"info")

@@ -16,7 +16,7 @@ priv fn same_but_fragment(a: str, b: str) -> bool {
 
 /// Start going somewhere. The old document stays until the new one's response is here. Gives the
 /// answer to `Page.navigate` when there is one already.
-priv fn navigate(mut c: Cdp, mut p: web.Page, frame: u32, url: str, referrer: str, session: u32, cmd: i64, force_load: bool = false, policy: str = "") -> Option<str> needs { jsjit.RunGenerated } fails { CdpError } {
+priv fn navigate(mut c: Cdp, mut p: web.Page, frame: u32, url: str, referrer: str, session: u32, cmd: i64, force_load: bool = false, policy: str = "", approved_traversal: bool = false) -> Option<str> needs { jsjit.RunGenerated } fails { CdpError } {
     // A client's own navigation adds to the history, whatever a script had begun.
     if session != 0 { let doc = c.frames[frame].doc; p.host.view_at(doc) { v => v.arrival = .Auto } }
     let u = std.url.parse(url) catch { std.Malformed { .. } => fail cdp_fail("Cannot navigate to invalid URL") }
@@ -25,7 +25,7 @@ priv fn navigate(mut c: Cdp, mut p: web.Page, frame: u32, url: str, referrer: st
     if frame == 0 && cmd != 0 && target is "chrome://crash" | "chrome://crash/" { assert false }
     let fid = c.frames[frame].id.clone()
     if frame != 0 {
-        if (force_load || !same_but_fragment(c.frames[frame].url,target)) && !control_leave(c,mut p,frame) {
+        if !approved_traversal && (force_load || !same_but_fragment(c.frames[frame].url,target)) && !control_leave(c,mut p,frame) {
             return .Some("{\"frameId\":\"$fid\",\"errorText\":\"net::ERR_ABORTED\"}")
         }
         let loader = c.fresh_id()
@@ -82,7 +82,7 @@ priv fn navigate(mut c: Cdp, mut p: web.Page, frame: u32, url: str, referrer: st
         // can't, and sending from here costs the page two more threads for each later message (web.Relay).
         if c.touched && p.host.tools.out is .Some(s) { send_out(mut c, s.tx) }
     }
-    if said && !c.leaving(mut p, p.top) {
+    if said && !approved_traversal && !c.leaving(mut p, p.top) {
         c.frames[0].url = p.host.doc.url.clone()
         c.failed_start(0, target, loader)
         return .Some("{\"frameId\":\"$fid\",\"errorText\":\"net::ERR_ABORTED\"}")
@@ -92,6 +92,7 @@ priv fn navigate(mut c: Cdp, mut p: web.Page, frame: u32, url: str, referrer: st
         let who = old.session
         let old_cmd = old.cmd
         let old_loader = old.loader.clone()
+        abandon_traversal(mut c, mut p, 0)
         abort_control(mut c, mut p, id)
         c.nav = .None
         request_failed(mut c, id, "net::ERR_ABORTED", true)
@@ -292,6 +293,7 @@ priv fn nav_failed(mut c: Cdp, mut p: web.Page, error: str) needs { jsjit.RunGen
     }
     if c.driver.session != 0 && error != "net::ERR_ABORTED" { c.driver.failed = base.own(error) }
     let .Some(nav) = c.nav.clone() else { return }
+    if error == "net::ERR_ABORTED" || c.nav_file { abandon_traversal(mut c, mut p, 0) }
     c.nav = .None
     c.opening = false
     let fid = c.frames[0].id.clone()
@@ -350,6 +352,7 @@ pub fn Cdp.lifecycle(mut c: Cdp, frame: u32, name: str) {
 
 /// Tell clients that `frame` shows a new document.
 pub fn Cdp.committed(mut c: Cdp, mut p: web.Page, frame: u32) {
+    if c.frames[frame].pending_request == 0 { c.frames[frame].traversal = .None }
     if frame == 0 && c.frames[0].url != web.REFUSED_URL { c.unreached = "" }
     // A document that comes back keeps its count.
     c.frames[frame].moves = if c.restoring && frame == 0 { p.host.view.scripts.moves } else { 0 }
@@ -567,24 +570,102 @@ priv fn page_wishes(mut c: Cdp, mut p: web.Page) needs { jsjit.RunGenerated } {
     }
 }
 
-/// Start the loads for this joint step directly. Script navigations in
-/// page_wishes wait for a commit, which a traversal can supersede.
-/// Classic moves by one step, so at most one child needs its load awaited.
+/// Only the request that still owns the cursor may undo a failed step.
+priv fn abandon_traversal(mut c: Cdp, mut p: web.Page, f: u32) {
+    let .Some(step) = std.mem.take(mut c.frames[f].traversal) else { return }
+    p.host.cancel_journey(c.window, step.0, step.1)
+    if c.frames[f].doc < p.host.documents() {
+        p.host.view_at(c.frames[f].doc) { v => if v.arrival is .Traverse { v.arrival = .Auto } }
+    }
+}
+
+/// A second traversal may select the document still on screen. In that
+/// case there is no new request to supersede the old one at commit.
+priv fn supersede_traversal(mut c: Cdp, mut p: web.Page, f: u32) needs { jsjit.RunGenerated } {
+    if c.frames[f].traversal.is_none() { return }
+    c.frames[f].traversal = .None
+    if c.driver.session != 0 {
+        let loader = pending_document(c, f)
+        c.emit_to(c.driver.session, "Driver.navigationAborted", "{\"frameId\":\"${c.frames[f].id}\",\"loaderId\":\"$loader\"}")
+    }
+    p.host.view_at(c.frames[f].doc) { v => v.arrival = .Auto }
+    if f == 0 {
+        if c.nav is .Some(nav) {
+            let raw = nav.req
+            abort_control(mut c, mut p, raw)
+            request_failed(mut c, raw, "net::ERR_ABORTED", true)
+            nav_failed(mut c, mut p, "net::ERR_ABORTED")
+        }
+    } else {
+        cancel_frame_request(mut c, mut p, f)
+        c.frames[f].loading = false
+        c.emit_in(f, .Page, "Page.frameStoppedLoading", "{\"frameId\":\"${c.frames[f].id}\"}")
+    }
+}
+
+/// Check every outgoing document before advancing the joint cursor. A
+/// refusal in one frame must leave its siblings at their original entries.
+priv fn check_journey(mut c: Cdp, mut p: web.Page, plan: web.Journey) needs { jsjit.RunGenerated } fails { CdpError } {
+    for target in plan.targets {
+        let f = c.frame_of_doc(target.doc)
+        if c.frames[f].doc != target.doc { fail cdp_fail("Frame detached") }
+        if !target.replace { continue }
+        if !control_leave(c, mut p, f) { fail cdp_fail("net::ERR_ABORTED") }
+    }
+    // beforeunload may have removed a sibling or tightened its policy.
+    for target in plan.targets {
+        let f = c.frame_of_doc(target.doc)
+        p.host.enter(target.doc)
+        let detached = p.host.view.retired
+        p.host.enter(p.top)
+        if detached { fail cdp_fail("Frame detached") }
+        if target.replace && f != 0 && !p.frame_may_go(target.doc, target.entry.url) {
+            let loader = c.fresh_id()
+            c.started(f, target.entry.url, loader)
+            c.failed_start(f, target.entry.url, loader)
+            fail cdp_fail("net::ERR_BLOCKED_BY_CSP")
+        }
+    }
+}
+
+/// Start each replacement directly, even if the outgoing frame has not
+/// committed yet. A Classic one-step traversal waits on its affected child.
 priv fn history_to(mut c: Cdp, mut p: web.Page, n: u64) -> str needs { jsjit.RunGenerated } fails { CdpError } {
     let (_, at) = p.host.page_history(c.window)
     if n == at { return "" }
-    p.host.travel(c.window, n.to_i64() - at.to_i64())
-    let loads = p.make_journeys()
-    let context = ""
-    for doc in loads {
-        if doc != p.top && loads.contains(p.top) { continue }
+    let .Some(plan) = p.prepare_journey(c.window, n.to_i64() - at.to_i64()) else { return "" }
+    check_journey(mut c, mut p, plan)?
+    for doc in plan.discarded {
         let f = c.frame_of_doc(doc)
-        if c.frames[f].doc != doc { continue }
+        if f != 0 { c.frames[f].go = .None; supersede_traversal(mut c, mut p, f) }
+    }
+    for target in plan.targets {
+        let f = c.frame_of_doc(target.doc)
+        supersede_traversal(mut c, mut p, f)
+    }
+    p.apply_journey(plan)
+    let context = ""
+    for target in plan.targets {
+        if !target.replace { continue }
+        let doc = target.doc
+        let f = c.frame_of_doc(doc)
         if f != 0 { context = c.frames[f].id.clone() }
+        c.frames[f].go = .None
         // A restored srcdoc already has its content.
-        if p.take_refresh(doc) is .Some(r) {
-            c.frames[f].go = .None
-            let _ = navigate(mut c, mut p, f, r.1, r.2.url, 0, 0, false, r.2.policy)?
+        let .Some(r) = p.take_refresh(doc) else { continue }
+        let result = try navigate(mut c, mut p, f, r.1, r.2.url, 0, 0, true, r.2.policy, true)
+        let error = match result {
+            .Err(e) => e.message.clone()
+            .Ok(.Some(body)) => j_str(std.json.Value.parse(body) ?? .Null, "errorText")
+            .Ok(.None) => ""
+        }
+        if error != "" {
+            p.host.cancel_journey(c.window, plan.from, plan.to)
+            p.host.view_at(doc) { v => v.arrival = .Auto }
+            fail cdp_fail(error)
+        }
+        if c.frames[f].pending_request != 0 || f == 0 && c.nav.is_some() {
+            c.frames[f].traversal = .Some((plan.from, plan.to))
         }
     }
     context
@@ -658,6 +739,7 @@ priv fn abort_control(mut c: Cdp, mut p: web.Page, raw: u64) {
 priv fn cancel_frame_request(mut c: Cdp, mut p: web.Page, frame: u32) {
     let raw = c.frames[frame].pending_request
     if raw == 0 { return }
+    abandon_traversal(mut c, mut p, frame)
     c.frames[frame].pending_request = 0
     c.frames[frame].pending_tool = 0
     abort_control(mut c, mut p, raw)
@@ -700,6 +782,8 @@ priv fn finish_frame_request(mut c: Cdp, mut p: web.Page, id: net.ReqId, respons
             return
         }
     }
+    c.frames[frame].failed_loader = loader
+    abandon_traversal(mut c, mut p, frame)
     c.frames[frame].loading = false
     c.emit_in(frame, .Page, "Page.frameStoppedLoading", "{\"frameId\":\"${c.frames[frame].id}\"}")
 }

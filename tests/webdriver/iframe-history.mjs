@@ -8,11 +8,30 @@ import {setTimeout as delay} from 'node:timers/promises';
 const inline = (origin, html) => origin + '/inline?' + new URLSearchParams({
   doc: '<!doctype html>\n<meta charset=utf-8>\n' + html, mime: 'text/html', charset: 'UTF-8'
 });
-let pending;
+const requests = [];
+const gates = new Map();
+function hold(url) {
+  const gate = {received: false, response: Promise.withResolvers()};
+  gates.set(url, gate);
+  return {get started() { return until(() => gate.received, 'request for ' + url); }, release: gate.response.resolve};
+}
+async function until(check, message) {
+  const end = Date.now() + 3000;
+  while (!(await check())) {
+    if (Date.now() > end) throw Error('Timed out waiting for ' + message);
+    await delay(10);
+  }
+}
 const server = createServer(async (req, res) => {
   res.setHeader('cache-control', 'no-store');
-  if (req.url === '/pending') { pending(); return; }
-  if (req.url.startsWith('/slow?')) await delay(250);
+  const url = 'http://' + req.headers.host + req.url;
+  requests.push(url);
+  const gate = gates.get(req.url.startsWith('/slow-') ? url.split('?')[0] : url);
+  if (gate) {
+    gate.received = true;
+    const status = await gate.response.promise;
+    if (status === 'disconnect') { res.destroy(); return; }
+  }
   res.setHeader('content-type', 'text/html');
   res.end(new URL(req.url, near).searchParams.get('doc') ?? req.url);
 });
@@ -23,10 +42,10 @@ const far = 'http://localhost:' + server.address().port;
 const child = spawn(process.argv[2], ['--port=0'], {stdio: ['ignore', 'ignore', 'pipe']});
 const guard = setTimeout(() => { child.kill(); process.exit(1); }, 60000);
 let endpoint, session = '', socket, seq = 0;
-async function classic(path, body = {}) {
-  const reply = await fetch(endpoint + session + '/' + path, {
-    method: 'POST', headers: {'content-type': 'application/json'}, signal: AbortSignal.timeout(4000),
-    body: JSON.stringify(body)
+async function classic(path, body = {}, method = 'POST') {
+  const reply = await fetch(endpoint + session + (path ? '/' + path : ''), {
+    method, headers: {'content-type': 'application/json'}, signal: AbortSignal.timeout(4000),
+    body: method === 'POST' ? JSON.stringify(body) : undefined
   });
   const {value} = await reply.json();
   if (!reply.ok) throw Error(path + ': ' + JSON.stringify(value));
@@ -35,6 +54,8 @@ async function classic(path, body = {}) {
 
 const loads = new Map();
 const aborted = new Map();
+const domReady = new Map();
+const started = new Map();
 function send(method, params) {
   const id = ++seq;
   return new Promise((resolve, reject) => {
@@ -43,6 +64,8 @@ function send(method, params) {
       const reply = JSON.parse(data);
       if (reply.method === 'browsingContext.load') loads.set(reply.params.context, reply.params.url);
       if (reply.method === 'browsingContext.navigationAborted') aborted.set(reply.params.context, reply.params.url);
+      if (reply.method === 'browsingContext.domContentLoaded') domReady.set(reply.params.context, reply.params.url);
+      if (reply.method === 'browsingContext.navigationStarted') started.set(reply.params.context, reply.params.url);
       if (reply.id !== id) return;
       clearTimeout(timer);
       if (reply.error) reject(Error(reply.error));
@@ -54,10 +77,10 @@ function send(method, params) {
 
 async function run(context, protocol, origin, scenario) {
   const bidi = protocol === 'BiDi';
-  const content = scenario === 'nested' ? '<iframe src="/leaf"></iframe>' : '';
-  const page = n => inline(origin, '<p>frame ' + n + '</p>' + content +
+  const page = n => inline(origin, '<p>frame ' + n + '</p>' +
+    (scenario === 'nested' ? '<iframe src="/leaf' + n + '"></iframe>' : '') +
     (scenario === (n === 1 ? 'slow-back' : 'slow-forward') ?
-      `<script>document.write('<img src="/slow?' + Math.random() + '">')</script>` : ''));
+      `<script>document.write('<img src="/slow-${n}?' + Math.random() + '">')</script>` : ''));
   const first = scenario === 'srcdoc' ? 'about:srcdoc' : page(1);
   const next = scenario === 'pending' ? origin + '/pending' : scenario === 'fragment' ? first + '#foo' : page(2);
   const sibling = scenario === 'two' ? origin + '/other' : 'about:blank';
@@ -91,12 +114,12 @@ async function run(context, protocol, origin, scenario) {
   const frame = (await tree()).children.find(f => f.url === first).context;
   // The old URL remains in getTree until the response commits. In the
   // pending case only an actual load event proves that Back took effect.
-  const started = scenario === 'pending' && new Promise(resolve => { pending = resolve; });
+  const pending = scenario === 'pending' && hold(next);
   if (bidi) await execute('document.querySelector("iframe").src=' + JSON.stringify(next));
   else await classic('execute/sync', {script: 'arguments[0].src=arguments[1]', args: [element, next]});
   if (scenario === 'srcdoc') await execute('a.removeAttribute("srcdoc")');
   const extra = ['blank', 'two'].includes(scenario) ? [sibling] : [];
-  if (scenario === 'pending') await started;
+  if (pending) await pending.started;
   else await wait('navigate', url, next, ...extra);
   if (scenario === 'insert') {
     await execute('var i=document.createElement("iframe"); i.src="' + origin + '/new"; document.body.prepend(i)');
@@ -106,6 +129,34 @@ async function run(context, protocol, origin, scenario) {
     await execute('b.src="' + extra[0] + '"');
   }
   if (extra.length) await wait('sibling', url, next, ...extra);
+  if (scenario === 'nested') {
+    await until(() => loads.get(frame) === next, 'outer frame');
+    const leaf = (await tree()).children[0].children[0].context;
+    const original = origin + '/leaf2', changed = origin + '/changed';
+    await send('browsingContext.navigate', {context: leaf, url: changed, wait: 'complete'});
+    if (bidi) {
+      // Cross both steps at once. While the outer response is held, the
+      // outgoing leaf must neither navigate nor request its old document.
+      const outer = hold(first);
+      const mark = requests.length;
+      started.delete(leaf);
+      await travel(-2);
+      await outer.started;
+      assert.equal((await tree()).children[0].children[0].url, changed);
+      assert.ok(!started.has(leaf));
+      outer.release();
+      await until(() => loads.get(frame) === first, 'restored outer frame');
+      assert.equal((await tree()).children[0].children[0].url, origin + '/leaf1');
+      assert.ok(!requests.slice(mark).includes(original));
+      return;
+    }
+    for (const [command, expected] of [['back', original], ['forward', changed], ['back', original]]) {
+      await classic(command);
+      const child = (await tree()).children[0].children[0];
+      assert.equal(child.context, leaf);
+      assert.equal(child.url, expected);
+    }
+  }
   if (scenario === 'mixed') await navigate(url + '#top');
   if (scenario === 'bounds') {
     await travel(0);
@@ -118,17 +169,25 @@ async function run(context, protocol, origin, scenario) {
     const stage = back ? 'back' : 'forward';
     if (!bidi && scenario === 'selected') await classic('frame', {id: 0});
     loads.delete(frame);
-    const start = performance.now();
     if (bidi) await travel(direction * (['two', 'mixed'].includes(scenario) ? 2 : 1));
-    else await classic(stage);
-    const elapsed = performance.now() - start;
+    else if (scenario === 'slow-' + stage) {
+      const slow = hold(origin + (back ? '/slow-1' : '/slow-2'));
+      domReady.delete(frame);
+      let returned = false;
+      const command = classic(stage).then(() => { returned = true; });
+      await slow.started;
+      await until(() => domReady.get(frame) === (back ? first : next), 'DOM readiness');
+      const early = returned;
+      slow.release();
+      await command;
+      assert.ok(!early, stage + ' returned before load');
+    } else await classic(stage);
     const top = scenario === 'mixed' && !back ? url + '#top' : url;
     const wanted = back ? first : next;
     await wait(stage, top, wanted, ...(back && scenario === 'two' ? [sibling] : extra));
     assert.equal((await tree()).children.find(f => f.url === wanted).context, frame);
     if (scenario === 'pending') assert.equal(aborted.get(frame), next);
     if (!bidi) {
-      if (scenario === 'slow-' + stage) assert.ok(elapsed >= 240, stage + ' returned in ' + Math.round(elapsed) + ' ms');
       assert.equal(await script('return document.URL'), top);
       await classic('frame', {id: element});
       assert.deepEqual(await script('return [document.URL,document.readyState]'), [wanted, 'complete']);
@@ -137,16 +196,112 @@ async function run(context, protocol, origin, scenario) {
   }
 }
 
+async function connect(pageLoadStrategy) {
+  const info = await classic('session', {capabilities: {alwaysMatch: {
+    webSocketUrl: true, pageLoadStrategy, unhandledPromptBehavior: {beforeUnload: 'dismiss'}
+  }}});
+  session = '/session/' + info.sessionId;
+  socket = new WebSocket(info.capabilities.webSocketUrl);
+  await once(socket, 'open');
+  await send('session.subscribe', {events: ['browsingContext.load', 'browsingContext.navigationAborted',
+    'browsingContext.navigationStarted', 'browsingContext.domContentLoaded']});
+}
+
+async function exercise(name) {
+  const context = (await send('browsingContext.getTree', {})).contexts[0].context;
+  const first = inline(name === 'CSP' ? far : near, name + ' A' +
+    (name === 'eager' ? `<script>document.write('<img src="/slow-eager?' + Math.random() + '">')</script>` : ''));
+  const next = inline(near, name + ' B');
+  const top = name === 'reverse top';
+  const navigate = (context, url) => send('browsingContext.navigate', {context, url, wait: 'complete'});
+  const travel = delta => send('browsingContext.traverseHistory', {context, delta});
+  const tree = async () => (await send('browsingContext.getTree', {root: context})).contexts[0];
+  const evaluate = async (context, expression) => {
+    const answer = await send('script.evaluate', {target: {context}, expression, awaitPromise: false});
+    assert.equal(answer.type, 'success');
+  };
+  await navigate(context, top ? first : inline(near, '<iframe src="' + first + '"></iframe>'));
+  const frame = top ? context : (await tree()).children[0].context;
+  await navigate(frame, next);
+  const current = async () => (top ? await tree() : (await tree()).children[0]).url;
+
+  if (name === 'dismiss' || name === 'CSP') {
+    if (name === 'dismiss') {
+      await evaluate(frame, "addEventListener('beforeunload', e => e.preventDefault(), {once:true})");
+      await send('input.performActions', {context: frame, actions: [{type: 'key', id: 'activation',
+        actions: [{type: 'keyDown', value: 'a'}, {type: 'keyUp', value: 'a'}]}]});
+      await assert.rejects(travel(-1), /unknown error/);
+    } else {
+      await evaluate(context, `const meta = document.createElement('meta');
+        meta.httpEquiv='Content-Security-Policy'; meta.content="frame-src 'self'"; document.head.append(meta)`);
+      await assert.rejects(classic('back'), /ERR_BLOCKED_BY_CSP/);
+    }
+    assert.equal(await current(), next);
+    await assert.rejects(travel(1), /no such history entry/);
+    if (name === 'CSP') await assert.rejects(travel(-1), /unknown error/);
+    else {
+      await classic('back');
+      assert.equal(await current(), first);
+      await classic('forward');
+      assert.equal(await current(), next);
+    }
+    return;
+  }
+
+  const gate = hold(name === 'eager' ? near + '/slow-eager' : first);
+  loads.delete(frame);
+  domReady.delete(frame);
+  if (name.startsWith('reverse')) {
+    aborted.delete(frame);
+    await travel(-1);
+    await gate.started;
+    await travel(1);
+    gate.release();
+    await until(() => aborted.get(frame) === first, 'superseded traversal to abort');
+    assert.equal(await current(), next);
+    await classic('back');
+    assert.equal(await current(), first);
+    await classic('forward');
+    assert.equal(await current(), next);
+    return;
+  }
+  const back = classic('back');
+  if (name === 'eager' || name === 'none') {
+    await gate.started;
+    await back;
+    assert.ok(!loads.has(frame));
+    assert.equal(await current(), name === 'none' ? next : first);
+    if (name === 'eager') assert.equal(domReady.get(frame), first);
+    gate.release();
+    await until(() => loads.get(frame) === first, 'eventual load');
+    return;
+  }
+  const failure = assert.rejects(back, /unknown error/);
+  await gate.started;
+  if (name === 'detached') await evaluate(context, 'document.querySelector("iframe").remove()');
+  if (name === 'superseded') await travel(1);
+  if (name === 'failed') gate.release('disconnect');
+  await failure;
+  if (name === 'failed') {
+    gates.delete(first);
+    assert.equal(await current(), next);
+    await assert.rejects(travel(1), /no such history entry/);
+    await classic('back');
+    assert.equal(await current(), first);
+  }
+}
+
+function releaseAll() {
+  for (const gate of gates.values()) gate.response.resolve();
+  gates.clear();
+}
+
 try {
   for await (const chunk of child.stderr) {
     const match = /WebDriver listening on .*:(\d+)/.exec(chunk);
     if (match) { endpoint = 'http://127.0.0.1:' + match[1]; break; }
   }
-  const info = await classic('session', {capabilities: {alwaysMatch: {webSocketUrl: true}}});
-  session = '/session/' + info.sessionId;
-  socket = new WebSocket(info.capabilities.webSocketUrl);
-  await once(socket, 'open');
-  await send('session.subscribe', {events: ['browsingContext.load', 'browsingContext.navigationAborted']});
+  await connect('normal');
   for (const protocol of ['Classic', 'BiDi']) {
     for (const origin of [near, far]) {
       const cases = ['simple', 'nested', 'fragment', 'blank', 'insert', 'pending',
@@ -158,9 +313,20 @@ try {
           (await send('browsingContext.getTree', {})).contexts[0].context;
         try { await run(context, protocol, origin, scenario); console.log('PASS', name); }
         catch (e) { console.error('FAIL', name, e.message); process.exitCode = 1; }
-        finally { if (protocol === 'BiDi') await send('browsingContext.close', {context}); }
+        finally { releaseAll(); if (protocol === 'BiDi') await send('browsingContext.close', {context}); }
       }
     }
+  }
+  for (const name of ['reverse child', 'reverse top', 'failed', 'detached', 'superseded', 'CSP', 'dismiss', 'eager', 'none']) {
+    if (name === 'eager' || name === 'none') {
+      socket.close();
+      await classic('', {}, 'DELETE');
+      session = '';
+      await connect(name);
+    }
+    try { await exercise(name); console.log('PASS', name); }
+    catch (e) { console.error('FAIL', name, e.stack); process.exitCode = 1; }
+    finally { releaseAll(); }
   }
 } finally {
   socket?.close();
