@@ -199,7 +199,8 @@ pub fn Document.clone_attrs(mut d: Document, n: base.NodeId) -> Vec<Attr> {
     if d.nodes[n.ix].attrs.is_empty() { return [] }
     let attrs = d.nodes[n.ix].attrs.clone()
     for a in mut attrs {
-        if a.raw != 0 {
+        if d.attr_raw_len(a) == 0 { a.raw = 0 }
+        else {
             let bytes = d.raw_text[a.raw - 1].clone()
             d.raw_text.push(move bytes)
             a.raw = d.raw_text.len().to_u32()
@@ -313,7 +314,7 @@ priv fn graft_one(mut d: Document, from: Document, n: base.NodeId) -> base.NodeI
     let e: view Node = from.nodes[n.ix]
     let attrs: Vec<Attr> = Vec.with_capacity(e.attrs.len())
     for a in e.attrs {
-        let raw = if a.raw != 0 { d.raw_text.push(from.raw_text[a.raw - 1].clone()); d.raw_text.len().to_u32() } else { 0 }
+        let raw = if from.attr_raw_len(a) != 0 { d.raw_text.push(from.raw_text[a.raw - 1].clone()); d.raw_text.len().to_u32() } else { 0 }
         attrs.push(Attr {
             raw
             name: d.atoms.intern(from.atoms.text(a.name)), value: a.value.clone(), ns: a.ns
@@ -337,7 +338,7 @@ priv fn graft_one(mut d: Document, from: Document, n: base.NodeId) -> base.NodeI
             d.nodes[made.ix].text = a.value.clone()
             slot = a.raw
         } else { d.nodes[made.ix].text = e.text.clone() }
-        if slot != 0 {
+        if raw_slot_len(from, slot) != 0 {
             d.raw_text.push(from.raw_text[slot - 1].clone())
             d.nodes[made.ix].raw = d.raw_text.len().to_u32()
         }

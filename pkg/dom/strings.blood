@@ -41,10 +41,15 @@ pub fn DomString.splice(s: DomString, start: u32, end: u32, data: DomString) -> 
     DomString.from_units(out)
 }
 
-pub fn Document.has_raw(d: Document, n: base.NodeId) -> bool {
-    let slot = d.at(n).raw
-    slot != 0 && !d.raw_text[slot - 1].is_empty()
+/// A scalar overwrite empties the slot but keeps its index for reuse.
+/// Account for the bytes still stored when copying a node or attribute.
+priv fn raw_slot_len(d: Document, slot: u32) -> u64 {
+    if slot == 0 { 0 } else { d.raw_text[slot - 1].len() }
 }
+
+pub fn Document.raw_len(d: Document, n: base.NodeId) -> u64 { raw_slot_len(d, d.at(n).raw) }
+pub fn Document.attr_raw_len(d: Document, a: Attr) -> u64 { raw_slot_len(d, a.raw) }
+pub fn Document.has_raw(d: Document, n: base.NodeId) -> bool { d.raw_len(n) != 0 }
 
 /// Non-scalar CharacterData and control values share the same sparse backing.
 pub fn Document.raw_units(d: Document, n: base.NodeId) -> Vec<u16> {
@@ -118,7 +123,7 @@ pub fn DomString.slice(s: DomString, start: u32, end: u32) -> DomString {
 /// Attribute storage is independent of an input's live value. Slots are local
 /// to the document and must be copied before changing a clone.
 pub fn Document.attr_data(d: Document, a: Attr) -> DomString {
-    if a.raw == 0 || d.raw_text[a.raw - 1].is_empty() { return DomString { text: a.value.clone() } }
+    if d.attr_raw_len(a) == 0 { return DomString { text: a.value.clone() } }
     DomString.decode(d.raw_text[a.raw - 1])
 }
 

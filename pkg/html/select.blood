@@ -77,9 +77,8 @@ priv fn clone_option(mut d: dom.Document, option: base.NodeId, target: base.Node
         let name = d.at(id).name
         if ns is .Html && tag_info(name).tag is .Script | .Frame | .Iframe | .Embed | .Object { continue }
         if ns is .Svg && name == base.atom.SCRIPT { continue }
-        // A raw WTF-8 copy costs as many bytes as its UTF-8 projection.
-        let cost = 192 + d.at(id).text.len() * (if d.has_raw(id) { 2 } else { 1 })
-        for a in d.at(id).attrs { cost += 48 + a.value.len() * (if a.raw == 0 { 1 } else { 2 }) }
+        let cost = 192 + d.at(id).text.len() + d.raw_len(id)
+        for a in d.at(id).attrs { cost += 48 + a.value.len() + d.attr_raw_len(a) }
         if cost > budget {
             budget = 0
             return

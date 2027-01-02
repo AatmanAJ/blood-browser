@@ -949,3 +949,45 @@ test "HTML: selectedcontent clones preserve text units and own their attribute s
         """, "true")?
     }
 }
+
+test "HTML: reflected USVString properties convert isolated units on reads and writes" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("", """
+        const hi=String.fromCharCode(0xd800), lo=String.fromCharCode(0xdfff), img=doc.createElement('img');
+        const a=doc.createElement('a'), area=doc.createElement('area'), link=doc.createElement('link');
+        const svgA=doc.createElementNS('http://www.w3.org/2000/svg','a');
+        const pairs=[[img,'srcset'],[doc.createElement('source'),'srcset'],[link,'imageSrcset'],
+            [a,'ping'],[area,'ping'],[svgA,'ping']];
+        const reflected=pairs.every(([e,key])=>{
+            const attr=key.toLowerCase();
+            e[key]=hi;
+            if(e.getAttribute(attr)!=='�' || e[key]!=='�') return false;
+            e.setAttribute(attr,hi+'😀'+lo);
+            return e.getAttribute(attr)===hi+'😀'+lo && e[key]==='�😀�'
+        });
+        const setters=[[a,'href'],[area,'href'],[link,'href'],[doc.createElement('base'),'href'],
+            [doc.createElement('form'),'action'],[doc.createElement('input'),'formAction'],
+            [doc.createElement('button'),'formAction']];
+        const scalar=setters.every(([e,key])=>{
+            e[key]=hi;
+            return e.getAttribute(key.toLowerCase())==='�'
+        });
+        img.alt=hi;
+        reflected && scalar && img.alt===hi && img.getAttribute('alt')===hi
+        """, "true")?
+    }
+}
+
+test "HTML: selectedcontent counts only live bytes after a large scalar overwrite" {
+    provide { jsjit.RunGenerated.Off } {
+    verify_page("<select><button><selectedcontent></selectedcontent></button><option>first</option><option><span></span></option></select>", """
+        const select=doc.querySelector('select'), source=select.querySelector('option span');
+        const large='x'.repeat(9*1024*1024);
+        source.setAttribute('title','😀'[0]);
+        source.setAttribute('title',large);
+        select.selectedIndex=1;
+        const copy=select.querySelector('selectedcontent span');
+        copy!==null && copy!==source && copy.getAttribute('title')===large
+        """, "true")?
+    }
+}

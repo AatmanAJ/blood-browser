@@ -25,13 +25,13 @@ priv fn import_peer(mut rt:js.Runtime, owner:base.NodeId, source:u32, n:base.Nod
         }
         bytes += NODE_BYTES + item.text.len()
         if item.kind is .Attribute && from.attached_attr(at) is .Some(a) {
-            bytes += a.value.len() * (if a.raw == 0 { 1 } else { 2 })
+            bytes += a.value.len() + from.attr_raw_len(a)
         }
         if from.has_raw(at) { bytes += from.raw_units(at).len() * 3 }
         if rt.host.html_api.fields.lookup((source.to_u64() << 32) | at.ix.to_u64()) is .Some(i) {
             bytes += rt.host.html_api.data[i].value.len()
         }
-        for a in item.attrs { bytes += 64 + a.value.len() * (if a.raw == 0 { 1 } else { 2 }) }
+        for a in item.attrs { bytes += 64 + a.value.len() + from.attr_raw_len(a) }
         if !deep { break }
         at = next_copied(from,at,n)
     }

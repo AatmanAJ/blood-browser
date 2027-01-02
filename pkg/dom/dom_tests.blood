@@ -188,3 +188,23 @@ test "rich text escapes are prefix-free and preserve every surrogate" {
         assert decode_rich_str(bad).text == bad
     }
 }
+
+test "raw byte counts exclude cleared slots and copies omit them" {
+    let d = Document.new()
+    let value = DomString.from_units([0xD800, 65])
+    let t = d.create_text(value.text)
+    d.keep_raw(t, value)
+    assert d.raw_len(t) == 4
+    d.set_text(t, "plain")
+    assert d.raw_len(t) == 0
+    let n = d.create_element("span")
+    d.set_attr_in_owned(n, base.atom.TITLE, Namespace { ns: .None }, base.NO_ATOM, value.text.clone(), value.raw)
+    assert d.attr_raw_len(d.at(n).attrs[0]) == 4
+    assert d.set_attr_plain_owned(n, base.atom.TITLE, "plain")
+    assert d.attr_raw_len(d.at(n).attrs[0]) == 0
+    let copy = d.clone_one(n, d.root)
+    assert d.at(copy).attrs[0].raw == 0 && d.at(copy).attrs[0].value == "plain"
+    let other = Document.new()
+    let graft = other.graft(d, n)
+    assert other.at(graft).attrs[0].raw == 0 && other.at(graft).attrs[0].value == "plain"
+}
