@@ -63,6 +63,7 @@ priv struct Job {
     /// Validators and the like for this hop.
     extra: Vec<net.Header> = []
     sent: Vec<net.Header> = []
+    validation_superseded: bool = false
     validation_protocol: str = ""
     validation_headers: Vec<Header> = []
     keep: Vec<CacheKeep> = []

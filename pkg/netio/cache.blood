@@ -41,11 +41,45 @@ pub struct Cache {
 
 pub fn Cache.new(n: u64, dir: str) -> Cache { Cache { limit: n, dir: net.own(dir) } }
 
+/// Commas in quoted Cache-Control arguments are data, including after a
+/// quoted-pair escape. Return the next delimiter or the end of the field.
+priv fn directive_end(cc: str, start: u64) -> u64 {
+    let i = start
+    let quoted = false
+    while i < cc.len() {
+        let c = cc.byte(i)
+        if quoted && c == '\\' && i + 1 < cc.len() { i += 2; continue }
+        if c == '"' { quoted = !quoted }
+        if !quoted && c == ',' { break }
+        i += 1
+    }
+    i
+}
+
+priv fn cache_has(cc: str, key: str) -> bool {
+    let start: u64 = 0
+    while start < cc.len() {
+        let end = directive_end(cc, start)
+        let part = cc[start..end].trim()
+        // Only field-qualified directives count like their bare form.
+        // In particular, max-stale with a value is handled by cache_seconds.
+        if key is "private" | "no-cache" {
+            let name = part[..part.find("=") ?? part.len()].trim()
+            if std.text.eq_ignore_ascii_case(name, key) { return true }
+        } else if std.text.eq_ignore_ascii_case(part, key) { return true }
+        start = end + 1
+    }
+    false
+}
+
 /// A malformed or repeated freshness directive is not a freshness grant.
 priv fn cache_seconds(cc: str, key: str) -> Option<i64> {
     let n: Option<i64> = .None
-    for part in cc.split(",") {
-        let d = part.trim()
+    let start: u64 = 0
+    while start < cc.len() {
+        let end = directive_end(cc, start)
+        let d = cc[start..end].trim()
+        start = end + 1
         if !d.starts_with("$key=") { continue }
         if n.is_some() { return .Some(0) }
         let raw = net.own(d[key.len()+1..])
@@ -71,14 +105,14 @@ priv fn response_age(headers: Vec<Header>, now: i64) -> i64 {
 
 priv fn lifetime(headers: Vec<Header>, status: u16, now: i64) -> i64 {
     let cc = net.lower(header_all(headers,"cache-control"))
-    if header_has(cc,"no-cache") || cc.contains("no-cache=") { return 0 }
+    if cache_has(cc,"no-cache") { return 0 }
     let age = response_age(headers,now)
     let date = response_date(headers,now)
     let duration:i64 = 0
     if cache_seconds(cc,"max-age") is .Some(n) { duration = n }
     else if has_header(headers,"expires") {
         if http.parse_date(header_all(headers,"expires")) is .Some(t) { duration = t.ns/1000000000-date }
-    } else if can_estimate(status) || header_has(cc,"public") || header_has(cc,"private") {
+    } else if can_estimate(status) || cache_has(cc,"public") || cache_has(cc,"private") {
         if http.parse_date(header_all(headers,"last-modified")) is .Some(t) {
             duration = std.num.clamp((date-t.ns/1000000000)/10,0,86400)
         }
@@ -89,14 +123,14 @@ priv fn lifetime(headers: Vec<Header>, status: u16, now: i64) -> i64 {
 priv fn cache_reusable(m: Metadata, req: Request, mode: CacheMode, now: i64) -> bool {
     let response = net.lower(header_all(m.headers,"cache-control"))
     let request = net.lower(header_all(req.headers,"cache-control"))
-    if mode == .NoCache || header_has(request,"no-cache") || header_has(response,"no-cache") { return false }
+    if mode == .NoCache || cache_has(request,"no-cache") || cache_has(response,"no-cache") { return false }
     let age = m.age.saturating_add(std.num.max(now.saturating_sub(m.stored),0))
     if cache_seconds(request,"max-age") is .Some(n) && (n == 0 || age > n) { return false }
     let fresh = cache_seconds(request,"min-fresh") ?? 0
     if m.until > now.saturating_add(fresh) { return true }
-    if header_has(response,"must-revalidate") || fresh != 0 { return false }
+    if cache_has(response,"must-revalidate") || fresh != 0 { return false }
     if cache_seconds(request,"max-stale") is .Some(n) { return now.saturating_sub(m.until) <= n }
-    mode == .OnlyIfCached || mode == .ForceCache || header_has(request,"max-stale")
+    mode == .OnlyIfCached || mode == .ForceCache || cache_has(request,"max-stale")
 }
 
 priv fn cache_partition(io: Io, j: u64) -> str {
@@ -250,20 +284,11 @@ priv fn disk_ok(io: Io, h: Vec<Header>) -> bool {
     !io.config.insecure && io.config.allow_private && !has_header(h, "authorization") && !has_header(h, "cookie")
 }
 
-/// Even a field-qualified private directive keeps the whole response off disk.
-priv fn cache_private(cc: str) -> bool {
-    for part in cc.split(",") {
-        let name = part[..part.find("=") ?? part.len()].trim()
-        if std.text.eq_ignore_ascii_case(name, "private") { return true }
-    }
-    false
-}
-
 /// Build the key from the effective response and the request that selected it.
 /// A 304 may replace Vary, and its Set-Cookie has already affected the jar.
 priv fn Io.cache_variant(io: Io, ji: u64, mut meta: Metadata, incoming: Vec<Header>) -> bool {
     let cc = header_all(meta.headers, "cache-control")
-    if header_has(cc, "no-store") { return false }
+    if cache_has(cc, "no-store") { return false }
     let names: Vec<str> = []
     for key in net.lower(header_all(meta.headers, "vary")).split(",") {
         let name = key.trim()
@@ -285,7 +310,7 @@ priv fn Io.cache_variant(io: Io, ji: u64, mut meta: Metadata, incoming: Vec<Head
     }
     // Validation reuses the original body. Never promote a memory-only body,
     // even if a 304 replaces private or omits a previously stripped Set-Cookie.
-    meta.disk = meta.disk && disk_ok(io, sent) && !cache_private(cc) && !has_header(incoming, "set-cookie")
+    meta.disk = meta.disk && disk_ok(io, sent) && !cache_has(cc, "private") && !has_header(incoming, "set-cookie")
     true
 }
 
@@ -298,7 +323,7 @@ priv fn cache_redirect(status:u16,headers:Vec<Header>) -> bool {
 priv fn cache_miss(mut io:Io,j:u32) needs { std.sys.Net,std.sys.Poll } {
     let i = j.to_u64()
     let fields = header_all(io.jobs[i].req.headers,"cache-control")
-    if !io.jobs[i].cors && header_has(fields,"only-if-cached") {
+    if !io.jobs[i].cors && cache_has(fields,"only-if-cached") {
         let id = io.jobs[i].id
         io.emit_head(i,504,"Gateway Timeout",[],"cache")
         io.emit(.Done {id,bytes:[]})
@@ -403,6 +428,7 @@ pub fn Io.cache_try(mut io: Io, j: u32) -> bool needs { std.sys.Fs, std.sys.Net,
                     if h.name == "last-modified" { validators.push(Header { name: "if-modified-since", value: h.value.clone() }) }
                 }
                 if !validators.is_empty() {
+                    io.jobs[ji].validation_superseded = false
                     io.jobs[ji].extra.append_move(move validators)
                     io.jobs[ji].keep.push(move k)
                 }
@@ -462,34 +488,56 @@ priv fn Io.cache_answer(mut io: Io, j: u32, move k: CacheKeep, action: CacheSave
     io.job_free(j)
 }
 
+/// A network write or invalidation supersedes pending updates to the URL's
+/// single disk slot. Ordinary cache hits (including disk restores) do not.
+priv fn Io.supersede_validations(mut io: Io, url: str) {
+    for i in 0..io.jobs.len() {
+        if io.jobs[i].phase != .Body && !io.jobs[i].keep.is_empty() && io.jobs[i].keep[0].meta.url == url {
+            io.jobs[i].validation_superseded = true
+        }
+    }
+}
+
 pub fn Io.cache_revalidated(mut io: Io, j: u32, headers: Vec<Header>) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
     let .Ok(k) = move (try io.jobs[j.to_u64()].keep.pop()) else { io.job_fail(j, .Protocol, "missing validator"); return }
     if !matches_vary(k.meta, io.jobs[j.to_u64()].sent) {
         io.job_fail(j, .Protocol, "request no longer matches cached response")
         return
     }
-    // Another lookup can restore this variant from disk while the validator
-    // is in flight. Remove that copy before losing the original key.
-    io.cache.remove_variant(k.meta)
+    let superseded = io.jobs[j.to_u64()].validation_superseded
+    // A disk hit may have restored the original key while we waited. A
+    // newer network response, however, owns its key and must survive.
+    if !superseded { io.cache.remove_variant(k.meta) }
     let replaced:Set<str> = Set.new()
     for h in headers {
         if h.name == "content-length" || h.name == "set-cookie" || h.name == "content-encoding" { continue }
         if replaced.insert(h.name.clone()) { k.meta.headers.retain({ old => old.name != h.name }) }
         k.meta.headers.push(h.clone())
     }
-    let was_disk = k.meta.disk
-    let store = io.cache_variant(j.to_u64(), mut k.meta, headers)
-    if !store {
-        io.cache.invalidate(k.meta.url)
-    } else if was_disk && (!k.meta.disk || replaced.contains("vary") || replaced.contains("no-vary-search")) {
-        // A changed key must not leave the old file usable if the replacement
-        // exceeds the cache budget or cannot be written.
-        io.cache.remove_disk(k.meta.url)
-    }
     k.meta.until = lifetime(k.meta.headers,k.meta.status,io.unix)
     k.meta.age = response_age(k.meta.headers,io.unix)
     k.meta.stored = io.unix
+    if superseded {
+        io.cache_answer(j, move k, .Discard)
+        return
+    }
+    let store = io.cache_variant(j.to_u64(), mut k.meta, headers)
+    if !store {
+        io.cache_invalidate(k.meta.url)
+    } else {
+        io.supersede_validations(k.meta.url)
+        // Retire the old key even if the replacement exceeds the budget
+        // or cannot be written.
+        if !k.meta.disk || replaced.contains("vary") || replaced.contains("no-vary-search") {
+            io.cache.remove_disk(k.meta.url)
+        }
+    }
     io.cache_answer(j, move k, if store { .Write } else { .Discard })
+}
+
+priv fn Io.cache_invalidate(mut io: Io, url: str) needs { std.sys.Fs } {
+    io.supersede_validations(url)
+    io.cache.invalidate(url)
 }
 
 priv fn Cache.invalidate(mut cache: Cache, url: str) needs { std.sys.Fs } {
@@ -519,16 +567,17 @@ pub fn Io.cache_begin(mut io: Io, ji: u64, status: u16, reason: str, headers: Ve
         if io.jobs[ji].req.cache == .NoStore || cache_redirect(status,headers) && io.jobs[ji].req.redirect == .Manual { return }
     } else {
         if method is "OPTIONS" | "HEAD" | "TRACE" || status >= 400 { return }
+        let can_store = method is "POST" | "PATCH"
         let url = io.jobs[ji].url.text.clone()
-        io.cache.invalidate(url)
+        io.cache_invalidate(url)
         let representation = false
         for key in ["location","content-location"] {
             if header_get(headers,key) is .Some(v) && (try io.jobs[ji].url.resolve(v)) is .Ok(target) && site_rel(target,io.jobs[ji].url) == .Same {
-                io.cache.invalidate(target.text)
+                io.cache_invalidate(target.text)
                 if key == "content-location" && target.text == url { representation = true }
             }
         }
-        if !representation || status != 200 || !(method is "POST" | "PATCH") { return }
+        if !representation || status != 200 || !can_store { return }
         if io.jobs[ji].req.cache == .NoStore || cache_redirect(status,headers) && io.jobs[ji].req.redirect == .Manual { return }
     }
     if status == 206 && (!has_header(io.jobs[ji].sent,"range") || !has_header(headers,"content-range")) { return }
@@ -538,7 +587,7 @@ pub fn Io.cache_begin(mut io: Io, ji: u64, status: u16, reason: str, headers: Ve
         stored: io.unix, until: lifetime(headers, status, io.unix)
     }
     let store = io.cache_variant(ji, mut meta, headers)
-    if !store || io.jobs[ji].req.cache == .Reload { io.cache.invalidate(meta.url) }
+    if !store || io.jobs[ji].req.cache == .Reload { io.cache_invalidate(meta.url) }
     if !store { return }
     let cc = header_all(headers, "cache-control")
     if meta.until <= io.unix && cache_seconds(net.lower(cc),"max-age").is_none() && !has_header(headers, "expires") && !has_header(headers, "etag") && !has_header(headers, "last-modified") { return }
@@ -556,7 +605,11 @@ pub fn Io.cache_body(mut io: Io, j: u64, bytes: [u8]) {
 }
 
 pub fn Io.cache_end(mut io: Io, j: u64) needs { std.sys.Fs } {
-    if move (try io.jobs[j].keep.pop()) is .Ok(k) { io.cache.save(move k, .Write) }
+    if move (try io.jobs[j].keep.pop()) is .Ok(k) {
+        io.supersede_validations(k.meta.url)
+        if !k.meta.disk { io.cache.remove_disk(k.meta.url) }
+        io.cache.save(move k, .Write)
+    }
 }
 
 /// Restore without writing to disk or bypassing eviction.
@@ -569,8 +622,8 @@ priv fn restore_entry(mut cache: Cache, move item: CacheKeep) needs { std.sys.Fs
 priv fn fetch_cache_mode(r: Request) -> CacheMode {
     if r.cache == .Default {
         let cc = header_all(r.headers,"cache-control")
-        if header_has(cc,"no-store") { return .NoStore }
-        if header_has(cc,"only-if-cached") { return .OnlyIfCached }
+        if cache_has(cc,"no-store") { return .NoStore }
+        if cache_has(cc,"only-if-cached") { return .OnlyIfCached }
         for h in r.headers {
             if net.lower(h.name) is "if-modified-since" | "if-none-match" | "if-unmodified-since" | "if-match" | "if-range" { return .NoStore }
         }

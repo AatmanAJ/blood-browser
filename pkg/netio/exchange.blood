@@ -268,7 +268,7 @@ pub fn Io.job_headers(mut io: Io, ji: u64, h2: bool) -> Vec<net.Header> {
     })
     // Cookies may expire or change while the job waits for a connection.
     // Send an unconditional request if the selected variant no longer fits.
-    if !io.jobs[ji].keep.is_empty() && !matches_vary(io.jobs[ji].keep[0].meta, headers) {
+    if !io.jobs[ji].keep.is_empty() && (io.jobs[ji].validation_superseded || !matches_vary(io.jobs[ji].keep[0].meta, headers)) {
         io.jobs[ji].keep = []
         io.jobs[ji].extra.retain({ h => !(h.name is "if-none-match" | "if-modified-since") })
         headers.retain({ h => !(h.name is "if-none-match" | "if-modified-since") })
