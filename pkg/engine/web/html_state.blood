@@ -13,11 +13,6 @@ pub struct HtmlState {
     pub popovers: Vec<PopEntry> = []
     /// Fullscreen, by doc_screen.blood.
     pub screen: ScreenState = ScreenState {}
-    /// Elements scripts gave as what an ARIA attribute names, by element and attribute.
-    pub refs: Map<u64, Vec<base.NodeId>> = Map.new()
-    /// What custom elements say of themselves by `ElementInternals`, by element.
-    pub inner_aria: Map<u32, InnerAria> = Map.new()
-    ref_arrays: Map<u64, (Vec<base.NodeId>, js.Root)> = Map.new()
     /// Numbers given out by `requestVideoFrameCallback`.
     pub frame_calls: u32 = 0
     pub navigation: Option<net.Request> = .None

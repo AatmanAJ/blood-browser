@@ -160,6 +160,10 @@ pub const MAX_FRAMES: u32 = 256
 
 /// Everything about one document except the tree itself.
 pub struct View {
+    /// Elements scripts gave as what an ARIA attribute names, by element and attribute.
+    pub refs: Map<u64, Vec<base.NodeId>> = Map.new()
+    /// What custom elements say of themselves by `ElementInternals`, by element.
+    pub inner_aria: Map<u32, InnerAria> = Map.new()
     pub phase: Phase = .Empty
     /// The viewport of a phone: geom_phone.blood.
     pub phone: Option<Phone> = .None

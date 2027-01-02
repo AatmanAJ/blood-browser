@@ -3,6 +3,8 @@
 namespace web
 
 pub struct DomState {
+    /// Heap-local frozen arrays, traced only through reachable owners.
+    priv ref_arrays: Map<u64, (Vec<base.NodeId>, js.Value)> = Map.new()
     /// Dispatcher of translated promises, and the last exception that crossed worlds: dom_world.blood.
     pub crossing: u32 = 0
     pub thrown: Thrown = Thrown {}

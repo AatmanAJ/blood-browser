@@ -219,11 +219,24 @@ priv fn Alive.revive(mut a: Alive, mut rt: js.Runtime) -> bool {
         if rt.reached(o) { continue }
         if a.lives(rt.host.doc, base.NodeId { ix: x.1 }) { rt.mark_cell(o); new = true } else { a.left.push(x) }
     }
+    // Marking an array can reach wrappers (including its own owner)
+    // and activate weak maps. Let the collector drain them before sweep.
+    let arrays: Vec<js.Value> = []
+    rt.host.dom.ref_arrays.for_each { key, entry => {
+        let owner = base.NodeId { ix: (key >> 32).to_u32() }
+        if a.lives(rt.host.doc, owner) && !rt.reached(entry.1.ix()) { arrays.push(entry.1) }
+    } }
+    for array in arrays { rt.mark(array); new = true }
     new
 }
 
 /// Forget the wrappers that weren't reached, before their cells are given back.
 pub fn drop_wrappers(mut rt: js.Runtime) {
+    // JS cells can be recycled even when a DOM sweep is deferred.
+    for key in rt.host.dom.ref_arrays.keys() {
+        let .Some(entry) = rt.host.dom.ref_arrays.get_view(key) else { continue }
+        if !rt.reached(entry.1.ix()) { let _ = rt.host.dom.ref_arrays.remove(key) }
+    }
     for i in 0..rt.host.bindings.nodes.len() {
         let o = rt.host.bindings.nodes[i]
         if o != NO_OBJ && !rt.reached(o) { rt.host.bindings.nodes[i] = NO_OBJ }
@@ -360,11 +373,15 @@ priv fn pin_input(mut a: Alive, h: Host) {
             a.link(root, f.command_target)
         }
     } }
-    api.refs.for_each { k, list => { a.pin(d, base.NodeId { ix: (k >> 32).to_u32() }); for n in list { a.pin(d, n) } } }
-    api.ref_arrays.for_each { k, list => { a.pin(d, base.NodeId { ix: (k >> 32).to_u32() }); for n in list.0 { a.pin(d, n) } } }
-    api.inner_aria.for_each { k, x => {
-        a.pin(d, base.NodeId { ix: k })
-        x.refs.for_each { _, list => { for n in list { a.pin(d, n) } } }
+    // Explicit references can cross detached trees. Neither a detached
+    // cycle nor an empty reflected attribute is a native root.
+    h.view.refs.for_each { k, list => {
+        let root = a.root(d, base.NodeId { ix: (k >> 32).to_u32() })
+        for n in list { a.link(root, n) }
+    } }
+    h.view.inner_aria.for_each { k, x => {
+        let root = a.root(d, base.NodeId { ix: k })
+        x.refs.for_each { _, list => { for n in list { a.link(root, n) } } }
     } }
     api.past_names.for_each { k, n => { a.pin(d, base.NodeId { ix: k.0.to_u32() }); a.pin(d, n) } }
     for k in api.radio_lists.keys_view() { a.pin(d, base.NodeId { ix: k.0.to_u32() }) }
@@ -455,6 +472,15 @@ pub fn sweep_trees(mut rt: js.Runtime, mut a: Alive) {
         keep.push(a.lives(rt.host.doc, base.NodeId { ix: i.to_u32() }))
     }
     sweep_fields(mut rt, keep)
+    for k in rt.host.view.refs.keys() {
+        if !keep[(k >> 32).to_u32()] { let _ = rt.host.view.refs.remove(k) }
+    }
+    for k in rt.host.view.inner_aria.keys() {
+        if !keep[k] { let _ = rt.host.view.inner_aria.remove(k) }
+    }
+    for k in rt.host.dom.ref_arrays.keys() {
+        if !keep[(k >> 32).to_u32()] { let _ = rt.host.dom.ref_arrays.remove(k) }
+    }
     for k in rt.host.dom.inert.keys() {
         if !keep[k] { let _ = rt.host.dom.inert.remove(k) }
     }

@@ -80,14 +80,14 @@ priv fn ax_labels(h: web.Host) -> AxLabels {
     let d: view dom.Document = h.doc
     let out = AxLabels {}
     out.aria_ready = true
-    out.has_inner_aria = !h.html_api.inner_aria.is_empty()
+    out.has_inner_aria = !h.view.inner_aria.is_empty()
     if !out.has_inner_aria {
         for name in GLOBAL_ARIA { if d.atoms.find(name) is .Some(a) { out.global_aria.push(a) } }
         for name in OTHER_ARIA { if d.atoms.find(name) is .Some(a) { out.other_aria.push(a) } }
     }
     let word = d.atoms.find("label") ?? base.NO_ATOM
     let table = d.atoms.find("table") ?? base.NO_ATOM
-    let owns = d.atoms.find("aria-owns").is_some() || !h.html_api.inner_aria.is_empty()
+    let owns = d.atoms.find("aria-owns").is_some() || !h.view.inner_aria.is_empty()
     for i in 0..d.nodes.len() {
         let m = base.NodeId { ix: i.to_u32() }
         if !(d.at(m).kind is .Element) { continue }
