@@ -42,7 +42,8 @@ pub fn win_run_job(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> bool ne
                 let _ = fire_event(mut rt, target, name, false, false, false)
             }
             38 => mse_complete(mut rt, f)
-            39 => mse_error_task(mut rt, f)
+            39 => mse_player_task(mut rt, f, "error")
+            40 => mse_player_task(mut rt, f, "durationchange")
             33 => transition_start(mut rt, f)
             34 | 35 => transition_settle(mut rt, id, f, result)
             28 | 29 | 32 => navigation_settled(mut rt, id, f, result)

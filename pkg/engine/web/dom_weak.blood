@@ -81,7 +81,11 @@ priv fn pin_held(mut a: Alive, rt: js.Runtime) {
         let media: view HtmlMedia = h.html_api.media[i]
         if media.provider.is_object() {
             if rt.reached(media.provider.ix()) { a.pin(d, media.node) }
-        } else if media.network == 2 { a.pin(d, media.node) }
+        } else if media.network == 2 {
+            a.pin(d, media.node)
+            a.pin(d, media.candidate)
+            for candidate in media.candidates { a.pin(d, candidate.0) }
+        }
     } }
     for e in h.view.scripts.media_events { a.pin(d, e.2) }
     for w in h.html_api.decodes { if w.doc == h.at { a.pin(d, w.owner) } }
@@ -185,6 +189,7 @@ pub fn drop_wrappers(mut rt: js.Runtime, mut a: Alive) {
         if rt.host.html_api.media_ix.remove(key) is .Some(i) {
             let generation = rt.host.html_api.media[i].generation + 1
             rt.host.html_api.media[i] = HtmlMedia { generation }
+            rt.host.html_api.free_media.push(i)
         }
     }
     for i in 0..rt.host.bindings.nodes.len() {

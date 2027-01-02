@@ -196,12 +196,12 @@ test "MSE second attachment fails without disturbing the first or delivering sta
     check_html(mut rt, "a.removeAttribute('src'); a.srcObject=m; a.srcObject=other; a.error===null")?
     rt.run_jobs()?
     check_html(mut rt, "other.readyState==='open' && errors.join()==='a' && m.readyState==='open'")?
-    check_html(mut rt, "m.endOfStream('network'); v.srcObject=null; v.src=url; m.readyState==='closed'")?
+    check_html(mut rt, "m.endOfStream('network'); var networkError=v.error; v.srcObject=null; v.src=url; m.readyState==='closed'")?
     rt.run_jobs()?
     check_html(mut rt, "errors.join()==='a' && m.readyState==='open' && v.error===null")?
     check_html(mut rt, "m.endOfStream('decode'); m.readyState==='ended'")?
     rt.run_jobs()?
-    check_html(mut rt, "errors.join()==='a,v' && v.error!==null")?
+    check_html(mut rt, "errors.join()==='a,v' && v.error.code===3 && networkError.code===2")?
     }
 }
 
@@ -438,5 +438,66 @@ test "MSE child selection skips revoked URLs and respects src precedence" {
     """)?
     p.wait_for_function("opens===1 && errors===1 && direct.readyState==='open'", 2000)?
     assert p.evaluate("v.currentSrc===second && live.readyState==='open' && dead.readyState==='closed' && ignored.readyState==='closed'")? == "true"
+    }
+}
+
+test "MSE busy child fails locally and continues to the next candidate" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<video id=owner></video><video id=v><source id=a><source id=b></video>")?
+    defer p.close()
+    let _ = p.evaluate("""
+        var busy=new MediaSource(), live=new MediaSource(), log=[], url=URL.createObjectURL(live);
+        owner.srcObject=busy; a.src=URL.createObjectURL(busy); b.src=url;
+        a.onerror=()=>log.push('skip'); v.onerror=()=>log.push('failed');
+        live.onsourceopen=()=>log.push('open'); v.load(); 1
+    """)?
+    p.wait_for_function("log.includes('open')", 2000)?
+    assert p.evaluate("log.join()==='skip,open' && v.currentSrc===url && !v.error && busy.readyState==='open' && live.readyState==='open'")? == "true"
+    }
+}
+
+test "MSE durationchange is queued once per change and follows sourceended at EOS" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    html_fixture(mut rt, "<video id=v></video>")
+    check_html(mut rt, """
+        var m=new MediaSource(), log=[];
+        v.ondurationchange=()=>log.push('duration:'+v.duration);
+        m.onsourceended=()=>log.push('end'); v.srcObject=m; true
+    """)?
+    rt.run_jobs()?
+    check_html(mut rt, "m.duration=5; m.duration=5; v.duration===5 && !log.length")?
+    rt.run_jobs()?
+    check_html(mut rt, "m.endOfStream(); v.duration===0 && log.join()==='duration:5'")?
+    rt.run_jobs()?
+    check_html(mut rt, "log.join()==='duration:5,end,duration:0'")?
+    check_html(mut rt, "v.srcObject=new MediaSource(); true")?
+    rt.run_jobs()?
+    check_html(mut rt, "v.srcObject.duration=2; v.srcObject=null; true")?
+    rt.run_jobs()?
+    check_html(mut rt, "log.length===3")?
+    }
+}
+
+test "MSE collected player slots are bounded and reject stale completions" {
+    provide { jsjit.RunGenerated.Off } {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    html_fixture(mut rt, "<main></main>")
+    for _round in 0..24 {
+        let n = rt.host.doc.create_element("video")
+        let i = media_ix(mut rt.host, n)
+        let generation = rt.host.html_api.media[i].generation
+        assert i == 0 && rt.host.html_api.media.len() == 1
+        if generation > 0 {
+            media_arrived(mut rt.host, i, generation - 1, .None)
+            assert rt.host.html_api.media[i].network == 0
+        }
+        rt.collect()
+        rt.collect()
+        assert rt.host.html_api.media_ix.is_empty() && rt.host.html_api.free_media.len() == 1
+        assert rt.host.html_api.media[i].generation == generation + 1
+    }
     }
 }

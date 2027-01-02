@@ -2,7 +2,7 @@
 namespace web
 
 pub struct TimeRanges {}
-pub struct MediaError {}
+pub struct MediaError { pub code: u16 = 4 }
 
 pub fn Audio_new(mut d: dom.Document, src: Option<str>) -> base.NodeId {
     let n = d.create_element("audio")
@@ -26,10 +26,19 @@ priv fn media_network_state(h: Host, this: base.NodeId) -> u16 {
     0
 }
 pub fn HTMLMediaElement_error(mut rt: js.Runtime, this: base.NodeId) -> Handle {
-    if media_network_state(rt.host, this) == 3 { add_media_error(mut rt, MediaError {}) } else { NO_HANDLE }
+    if media_network_state(rt.host, this) != 3 { return NO_HANDLE }
+    let i = media_ix(mut rt.host, this)
+    let code = rt.host.html_api.media[i].error_code
+    add_media_error(mut rt, MediaError { code })
 }
-pub fn MediaError_code() -> u16 { 4 }
-pub fn MediaError_message() -> str { "No supported media decoder" }
+pub fn MediaError_code(rt: js.Runtime, this: Handle) -> u16 { rt.host.slots.media_error.at[this.ix].code }
+pub fn MediaError_message(rt: js.Runtime, this: Handle) -> str {
+    match MediaError_code(rt, this) {
+        2 => "Media network error"
+        3 => "Media decode error"
+        _ => "No supported media decoder"
+    }
+}
 pub fn HTMLMediaElement_seeking() -> bool { false }
 pub fn HTMLMediaElement_ended() -> bool { false }
 pub fn HTMLMediaElement_paused() -> bool { true }
@@ -108,12 +117,20 @@ pub struct HtmlMedia {
     pub generation: u64 = 0
     /// NETWORK_EMPTY, NETWORK_IDLE, NETWORK_LOADING, NETWORK_NO_SOURCE
     pub network: u16 = 0
+    pub error_code: u16 = 4
     pub url: str = ""
     pub duration: f64 = std.f64.NAN
 }
 priv fn media_ix(mut h: Host, n: base.NodeId) -> u32 {
     let key = html_key(h, n)
     if h.html_api.media_ix.get_view(key) is .Some(i) { return i.to_owned() }
+    // Never reset the generation: queued completions may still name this slot.
+    if h.html_api.free_media.pop() is .Some(i) {
+        h.html_api.media_ix.insert(key, i)
+        h.html_api.media[i].node = n
+        h.html_api.media[i].muted = has_html(h.doc, n, "muted")
+        return i
+    }
     let i = h.html_api.media.len().to_u32()
     h.html_api.media_ix.insert(key, i)
     h.html_api.media.push(HtmlMedia { node: n, muted: has_html(h.doc, n, "muted") })
@@ -396,6 +413,7 @@ priv fn next_media_source(mut h: Host, i: u32, generation: u64) {
         data_request(mut h, id)
         return
     }
+    h.html_api.media[i].error_code = 4
     h.html_api.media[i].network = 3
     if h.o.scripts { h.view.scripts.media_events.push((i, generation, n, "error")) }
 }

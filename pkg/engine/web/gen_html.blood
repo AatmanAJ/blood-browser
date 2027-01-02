@@ -3149,13 +3149,13 @@ priv fn call_html_block_7(mut rt: js.Runtime, id: u32, base: u32, argc: u32) -> 
             }
             // MediaError.code
             1909 => {
-                let _ = web.bind.this_ref(mut rt, a, web.CLS_MEDIA_ERROR, web.CLS_MEDIA_ERROR)?
-                rt.ret = web.bind.int(web.MediaError_code().to_i32())
+                let this = web.bind.this_slot(mut rt, a, web.CLS_MEDIA_ERROR, web.CLS_MEDIA_ERROR)?
+                rt.ret = web.bind.int(web.MediaError_code(rt, this).to_i32())
             }
             // MediaError.message
             1911 => {
-                let _ = web.bind.this_ref(mut rt, a, web.CLS_MEDIA_ERROR, web.CLS_MEDIA_ERROR)?
-                let r = web.MediaError_message()
+                let this = web.bind.this_slot(mut rt, a, web.CLS_MEDIA_ERROR, web.CLS_MEDIA_ERROR)?
+                let r = web.MediaError_message(rt, this)
                 rt.ret = web.bind.text(mut rt, r)
             }
             // MimeTypeArray.length

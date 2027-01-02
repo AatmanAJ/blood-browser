@@ -139,6 +139,6 @@ priv fn mse_complete(mut rt: js.Runtime, job: js.Value) needs { jsjit.RunGenerat
     mse_event(mut rt, item, "updateend")
     if invalid {
         let source = value_handle(rt, mse_slot(rt, h, SB_OWNER))
-        mse_end(mut rt, source, true)
+        mse_end(mut rt, source, 3)
     }
 }

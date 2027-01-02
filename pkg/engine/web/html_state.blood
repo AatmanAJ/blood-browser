@@ -28,6 +28,7 @@ pub struct HtmlState {
     pub decodes: Vec<DecodeWait> = []
     pub media_ix: base.WideIndex = base.WideIndex {}
     pub media: Vec<HtmlMedia> = []
+    pub free_media: Vec<u32> = []
 }
 
 pub struct FieldState {

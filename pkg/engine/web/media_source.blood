@@ -103,7 +103,14 @@ priv fn mse_require_open(mut rt: js.Runtime, h: Handle, idle: bool) needs { jsji
 pub fn MediaSource_set_duration(mut rt: js.Runtime, this: Handle, value: f64) needs { jsjit.RunGenerated } fails { js.Throw } {
     if value.is_nan() || value < 0.0 { fail rt.type_error("Invalid media source duration") }
     mse_require_open(mut rt, this, true)?
+    mse_duration_change(mut rt, this, value)
+}
+
+priv fn mse_duration_change(mut rt: js.Runtime, this: Handle, value: f64) {
+    if MediaSource_duration(rt, this) == value { return }
     mse_set(mut rt, this, MS_DURATION, js.Value.double(value))
+    let i = mse_slot(rt, this, MS_ELEMENT).ix()
+    mse_player_job(mut rt, i, 40)
 }
 pub fn MediaSource_set_live_seekable_range(mut rt: js.Runtime, this: Handle, start: f64, end: f64) needs { jsjit.RunGenerated } fails { js.Throw } {
     mse_require_open(mut rt, this, false)?
@@ -182,25 +189,31 @@ pub fn MediaSource_remove_source_buffer(mut rt: js.Runtime, this: Handle, b: Han
 }
 pub fn MediaSource_end_of_stream(mut rt: js.Runtime, this: Handle, error: Option<EndOfStreamError>) needs { jsjit.RunGenerated } fails { js.Throw } {
     mse_require_open(mut rt, this, true)?
-    mse_end(mut rt, this, error.is_some())
+    let code: u16 = match error { .Some(.Network) => 2, .Some(.Decode) => 3, .None => 0 }
+    mse_end(mut rt, this, code)
 }
-priv fn mse_end(mut rt: js.Runtime, this: Handle, error: bool) needs { jsjit.RunGenerated } {
+priv fn mse_end(mut rt: js.Runtime, this: Handle, code: u16) needs { jsjit.RunGenerated } {
     mse_set(mut rt, this, MS_STATE, MS_ENDED)
     let source = wrap_event_target(mut rt, this)
     mse_event(mut rt, source, "sourceended")
     let i = mse_slot(rt, this, MS_ELEMENT).ix()
-    if error {
-        mse_failure(mut rt, i)
+    if code != 0 {
+        mse_failure(mut rt, i, code)
     } else {
         // There are no coded frames, so the highest buffered end is zero.
-        mse_set(mut rt, this, MS_DURATION, js.Value.double(0.0))
+        mse_duration_change(mut rt, this, 0.0)
         rt.host.html_api.media[i].network = 1
     }
 }
 
 /// A later selection, including a failed one, supersedes pending error tasks.
-priv fn mse_failure(mut rt: js.Runtime, i: u32) {
+priv fn mse_failure(mut rt: js.Runtime, i: u32, code: u16) {
+    rt.host.html_api.media[i].error_code = code
     rt.host.html_api.media[i].network = 3
+    mse_player_job(mut rt, i, 39)
+}
+
+priv fn mse_player_job(mut rt: js.Runtime, i: u32, id: u32) {
     let generation = rt.host.html_api.media[i].generation
     let n = rt.host.html_api.media[i].node
     let element = js.NULL
@@ -208,14 +221,14 @@ priv fn mse_failure(mut rt: js.Runtime, i: u32) {
         let nodes: view Vec<u32> = table(rt, w)
         if n.ix < nodes.len() && nodes[n.ix] != NO_OBJ { element = js.Value.object(nodes[n.ix]); break }
     }
-    win_job(mut rt, 39, [element, js.Value.uint(i.to_u64()), js.Value.uint(generation)], 0)
+    win_job(mut rt, id, [element, js.Value.uint(i.to_u64()), js.Value.uint(generation)], 0)
 }
-priv fn mse_error_task(mut rt: js.Runtime, job: js.Value) needs { jsjit.RunGenerated } {
+priv fn mse_player_task(mut rt: js.Runtime, job: js.Value, name: str) needs { jsjit.RunGenerated } {
     let i = rt.hidden(job, 3).as_num().to_u32()
     if i >= rt.host.html_api.media.len() || rt.host.html_api.media[i].generation != rt.hidden(job, 4).as_num().to_u64() { return }
     let n = rt.host.html_api.media[i].node
     let target = wrap_node(mut rt, n)
-    let _ = fire_event(mut rt, unwrap(rt, target), "error", false, false, false)
+    let _ = fire_event(mut rt, unwrap(rt, target), name, false, false, false)
 }
 
 /// srcObject takes precedence over src, including while the open task is pending.
@@ -247,7 +260,8 @@ priv fn mse_select(mut rt: js.Runtime, n: base.NodeId) -> bool {
     }
     if unwrap(rt, source).cls != CLS_MEDIA_SOURCE { return false }
     rt.host.html_api.media[i].url = move url
-    mse_attach(mut rt, i, source)
+    if !mse_attach(mut rt, i, source) { mse_failure(mut rt, i, 4) }
+    true
 }
 
 priv fn mse_lookup(mut rt: js.Runtime, url: str) -> js.Value {
@@ -261,19 +275,18 @@ priv fn mse_candidate(mut rt: js.Runtime, i: u32, generation: u64) {
     if i >= rt.host.html_api.media.len() || rt.host.html_api.media[i].generation != generation { return }
     let url = rt.host.html_api.media[i].url.clone()
     let source = mse_lookup(mut rt, url)
-    if unwrap(rt, source).cls != CLS_MEDIA_SOURCE {
+    if unwrap(rt, source).cls != CLS_MEDIA_SOURCE || !mse_attach(mut rt, i, source) {
         media_arrived(mut rt.host, i, generation, .None)
         return
     }
     rt.host.html_api.media[i].candidates.clear()
-    let _ = mse_attach(mut rt, i, source)
+    rt.host.html_api.media[i].candidate = base.NO_NODE
 }
 
 priv fn mse_attach(mut rt: js.Runtime, i: u32, source: js.Value) -> bool {
     let r = value_handle(rt, source)
     if mse_slot(rt, r, MS_ELEMENT).ix() != NO_SLOT {
-        mse_failure(mut rt, i)
-        return true
+        return false
     }
     rt.host.html_api.media[i].provider = source
     rt.host.html_api.media[i].network = 2
