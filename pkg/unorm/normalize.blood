@@ -56,27 +56,32 @@ priv fn expand(c: u32, compat: bool, mut v: Vec<u32>) {
 
 /// Stable counting sort only on disordered runs. In particular, a long sequence of
 /// alternating accents does not make normalization quadratic.
-priv fn reorder(mut v: Vec<u32>, start: u64, end: u64, mut scratch: Vec<u32>) {
+priv fn reorder(mut v: Vec<u32>, start: u64, end: u64, mut scratch: Vec<u32>, mut ids: Vec<u32>) {
     if end - start <= 24 {
         for i in start + 1..end {
             let c = v[i]
+            let id = if ids.is_empty() { 0u32 } else { ids[i] }
             let cc = combining_class(c)
             let j = i
             while j > start && combining_class(v[j - 1]) > cc {
                 v[j] = v[j - 1]
+                if !ids.is_empty() { ids[j] = ids[j - 1] }
                 j -= 1
             }
             v[j] = c
+            if !ids.is_empty() { ids[j] = id }
         }
         return
     }
     let counts: Vec<u64> = Vec.with_capacity(256)
     for _ in 0..256 { counts.push(0) }
     scratch.clear()
+    let origins: Vec<u32> = []
     for i in start..end {
         let c = v[i]
         counts[combining_class(c).to_u64()] += 1
         scratch.push(c)
+        if !ids.is_empty() { origins.push(ids[i]) }
     }
     let offset = start
     for j in 0..256 {
@@ -84,9 +89,11 @@ priv fn reorder(mut v: Vec<u32>, start: u64, end: u64, mut scratch: Vec<u32>) {
         counts[j] = offset
         offset += n
     }
-    for c in scratch {
+    for i in 0..scratch.len() {
+        let c = scratch[i]
         let j = combining_class(c).to_u64()
         v[counts[j]] = c
+        if !ids.is_empty() { ids[counts[j]] = origins[i] }
         counts[j] += 1
     }
 }
@@ -119,9 +126,27 @@ priv fn compose(a: u32, b: u32) -> u32 {
 }
 
 priv fn normalize(text: str, form: u16) -> str {
+    let ids: Vec<u32> = []
+    normalize_with_origins(text, form, mut ids)
+}
+
+/// Optional input scalar IDs follow decomposition and reordering. A
+/// composed character belongs to its starter, including Hangul L/V/T.
+priv fn normalize_with_origins(text: str, form: u16, mut ids: Vec<u32>) -> str {
     if quick(text, form) { return text.clone() }
     let v: Vec<u32> = Vec.with_capacity(text.len())
-    for c in text.chars() { expand(c, form >= 4, mut v) }
+    if ids.is_empty() {
+        for c in text.chars() { expand(c, form >= 4, mut v) }
+    } else {
+        let expanded: Vec<u32> = []
+        let at: u64 = 0
+        for c in text.chars() {
+            expand(c, form >= 4, mut v)
+            while expanded.len() < v.len() { expanded.push(ids[at]) }
+            at += 1
+        }
+        ids = move expanded
+    }
     let last: u8 = 0
     let start: u64 = 0
     let sort = false
@@ -129,14 +154,14 @@ priv fn normalize(text: str, form: u16) -> str {
     for i in 0..v.len() {
         let cc = combining_class(v[i])
         if cc == 0 {
-            if sort { reorder(mut v, start, i, mut scratch) }
+            if sort { reorder(mut v, start, i, mut scratch, mut ids) }
             start = i + 1
             sort = false
         } else if cc < last { sort = true }
         last = cc
     }
     let total = v.len()
-    if sort { reorder(mut v, start, total, mut scratch) }
+    if sort { reorder(mut v, start, total, mut scratch, mut ids) }
     if form & 5 != 0 {
         let n: u64 = 0
         let starter = v.len()
@@ -154,10 +179,12 @@ priv fn normalize(text: str, form: u16) -> str {
             }
             if cc == 0 { starter = n }
             v[n] = c
+            if !ids.is_empty() { ids[n] = ids[i] }
             n += 1
             last = cc
         }
         v.truncate(n)
+        if !ids.is_empty() { ids.truncate(n) }
     }
     let out: Vec<u8> = Vec.with_capacity(text.len())
     for c in v { let _ = out.push_scalar(c) }

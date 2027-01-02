@@ -34,3 +34,11 @@ test "case mapping uses context in the original text" {
     }
     assert case_fold("Σςß") == "σσss" && case_fold_turkic("Iİ") == "ıi"
 }
+
+test "case counts follow composition, expansions and context across the whole run" {
+    assert case_counts("가x", true, 3) == [1u32, 0, 1]
+    assert case_counts("각x", true, 3) == [1u32, 0, 0, 1]
+    assert case_counts("α\u{345}x", true, 3) == [1u32, 1, 1]
+    assert case_counts("I\u{307}x", false, 1) == [1u32, 0, 1]
+    assert case_counts("ßx", true, 0) == [2u32, 1]
+}

@@ -62,7 +62,7 @@ function checkTextBoxes({ nodes, layout, textBoxes }, strings) {
     if (nodes.pseudoType.index.includes(node) && nodes.nodeValue[node] === -1) return;
     const source = strings[nodes.nodeValue[node]];
     assert.equal(typeof source, 'string');
-    assert.ok(start + length <= source.length, JSON.stringify({ source, start, length }));
+    if (start + length > source.length) assert.fail(JSON.stringify({ source, start, length }));
   });
 }
 
@@ -292,6 +292,72 @@ try {
   };
   assert.deepEqual(caseRanges('ix'), [[0, 1], [2, 1]]);
   assert.deepEqual(caseRanges('ΑΙX'), [[0, 3]]);
+
+  if (blood) {
+    // The NFC composition of the first two Jamo must not consume X.
+    const ranges = await page.eval(`(() => {
+      document.body.innerHTML = '<p lang="el" style="text-transform:uppercase">가x</p>';
+      const range = (n, start, end) => {
+        const r = document.createRange();
+        r.setStart(n, start);
+        r.setEnd(n, end);
+        const { x, y, width, height } = r.getBoundingClientRect();
+        return [x + scrollX, y + scrollY, width, height];
+      };
+      const last = range(document.querySelector('p').firstChild, 2, 3);
+      const samples = ['a', 'א'].map(ch => {
+        const p = document.body.appendChild(document.createElement('p'));
+        p.style.cssText = 'font:16px Arial;white-space:nowrap;direction:' + (ch === 'a' ? 'ltr' : 'rtl');
+        p.textContent = (ch + '  ').repeat(256) + ch;
+        return [0, 128, 256].map(i => range(p.firstChild, 3*i, 3*i + (i === 256 ? 1 : 2)));
+      });
+      return {last, samples};
+    })()`);
+    const snap = await capture({ computedStyles: [] });
+    const { layout, textBoxes: t } = snap.documents[0];
+    const parts = value => {
+      const row = layout.text.findIndex(i => snap.strings[i] === value);
+      return t.layoutIndex.flatMap((r, i) => r === row ? [i] : []);
+    };
+    const parity = (indices, expected) => {
+      // Font fallback may split the space and letter across runs.
+      const bounds = indices.map(i => t.bounds[i]);
+      const left = Math.min(...bounds.map(r => r[0]));
+      const right = Math.max(...bounds.map(r => r[0] + r[2]));
+      assert.ok(expected[2] > 0);
+      [left, bounds[0][1], right - left, bounds[0][3]].forEach((v, j) => assert.ok(Math.abs(v - expected[j]) < 0.05, JSON.stringify([v, expected])));
+    };
+    const x = parts('가X').find(i => t.start[i] === 2);
+    assert.equal(t.length[x], 1);
+    parity([x], ranges.last);
+    for (const [k, ch] of ['a', 'א'].entries()) {
+      const rows = parts((ch + '  ').repeat(256) + ch);
+      assert.equal(rows.reduce((n, i) => n + t.length[i], 0), 513);
+      for (const [j, pos] of [0, 128, 256].entries()) {
+        const group = rows.filter(i => t.start[i] === 3 * pos || t.start[i] === 3 * pos + 1);
+        assert.equal(group.reduce((n, i) => n + t.length[i], 0), pos === 256 ? 1 : 2);
+        parity(group, ranges.samples[k][j]);
+      }
+    }
+  }
+
+  await page.eval(`(() => {
+    document.body.innerHTML = '';
+    for (const tag of ['input', 'textarea', 'option', 'img', 'button']) {
+      const el = document.createElementNS('urn:example', tag);
+      if (tag === 'button') el.addEventListener('click', () => {});
+      document.body.appendChild(el);
+    }
+    for (let i = 0; i < 128; i++) document.insertBefore(document.createComment('before root'), document.documentElement);
+    return true;
+  })()`);
+  {
+    const { documents: [{ nodes, layout }], strings } = await capture({ computedStyles: [] });
+    const names = nodes.nodeName.map(i => strings[i]);
+    for (const key of ['inputValue', 'textValue', 'optionSelected', 'currentSourceURL']) assert.deepEqual(nodes[key].index, []);
+    assert.deepEqual(nodes.isClickable.index.map(i => names[i]), ['button']);
+    assert.ok(layout.stackingContexts.index.includes(layout.nodeIndex.indexOf(names.indexOf('HTML'))));
+  }
 
   await page.eval(`
     document.documentElement.lang = 'it';

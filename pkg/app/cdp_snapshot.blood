@@ -85,7 +85,7 @@ priv fn snapshot_node(mut t: SnapNodes, mut names: HeapNames, mut rt: js.Runtime
         snap_number(mut attrs, snap_string(mut names, a.value))
     }
     snap_item(mut t.attrs, "[$attrs]")
-    let tag = tag_of(d, n)
+    let tag = if d.at(n).ns is .Html { tag_of(d, n) } else { "" }
     let control = tag is "button" | "input" | "select" | "textarea"
     let link = tag is "a" | "area" && d.has_attr(n, base.atom.HREF)
     if !(control && web.is_off(d, n)) && (control || link || tag == "summary" || ax_clicked(rt.host, n)
@@ -254,7 +254,7 @@ priv fn snapshot_layout(mut t: SnapLayout, mut names: HeapNames, mut rt: js.Runt
     }
     snap_item(mut t.styles, "[$styles]")
     snap_number(mut t.text, snap_string(mut names, text))
-    if context || n == web.root_element(rt.host.doc) { snap_number(mut t.contexts, t.rows) }
+    if context { snap_number(mut t.contexts, t.rows) }
     if o.backgrounds || o.opacities { snapshot_colors(mut t, mut names, rt.host, b, o, element) }
     if o.rects { snapshot_dom_rects(mut t, mut rt, n) }
     t.rows += 1
