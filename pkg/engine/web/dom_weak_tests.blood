@@ -121,7 +121,7 @@ test "field state follows live owners and releases clicked subtrees" {
             })()
             """) == "unchanged"
         rt.collect()
-        assert rt.host.html_api.fields.len() == 1
+        assert rt.host.html_api.fields.entries.len() == 1
         assert rt.host.html_api.data.len() == 1
         assert rt.host.doc.nodes.len() < 400
     }
@@ -188,7 +188,7 @@ test "media fallback survives removal and reuse until its error event" {
 
 test "resource and media batches trace detached targets during earlier callbacks" {
     provide { jsjit.RunGenerated.Off } {
-    for media in [false, true] {
+    for (media, one) in [(false, false), (true, false), (false, true), (true, true)] {
         let p = input_page("<audio></audio><div id=first></div><span id=second></span>")?
         defer p.close()
         let first = p.host.doc.find(dom.PAGE, base.atom.DIV)
@@ -214,7 +214,12 @@ test "resource and media batches trace detached targets during earlier callbacks
         }
         let realm = p.host.view.scripts.realm
         p.runtimes[realm].gc_stress = true
-        let _ = script_tasks(mut p)
+        let _ = script_tasks(mut p, one)
+        if one {
+            p.collect_garbage(0)
+            assert p.host.doc.occupied(second)
+            let _ = script_tasks(mut p, one)
+        }
         p.runtimes[realm].gc_stress = false
         assert p.evaluate("delivered==='firstsecond'")? == "true"
     }
@@ -289,5 +294,36 @@ test "pending images and queued events retain their owners only until delivery" 
         assert p.host.view.images.lookup(img.ix).is_none()
         assert p.host.images[use.ix].state is .Done
     }
+    }
+}
+
+test "detached preload owners and duplicate links survive request and event queues" {
+    provide { jsjit.RunGenerated.Off } {
+    let p = input_page("<body></body>")?
+    defer p.close()
+    let _ = p.evaluate("true")?
+    // Unwrapped targets beyond the speculative scan limit. The duplicate
+    // moves from the shared request's waiting list to the event queue.
+    let links: Vec<base.NodeId> = []
+    for i in 0..61 {
+        let n = p.host.doc.create_element("link")
+        p.host.doc.set_attr(n, base.atom.REL, "modulepreload")
+        p.host.doc.set_attr(n, base.atom.HREF, if i == 60 { "m59.js" } else { "m$i.js" })
+        preload_link(mut p.host, n)
+        links.push(n)
+    }
+    assert p.host.view.spec.entries.len() == 60 && p.host.view.spec.waiting.len() == 1
+    p.collect_garbage(0)
+    for n in links { assert p.host.doc.occupied(n) }
+    let id = p.host.view.spec.entries[59].id
+    p.host.on_event(.Done { id, bytes: std.bytes.of_str("export const x = 1;") })
+    assert p.host.view.spec.waiting.is_empty() && p.host.view.scripts.resources.len() == 2
+    p.collect_garbage(0)
+    assert p.host.doc.occupied(links[60])
+    let _ = script_tasks(mut p)
+    assert p.host.view.scripts.resources.is_empty()
+    p.collect_garbage(0)
+    p.collect_garbage(0)
+    assert !p.host.doc.occupied(links[60])
     }
 }

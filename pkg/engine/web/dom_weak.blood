@@ -93,7 +93,7 @@ priv fn pin_held(mut a: Alive, rt: js.Runtime) {
     for w in h.dom.watched { a.pin(d, w.on); a.pin(d, w.source) }
     for n in h.dom.signals { a.pin(d, n) }
     let s: view Slots = h.slots
-    for o in s.mutation_observer.at {
+    for o in s.mutation_observer.at.slice(0, s.mutation_observer.at.len()) {
         for q in o.queue {
             let r: view MutationRecord = s.mutation_record.at[q.ix]
             a.pin(d, r.target); a.pin(d, r.prev); a.pin(d, r.next)
@@ -289,7 +289,7 @@ priv fn pin_input(mut a: Alive, h: Host) {
     for x in api.popovers { if x.doc == h.at { a.pin(d, x.node); a.pin(d, x.parent) } }
     for n in api.screen.full { a.pin(d, n) }
     for x in api.screen.asked { a.pin(d, x.node) }
-    api.fields.for_each { key, ix => if (key >> 32).to_u32() == h.at {
+    api.fields.entries.for_each { key, ix => if (key >> 32).to_u32() == h.at {
         let f: view FieldState = api.data[ix]
         // A queued toggle has an independent lifetime until dispatch.
         a.pin(d, f.toggle.node); a.pin(d, f.toggle.source)
@@ -335,7 +335,7 @@ priv fn pin_loader(mut a: Alive, h: Host) {
     for k in h.canvases.placeholders.keys_view() { a.pin(d, base.NodeId { ix: k.to_u32() }) }
     for k in h.canvases.pictures.keys_view() { a.pin(d, base.NodeId { ix: k.to_u32() }) }
     for k in h.html_api.trusted_scripts.keys_view() { a.pin(d, base.NodeId { ix: k }) }
-    h.html_api.media_ix.for_each { key, ix => if (key >> 32).to_u32() == h.at {
+    h.html_api.media_ix.entries.for_each { key, ix => if (key >> 32).to_u32() == h.at {
         let x: view HtmlMedia = h.html_api.media[ix]
         a.pin(d, x.node); a.pin(d, x.candidate)
         for candidate in x.candidates { a.pin(d, candidate.0) }
@@ -383,7 +383,7 @@ priv fn sweep_fields(mut rt: js.Runtime, keep: [bool]) {
         if rt.host.html_api.data[ix].form_value is .Some(r) { rt.unroot(r) }
     }
     let old = std.mem.take(mut rt.host.html_api.data)
-    for key in rt.host.html_api.fields.keys() {
+    for key in rt.host.html_api.fields.entries.keys() {
         let ix = rt.host.html_api.fields.lookup(key) ?? continue
         let next = rt.host.html_api.data.len().to_u32()
         rt.host.html_api.data.push(std.mem.replace(mut old[ix], FieldState {}))
@@ -410,7 +410,7 @@ pub fn sweep_trees(mut rt: js.Runtime, mut a: Alive) {
     for k in rt.host.events.attrs.keys() {
         if !keep[(k >> 32).to_u32()] { let _ = rt.host.events.attrs.remove(k) }
     }
-    for key in rt.host.events.index.keys() {
+    for key in rt.host.events.index.entries.keys() {
         let r = Ref { cls: (key >> 32).to_u16(), ix: key.to_u32() }
         let n = r.as_node()
         if n.ix < keep.len() && !keep[n.ix] { target_free(mut rt.host, r) }
