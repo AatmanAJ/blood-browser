@@ -257,7 +257,15 @@ priv fn notify_observers(mut rt: js.Runtime) needs { jsjit.RunGenerated } {
             for child in stale { let _ = rt.host.dom.slot_counts.remove(child) }
         }
         for slot in signals {
-            for child in slot_nodes(rt.host, slot) { rt.host.dom.slot_counts.insert(child.ix, slot.ix) }
+            for child in slot_nodes(rt.host, slot) {
+                // An earlier slot inserted by the parser may be reported by
+                // script before parsing ends. Notify the owner it displaced.
+                if rt.host.dom.slot_counts.lookup(child.ix) is .Some(prev) && prev != slot.ix && prev < rt.host.doc.nodes.len() {
+                    let old = base.NodeId { ix: prev }
+                    if is_slot(rt.host.doc, old) { signal_slot(mut rt, old) }
+                }
+                rt.host.dom.slot_counts.insert(child.ix, slot.ix)
+            }
         }
     }
     for o in list {
