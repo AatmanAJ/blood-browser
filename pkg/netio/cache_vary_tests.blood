@@ -177,7 +177,7 @@ priv fn variant_job(mut io: Io, mode: CacheMode, url: str = VARY_URL) -> u32 fai
     io.job_place(Job { req: move req, url: std.url.parse(url)?, method: "GET", phase: .Waiting })
 }
 
-priv fn seed_variant(mut io: Io, age: u64, by_language: bool = false) needs { std.sys.Fs } fails { std.Malformed } {
+priv fn seed_variant(mut io: Io, age: u64, by_language: bool = false, nvs: bool = true) needs { std.sys.Fs } fails { std.Malformed } {
     let j = variant_job(mut io, .Default)?
     let ji = j.to_u64()
     let sent = io.job_headers(ji, false)
@@ -185,15 +185,15 @@ priv fn seed_variant(mut io: Io, age: u64, by_language: bool = false) needs { st
     let fields: Vec<Header> = [
         Header { name: "cache-control", value: "max-age=$age" },
         Header { name: "etag", value: "\"en\"" },
-        Header { name: "last-modified", value: "Thu, 01 Jan 1970 00:00:10 GMT" },
-        Header { name: "no-vary-search", value: "params" }
+        Header { name: "last-modified", value: "Thu, 01 Jan 1970 00:00:10 GMT" }
     ]
+    if nvs { fields.push(Header { name: "no-vary-search", value: "params" }) }
     if by_language { fields.push(Header { name: "vary", value: "Accept-Language" }) }
     io.cache_begin(ji, 200, "OK", fields)
     io.cache_body(ji, std.bytes.of_str("en"))
     io.cache_end(ji)
     io.job_free(j)
-    check_variant_index(io.cache, true)
+    check_variant_index(io.cache, nvs)
 }
 
 priv fn start_validation(mut io: Io) -> u32 needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.Malformed } {
@@ -382,16 +382,8 @@ test "variant overlap respects query aliases and distinguishes absent from empty
     assert !variants_overlap(en, fr) && variants_overlap(en, missing)
 }
 
-priv fn check_delayed_vary(dir: str, by_language: bool, validate_fr: bool = false, french_url: str = VARY_URL, vary: str = "")
-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process }
-    fails { std.Malformed, std.sys.IoError } {
-    let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
-    defer events.release()
-    let io = variant_test_io(events, dir)?
-    defer io.close()
-    io.config.accept_language = "en"
-    seed_variant(mut io, 3600, true)?
-    let a = start_validation(mut io)?
+priv fn store_french_variant(mut io: Io, events: std.sync.Channel<Event>, french_url: str, by_language: bool)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process } fails { std.Malformed } {
     io.config.accept_language = "fr"
     let c = variant_job(mut io, .Default, french_url)?
     assert !io.cache_try(c) && io.jobs[c.to_u64()].keep.is_empty()
@@ -404,6 +396,19 @@ priv fn check_delayed_vary(dir: str, by_language: bool, validate_fr: bool = fals
     io.job_end(c)
     assert events.try_recv() is .Ok(.Head { .. })
     assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("fr")
+}
+
+priv fn check_delayed_vary(dir: str, by_language: bool, validate_fr: bool = false, french_url: str = VARY_URL, vary: str = "")
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process }
+    fails { std.Malformed, std.sys.IoError } {
+    let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
+    defer events.release()
+    let io = variant_test_io(events, dir)?
+    defer io.close()
+    io.config.accept_language = "en"
+    seed_variant(mut io, 3600, true)?
+    let a = start_validation(mut io)?
+    store_french_variant(mut io, events, french_url, by_language)?
     if !dir.is_empty() {
         io.cache = Cache.new(io.config.cache_bytes, dir)
         check_empty_cache(io.cache)
@@ -437,6 +442,62 @@ priv fn check_delayed_vary(dir: str, by_language: bool, validate_fr: bool = fals
     assert io.cache_try(hit)
     assert events.try_recv() is .Ok(.Head { .. })
     assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("fr")
+}
+
+test "a delayed 304 introducing No-Vary-Search cannot shadow a newer query in memory or on disk" {
+    provide { std.sys.Host } {
+        for evict in [false, true] {
+            let dir = std.test.TempDir.new()?
+            defer dir.close_quiet()
+            let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
+            defer events.release()
+            let io = variant_test_io(events, if evict { dir.path() } else { "" })?
+            defer io.close()
+            io.config.accept_language = "en"
+            seed_variant(mut io, 3600, true, false)?
+            let a = start_validation(mut io)?
+            let alias = "https://example.test/language?a=2"
+            store_french_variant(mut io, events, alias, true)?
+            if evict { io.cache = Cache.new(io.config.cache_bytes, dir.path()) }
+            assert !io.job_head(a, 304, "Not Modified", [
+                Header { name: "no-vary-search", value: "params" },
+                Header { name: "vary", value: "" }
+            ], "http/1.1")
+            assert events.try_recv() is .Ok(.Head { .. })
+            assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("en")
+            let hit = variant_job(mut io, .Default, alias)?
+            assert io.cache_try(hit)
+            assert events.try_recv() is .Ok(.Head { .. })
+            assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("fr")
+            if evict { assert cache_load(dir.path(), VARY_URL, 65536).is_none() }
+        }
+    }
+}
+
+test "a ninth competing query prevents re-storage even when all eight checked variants are disjoint" {
+    provide { std.sys.Host } {
+        for count in [8u64, 9u64] {
+            let dir = std.test.TempDir.new()?
+            defer dir.close_quiet()
+            let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
+            defer events.release()
+            let io = variant_test_io(events, dir.path())?
+            defer io.close()
+            io.config.accept_language = "en"
+            seed_variant(mut io, 3600, true, false)?
+            let a = start_validation(mut io)?
+            for i in 0..count {
+                store_french_variant(mut io, events, "https://example.test/language?b=$i", true)?
+            }
+            io.cache = Cache.new(io.config.cache_bytes, dir.path())
+            // Retaining Vary keeps every French entry disjoint from English.
+            assert !io.job_head(a, 304, "Not Modified", [Header { name: "no-vary-search", value: "params" }], "http/1.1")
+            assert events.try_recv() is .Ok(.Head { .. })
+            assert events.try_recv() is .Ok(.Done { bytes, .. }) && bytes == std.bytes.of_str("en")
+            if count == 8 { check_variant_index(io.cache, true) } else { check_empty_cache(io.cache) }
+            assert cache_load(dir.path(), VARY_URL, 65536).is_some() == (count == 8)
+        }
+    }
 }
 
 test "a delayed 304 clearing Vary cannot shadow a newer No-Vary-Search query alias" {

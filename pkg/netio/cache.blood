@@ -230,14 +230,15 @@ priv fn same_variant(a: Metadata, b: Metadata) -> bool {
     a.url == b.url && a.partition == b.partition && a.vary == b.vary && a.absent == b.absent
 }
 
-priv fn query_aliases(a: Metadata, b: Metadata) -> bool {
-    search_match(a.url, b.url, a.headers) || search_match(b.url, a.url, b.headers)
+priv fn same_query_base(a: str, b: str) -> bool {
+    a[..a.find("?") ?? a.len()] == b[..b.find("?") ?? b.len()]
 }
 
 /// Two keys can select the same request unless a field constrained by both
 /// disagrees. A field omitted from either Vary list imposes no shared constraint.
 priv fn variants_overlap(a: Metadata, b: Metadata) -> bool {
-    if a.partition != b.partition || !query_aliases(a, b) { return false }
+    if a.partition != b.partition { return false }
+    if !search_match(a.url, b.url, a.headers) && !search_match(b.url, a.url, b.headers) { return false }
     for field in a.vary {
         if header_get(b.vary, field.name) is .Some(value) {
             if field.value != value || a.absent.contains(field.name) != b.absent.contains(field.name) { return false }
@@ -530,9 +531,9 @@ priv fn Io.retire_variant(mut io: Io, meta: Metadata, takes_disk: bool) {
         } else if takes_disk && !(io.jobs[i].validation_save is .Discard) {
             if pending.url == meta.url {
                 io.jobs[i].validation_save = .Restore
-            } else if pending.partition == meta.partition && query_aliases(pending, meta) {
-                // The 304 may broaden Vary. Remember each competing URL even
-                // if its entry is evicted before the validation completes.
+            } else if pending.partition == meta.partition && same_query_base(pending.url, meta.url) {
+                // A 304 may introduce No-Vary-Search. Keep candidates until
+                // the merged headers tell us which queries actually overlap.
                 if io.jobs[i].validation_aliases.len() <= MAX_VALIDATION_ALIASES && !io.jobs[i].validation_aliases.contains(meta.url) {
                     io.jobs[i].validation_aliases.push(meta.url.clone())
                 }
