@@ -241,6 +241,11 @@ pub fn inspector_cookies(io: Handle, req: Request, move lines: Vec<str>) -> bool
     true
 }
 
+priv fn Io.drop_validation(mut io: Io, ji: u64) {
+    io.jobs[ji].keep = []
+    io.jobs[ji].extra.retain({ h => !(h.name is "if-none-match" | "if-modified-since") })
+}
+
 pub fn Io.job_headers(mut io: Io, ji: u64, h2: bool) -> Vec<net.Header> {
     if io.jobs[ji].req.probe.is_some() {
         let safe: Vec<Header> = []
@@ -262,6 +267,9 @@ pub fn Io.job_headers(mut io: Io, ji: u64, h2: bool) -> Vec<net.Header> {
         cookie = io.jar.header(io.jobs[ji].url, rel, page && safe, io.unix, false, cookie_top(io.jobs[ji].req,io.jobs[ji].url),cookie_ancestor(io.jobs[ji].req,io.jobs[ji].url), page && !safe)
     }
     if io.jobs[ji].req.cookies is .Some(own) { cookie = own.clone() }
+    // SetHeaders can arrive after cache lookup. Drop generated validators
+    // before merging headers so the caller's conditions survive even on drift.
+    if !io.jobs[ji].keep.is_empty() && has_conditions(io.config.headers) { io.drop_validation(ji) }
     let headers = request_headers(HeaderInput {
         url: io.jobs[ji].url, req: io.jobs[ji].req, method: io.jobs[ji].method, config: io.config, page: io.jobs[ji].page
         rel: io.jobs[ji].rel, origin, cookie, h2, extra: io.jobs[ji].extra
@@ -269,8 +277,7 @@ pub fn Io.job_headers(mut io: Io, ji: u64, h2: bool) -> Vec<net.Header> {
     // Cookies may expire or change while the job waits for a connection.
     // Send an unconditional request if the selected variant no longer fits.
     if !io.jobs[ji].keep.is_empty() && (io.jobs[ji].validation_save is .Discard || !matches_vary(io.jobs[ji].keep[0].meta, headers)) {
-        io.jobs[ji].keep = []
-        io.jobs[ji].extra.retain({ h => !(h.name is "if-none-match" | "if-modified-since") })
+        io.drop_validation(ji)
         headers.retain({ h => !(h.name is "if-none-match" | "if-modified-since") })
     }
     move headers

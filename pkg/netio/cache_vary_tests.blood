@@ -848,7 +848,7 @@ test "followed 301 changing Vary retires a concurrent disk restore" {
     }
 }
 
-priv fn check_configured_condition(drift: bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process }
+priv fn check_configured_condition(drift: bool, late: bool = false) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process }
     fails { std.Malformed, std.sys.IoError } {
     let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
     defer events.release()
@@ -858,12 +858,18 @@ priv fn check_configured_condition(drift: bool) needs { std.sys.Fs, std.sys.Net,
     seed_variant(mut io, 0, true)?
     let name = if drift { "If-Modified-Since" } else { "If-None-Match" }
     let value = if drift { "Thu, 01 Jan 1970 00:01:00 GMT" } else { "\"other\"" }
-    io.config.headers = [Header { name: name.clone(), value: value.clone() }]
+    let configured: Vec<Header> = [Header { name: name.clone(), value: value.clone() }]
+    if !late { io.config.headers = configured.clone() }
     let j = variant_job(mut io, .Default)?
     assert !io.cache_try(j)
+    if late {
+        assert !io.jobs[j.to_u64()].keep.is_empty()
+        io.config.headers = move configured
+    } else { assert io.jobs[j.to_u64()].keep.is_empty() }
     if drift { io.config.accept_language = "fr" }
     let sent = io.job_headers(j.to_u64(), false)
     assert header_all(sent, net.lower(name)) == value
+    assert !has_header(sent, if drift { "if-none-match" } else { "if-modified-since" })
     io.jobs[j.to_u64()].sent = move sent
     assert io.job_head(j, 304, "Not Modified", [], "http/1.1")
     io.job_end(j)
@@ -877,4 +883,11 @@ test "configured If-None-Match cannot select a cached body on 304" {
 
 test "configured If-Modified-Since survives dispatch after Vary drift" {
     provide { std.sys.Host } { check_configured_condition(true)? }
+}
+
+test "conditions configured while waiting replace generated validators" {
+    provide { std.sys.Host } {
+        check_configured_condition(false, true)?
+        check_configured_condition(true, true)?
+    }
 }
